@@ -1,0 +1,78 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mysql
+  namespace: platform
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mysql
+      app.kubernetes.io/part-of: home-platform
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: mysql
+        app.kubernetes.io/part-of: home-platform
+    spec:
+      nodeSelector:
+        home-platform/storage: "true"
+      containers:
+        - name: mysql
+          image: mysql:8.0.46
+          imagePullPolicy: IfNotPresent
+          args:
+            - --character-set-server=utf8mb4
+            - --collation-server=utf8mb4_0900_ai_ci
+          ports:
+            - name: mysql
+              containerPort: 3306
+          env:
+            - name: MYSQL_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: platform-mysql-admin
+                  key: MYSQL_ROOT_PASSWORD
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/mysql
+          startupProbe:
+            exec:
+              command: [mysqladmin, ping, -h127.0.0.1, --silent]
+            failureThreshold: 30
+            periodSeconds: 5
+          readinessProbe:
+            exec:
+              command: [mysqladmin, ping, -h127.0.0.1, --silent]
+            periodSeconds: 10
+          livenessProbe:
+            exec:
+              command: [mysqladmin, ping, -h127.0.0.1, --silent]
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 2Gi
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: platform-mysql-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mysql
+  namespace: platform
+spec:
+  selector:
+    app.kubernetes.io/name: mysql
+    app.kubernetes.io/part-of: home-platform
+  ports:
+    - name: mysql
+      port: 3306
+      targetPort: mysql

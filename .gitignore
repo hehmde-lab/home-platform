@@ -1,0 +1,19 @@
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+*.kubeconfig
+*.tar
+*.tar.gz
+*.sql
+
+# Kind-specific local configuration and persistent data
+kind/kind-config.local.yaml
+local-storage/
+
+# Editor and OS files
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
