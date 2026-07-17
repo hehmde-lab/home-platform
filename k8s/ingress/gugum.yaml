@@ -26,7 +26,7 @@ spec:
             pathType: Prefix
             backend:
               service:
-                name: gugum-backend
+                name: gugum-frontend
                 port:
                   number: 80
 ---
@@ -52,6 +52,6 @@ spec:
             pathType: Prefix
             backend:
               service:
-                name: gugum-backend
+                name: gugum-frontend
                 port:
                   number: 80
