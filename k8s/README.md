@@ -99,42 +99,14 @@ kubectl get pv,pvc -A
 The advertised PV capacities describe scheduling intent; because both directories share the root ext4 filesystem,
 they do not enforce quotas. Host free-space monitoring remains mandatory.
 
-## Provision Gugum
+## Onboard an application
 
-Generate restricted credentials. The MySQL password must be hexadecimal or alphanumeric because the idempotent SQL
-Job places it in a fixed SQL literal. Use the same values in both namespaces:
+The platform base is now ready for an application's own consumption manifests. Follow that application's deployment
+guide to create its restricted credential Secrets, provision its database/account and bucket/policy/quota, and apply
+its ingress rules. Application provisioning Jobs may run in `platform` and reference platform administrator Secrets,
+but their manifests belong in the application repository.
 
-```bash
-kubectl create namespace gugum --dry-run=client -o yaml | kubectl apply -f -
-
-kubectl create secret generic gugum-platform-provisioning -n platform \
-  --from-literal=MYSQL_PASSWORD='<random alphanumeric password>' \
-  --from-literal=MINIO_ACCESS_KEY='<random alphanumeric access key>' \
-  --from-literal=MINIO_SECRET_KEY='<random secret key>'
-
-kubectl create secret generic gugum-platform-secret -n gugum \
-  --from-literal=MYSQL_USERNAME='gugum_app' \
-  --from-literal=MYSQL_PASSWORD='<same MySQL password>' \
-  --from-literal=MINIO_ACCESS_KEY='<same MinIO access key>' \
-  --from-literal=MINIO_SECRET_KEY='<same MinIO secret key>'
-```
-
-Apply the Gugum provisioning overlay:
-
-```bash
-kubectl delete job provision-gugum-mysql provision-gugum-minio -n platform --ignore-not-found
-kubectl apply -k k8s/applications/gugum
-kubectl wait --for=condition=complete job/provision-gugum-mysql -n platform --timeout=300s
-kubectl wait --for=condition=complete job/provision-gugum-minio -n platform --timeout=300s
-```
-
-For local Kind access by IP, also apply the hostless MinIO route:
-
-```bash
-kubectl apply -f k8s/applications/gugum/local/minio-ingress.yaml
-```
-
-The platform is now ready for the Gugum application manifests. They connect to:
+Applications connect to the shared services at:
 
 ```text
 mysql.platform.svc.cluster.local:3306
@@ -152,5 +124,5 @@ kubectl logs -n platform job/provision-gugum-mysql
 kubectl logs -n platform job/provision-gugum-minio
 ```
 
-Then deploy Gugum and verify its health, Flyway migrations, signed upload/download flow, and media deletion. Follow
-[the backup runbook](../docs/runbooks/backup-restore.md) before storing irreplaceable family media.
+Then deploy the application and verify its health, schema migration, and application-specific media or data flows.
+Follow [the backup runbook](../docs/runbooks/backup-restore.md) before storing irreplaceable family media.

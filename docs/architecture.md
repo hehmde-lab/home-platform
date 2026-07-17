@@ -1,23 +1,21 @@
 # Home platform architecture
 
 This is the canonical architecture for the reusable home-server platform that hosts Gugum and may later host other
-family services. Application repositories contain only their integration contracts and workloads; shared host,
-database, object-storage, and cluster infrastructure belongs here.
+family services. Application repositories contain their workloads and the manifests that consume this platform;
+shared host, database, object-storage, and cluster infrastructure belongs here.
 
-The checked-in manifests implement the initial shared-service topology. A service is usable only after the platform
-base and that service's provisioning overlay have both been applied.
+The checked-in manifests implement the initial shared-service topology. An application is usable only after the
+platform base and that application's consumption manifests have both been applied.
 
 ## Repository map
 
 | Path | Responsibility |
 | --- | --- |
 | `docs/architecture.md` | Platform decisions, boundaries, and operational requirements. |
-| `docs/applications/` | Per-application database, bucket, credentials, and endpoint contracts. |
 | `docs/runbooks/` | Raspberry Pi bootstrap, recovery, and recurring operational procedures. |
 | `images/` | Reproducible source builds for platform images that are no longer safely published upstream. |
 | `kind/` | Local multi-project cluster configuration. |
 | `k8s/base/` | Shared namespace, storage, MySQL, and MinIO workloads. |
-| `k8s/applications/` | Idempotent provisioning and shared ingress required by each application. |
 
 ## Goals and boundaries
 
@@ -30,9 +28,10 @@ base and that service's provisioning overlay have both been applied.
 - Treat the Pi, USB controller, power supply, and SSD as one failure domain. Kubernetes restarts are useful, but they
   do not make a single host or drive highly available.
 
-The platform owns the host OS, Kubernetes runtime, ingress, shared MySQL, shared MinIO, persistent storage, platform
-credentials, monitoring, and backup jobs. Each application owns its schema migrations, database contents, MinIO
-object lifecycle, application credentials, ingress rules, and user-facing behaviour.
+The platform owns the host OS, Kubernetes runtime, ingress infrastructure, shared MySQL, shared MinIO, persistent
+storage, platform administrator credentials, monitoring, and backup jobs. Each application owns its schema
+migrations, database contents, MinIO object lifecycle, application credentials, database/bucket provisioning
+manifests, ingress rules, and user-facing behaviour.
 
 ## Current Raspberry Pi baseline
 
@@ -222,9 +221,10 @@ Shared infrastructure does not mean shared application credentials:
 | Bucket-scoped MinIO account | Application namespace | That application's workloads only |
 | TLS private keys | Platform or ingress controller | The terminating ingress component only |
 
-Provisioning must be repeatable and idempotent: create the application database and account, create its bucket and
-object-store account, apply the least-privilege policy, then write only the restricted credentials into the application
-namespace. Do not commit real credentials to the repository.
+Application provisioning must be repeatable and idempotent: create the application database and account, create its
+bucket and object-store account, apply the least-privilege policy, then use the platform's secret-management process
+to write only restricted credentials into the application namespace. Do not commit real credentials to either
+repository.
 
 ## Backups and recovery
 
@@ -258,9 +258,10 @@ health checks, and retain a documented rollback or restore path.
 
 ## Application integration
 
-Every application requires a versioned contract under `docs/applications/`. The contract defines its database and
-account, bucket and policy, Kubernetes Secret keys, internal endpoints, browser-facing object endpoint, quota, and
-provisioning order. The first consumer is [Gugum](applications/gugum.md).
+Each application repository owns a versioned platform-consumption contract and manifests for its database/account,
+bucket/policy/quota, Kubernetes Secret-key references, browser-facing object endpoint, and provisioning order. These
+resources may run in the `platform` namespace when they operate on platform Services; keeping their manifests with
+the application preserves lifecycle ownership without granting application workloads administrator credentials.
 
 The platform base can be upgraded independently from an application only while those contracts remain compatible.
 Breaking endpoint, credential, database-version, or S3-policy changes require coordinated application updates and a

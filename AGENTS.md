@@ -6,15 +6,16 @@ Before changing this platform, read:
 
 1. [Platform architecture](docs/architecture.md)
 2. [Kubernetes deployment guide](k8s/README.md)
-3. The relevant application contract under `docs/applications/`
+3. The relevant application contract in that application's repository
 4. The relevant operational runbook under `docs/runbooks/`
 
 ## Ownership rules
 
-- This workspace owns Raspberry Pi host configuration, K3s, shared MySQL and MinIO, persistent storage, ingress,
-  platform credentials, application provisioning, monitoring, and backup procedures.
-- Application repositories own their workloads, schema migrations, object lifecycle, and restricted application
-  credentials. They consume platform services over Kubernetes networking and never mount platform data paths.
+- This workspace owns Raspberry Pi host configuration, K3s, shared MySQL and MinIO, persistent storage, ingress
+  infrastructure, platform administrator credentials, generic onboarding, monitoring, and backup procedures.
+- Application repositories own their workloads, schema migrations, object lifecycle, restricted application
+  credentials, and manifests that provision their own database/account, bucket/policy/quota, and ingress rules.
+  They consume platform services over Kubernetes networking and never mount platform data paths.
 - Never commit real credentials, recovery keys, database dumps, object backups, or kubeconfig files.
 - Keep one MySQL workload and one MinIO workload attached to their respective data directories.
 - Do not manipulate MinIO data files outside the MinIO API.
