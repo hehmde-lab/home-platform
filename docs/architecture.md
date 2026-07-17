@@ -29,9 +29,9 @@ platform base and that application's consumption manifests have both been applie
   do not make a single host or drive highly available.
 
 The platform owns the host OS, Kubernetes runtime, ingress infrastructure, shared MySQL, shared MinIO, persistent
-storage, platform administrator credentials, monitoring, and backup jobs. Each application owns its schema
-migrations, database contents, MinIO object lifecycle, application credentials, database/bucket provisioning
-manifests, ingress rules, and user-facing behaviour.
+storage, ingress routing and TLS, platform administrator credentials, monitoring, and backup jobs. Each application
+owns its schema migrations, database contents, MinIO object lifecycle, application credentials, database/bucket
+provisioning manifests, and user-facing behaviour.
 
 ## Current Raspberry Pi baseline
 
@@ -83,8 +83,8 @@ paths and filesystem UUIDs when a separate filesystem is introduced.
   credential.
 - Use the Traefik controller bundled with the pinned K3s release. The community `ingress-nginx` project was retired
   in 2026 and is not a suitable foundation for a new long-lived platform.
-- Application ingress resources select the `traefik` ingress class and must not depend on controller-specific
-  annotations unless the platform architecture records and tests that dependency.
+- Platform ingress resources select the `traefik` ingress class. Platform-owned path routing may use Traefik
+  middleware when it is necessary to preserve an application's existing HTTP paths.
 - Use static `local` PersistentVolumes with node affinity and `Retain` for platform state. Their paths may be
   directories on the root SSD initially and dedicated mounted filesystems later.
 - Label the node with platform-owned storage labels rather than application-owned labels.

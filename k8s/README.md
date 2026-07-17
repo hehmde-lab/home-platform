@@ -102,9 +102,10 @@ they do not enforce quotas. Host free-space monitoring remains mandatory.
 ## Onboard an application
 
 The platform base is now ready for an application's own consumption manifests. Follow that application's deployment
-guide to create its restricted credential Secrets, provision its database/account and bucket/policy/quota, and apply
-its ingress rules. Application provisioning Jobs may run in `platform` and reference platform administrator Secrets,
-but their manifests belong in the application repository.
+guide to create its restricted credential Secrets and provision its database/account and bucket/policy/quota.
+Application provisioning Jobs may run in `platform` and reference platform administrator Secrets, but their manifests
+belong in the application repository. The platform owns ingress manifests under `k8s/ingress/`; apply them after the
+application namespace and any referenced TLS Secrets exist.
 
 Applications connect to the shared services at:
 

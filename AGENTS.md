@@ -12,9 +12,9 @@ Before changing this platform, read:
 ## Ownership rules
 
 - This workspace owns Raspberry Pi host configuration, K3s, shared MySQL and MinIO, persistent storage, ingress
-  infrastructure, platform administrator credentials, generic onboarding, monitoring, and backup procedures.
+  routing and TLS, platform administrator credentials, generic onboarding, monitoring, and backup procedures.
 - Application repositories own their workloads, schema migrations, object lifecycle, restricted application
-  credentials, and manifests that provision their own database/account, bucket/policy/quota, and ingress rules.
+  credentials, and manifests that provision their own database/account and bucket/policy/quota.
   They consume platform services over Kubernetes networking and never mount platform data paths.
 - Never commit real credentials, recovery keys, database dumps, object backups, or kubeconfig files.
 - Keep one MySQL workload and one MinIO workload attached to their respective data directories.
