@@ -1,7 +1,8 @@
 # Shared platform deployment
 
 This guide deploys one shared MySQL instance and one shared MinIO instance for Gugum and future family services. The
-platform base must be running before application manifests are applied.
+`k8s/chart/home-platform` Helm chart owns the platform namespace, retained local storage, workloads, network policies,
+and platform-owned ingress. The legacy Kustomize directories are migration references only.
 
 ## Prerequisites
 
@@ -66,10 +67,10 @@ K3s already supplies Traefik and must not receive this separate Helm installatio
 
 ## Create platform administrator Secrets
 
-Create the namespace first:
+Create the namespace first so you can supply the administrator Secrets before Helm starts the workloads:
 
 ```bash
-kubectl apply -f k8s/base/namespace.yaml
+kubectl create namespace platform --dry-run=client -o yaml | kubectl apply -f -
 ```
 
 Generate strong unique values and create the administrator Secrets:
@@ -85,12 +86,17 @@ kubectl create secret generic platform-minio-admin -n platform \
 
 These values remain platform-only. Never copy them into an application namespace.
 
-## Deploy the platform base
+## Deploy the platform chart
 
-Ensure the host directories exist and the node has `home-platform/storage=true`, then apply and wait:
+Ensure the host directories exist and the node has `home-platform/storage=true`, then install and wait. The default
+values are the documented Raspberry Pi/Kind configuration; put only non-secret environment changes in a separate
+values file. Administrator Secret values are never Helm values or release metadata.
 
 ```bash
-kubectl apply -k k8s/base
+helm upgrade --install home-platform ./k8s/chart/home-platform \
+  --namespace platform --create-namespace \
+  --set ingress.enabled=false \
+  --wait --timeout 10m
 kubectl rollout status deployment/mysql -n platform --timeout=300s
 kubectl rollout status deployment/minio -n platform --timeout=300s
 kubectl get pv,pvc -A
@@ -101,11 +107,24 @@ they do not enforce quotas. Host free-space monitoring remains mandatory.
 
 ## Onboard an application
 
-The platform base is now ready for an application's own consumption manifests. Follow that application's deployment
+The platform chart is now ready for an application's own consumption manifests. Follow that application's deployment
 guide to create its restricted credential Secrets and provision its database/account and bucket/policy/quota.
 Application provisioning Jobs may run in `platform` and reference platform administrator Secrets, but their manifests
-belong in the application repository. The platform owns ingress manifests under `k8s/ingress/`; apply them after the
-application namespace and any referenced TLS Secrets exist.
+belong in the application repository. The chart owns the platform ingress routes; after the application namespace,
+Gugum Service, and referenced TLS Secrets exist, enable them with:
+
+```bash
+helm upgrade home-platform ./k8s/chart/home-platform \
+  --namespace platform --reuse-values \
+  --set ingress.enabled=true \
+  --wait --timeout 10m
+```
+
+Important values—including image pins, resource limits, host paths/PV capacities, node selector, service ports,
+network-policy client namespaces, CORS origins, ingress hosts/paths/TLS Secret names, and administrator Secret
+references—are in `k8s/chart/home-platform/values.yaml`. Use `--values my-platform-values.yaml` for non-secret
+overrides. The chart expects you to create `platform-mysql-admin` and `platform-minio-admin` (or the configured
+names/keys) yourself.
 
 Applications connect to the shared services at:
 

@@ -1,0 +1,113 @@
+# Administrator credentials are supplied out of band as Kubernetes Secrets.
+# Do not put secret values in this file or pass them with --set.
+
+nameOverride: ""
+fullnameOverride: ""
+platform:
+  namespace:
+    create: true
+    name: platform
+    labels: {}
+  imagePullSecrets: []
+storage:
+  class:
+    create: true
+    name: platform-local
+    provisioner: kubernetes.io/no-provisioner
+    volumeBindingMode: WaitForFirstConsumer
+    reclaimPolicy: Retain
+  nodeSelector:
+    home-platform/storage: "true"
+  mysql:
+    persistentVolume:
+      create: true
+      name: platform-mysql-data
+      path: /var/lib/platform/mysql
+      capacity: 50Gi
+      accessModes: [ReadWriteOnce]
+      reclaimPolicy: Retain
+    persistentVolumeClaim:
+      create: true
+      name: platform-mysql-data
+      requestedStorage: 50Gi
+  minio:
+    persistentVolume:
+      create: true
+      name: platform-minio-data
+      path: /var/lib/platform/minio
+      capacity: 1500Gi
+      accessModes: [ReadWriteOnce]
+      reclaimPolicy: Retain
+    persistentVolumeClaim:
+      create: true
+      name: platform-minio-data
+      requestedStorage: 1500Gi
+mysql:
+  enabled: true
+  name: mysql
+  replicas: 1
+  image: { repository: mysql, tag: 8.0.46, pullPolicy: IfNotPresent }
+  adminSecret: { name: platform-mysql-admin, rootPasswordKey: MYSQL_ROOT_PASSWORD }
+  service: { type: ClusterIP, port: 3306 }
+  serverArgs: [--character-set-server=utf8mb4, --collation-server=utf8mb4_0900_ai_ci]
+  startupProbe: { failureThreshold: 30, periodSeconds: 5 }
+  readinessProbe: { periodSeconds: 10 }
+  livenessProbe: { periodSeconds: 15 }
+  resources:
+    requests: { cpu: 250m, memory: 512Mi }
+    limits: { cpu: "1", memory: 2Gi }
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+minio:
+  enabled: true
+  name: minio
+  replicas: 1
+  image: { repository: home-platform/minio, tag: RELEASE.2025-10-15T17-29-55Z, pullPolicy: IfNotPresent }
+  initImage: { repository: busybox, tag: 1.37.0, pullPolicy: IfNotPresent }
+  adminSecret: { name: platform-minio-admin, accessKeyKey: MINIO_ROOT_USER, secretKeyKey: MINIO_ROOT_PASSWORD }
+  service: { type: ClusterIP, s3Port: 9000, consolePort: 9001 }
+  dataDirectory: /data
+  runAsUser: 1000
+  runAsGroup: 1000
+  corsAllowedOrigins:
+    - http://hehmde-pi.local
+    - http://hehmde-pi.local:8080
+    - http://hehmde-pi.local:18080
+    - https://hehmde.com
+    - http://localhost:5173
+    - http://192.168.50.138:5173
+  startupProbe: { failureThreshold: 30, periodSeconds: 5 }
+  readinessProbe: { periodSeconds: 10 }
+  livenessProbe: { periodSeconds: 15 }
+  resources:
+    requests: { cpu: 250m, memory: 1Gi }
+    limits: { cpu: "1", memory: 2Gi }
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+networkPolicy:
+  enabled: true
+  defaultDenyIngress: true
+  mysqlClientNamespaces: [gugum]
+  minioClientNamespaces: [gugum]
+  minioIngressNamespaces: [kube-system, traefik]
+ingress:
+  enabled: true
+  className: traefik
+  gugum:
+    enabled: true
+    namespace: gugum
+    serviceName: gugum-frontend
+    servicePort: 80
+    path: /gugum
+    stripPrefixMiddlewareName: strip-gugum-prefix
+    local: { enabled: true, name: gugum-local, host: hehmde-pi.local, entrypoint: web }
+    public: { enabled: true, name: gugum-public, host: hehmde.com, entrypoint: websecure, tlsSecretName: hehmde-com-tls }
+  media:
+    enabled: true
+    serviceName: minio
+    servicePort: 9000
+    path: /
+    local: { enabled: true, name: gugum-media-local, host: media.hehmde-pi.local, entrypoint: web }
+    public: { enabled: true, name: gugum-media-public, host: media.hehmde.com, entrypoint: websecure, tlsSecretName: media-hehmde-com-tls }

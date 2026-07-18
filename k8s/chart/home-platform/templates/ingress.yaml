@@ -1,0 +1,101 @@
+{{- if and .Values.ingress.enabled .Values.ingress.gugum.enabled }}
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: {{ .Values.ingress.gugum.stripPrefixMiddlewareName }}
+  namespace: {{ .Values.ingress.gugum.namespace }}
+  labels: {{- include "home-platform.labels" . | nindent 4 }}
+spec:
+  stripPrefix:
+    prefixes: [{{ .Values.ingress.gugum.path | quote }}]
+{{- if .Values.ingress.gugum.local.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ .Values.ingress.gugum.local.name }}
+  namespace: {{ .Values.ingress.gugum.namespace }}
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: {{ .Values.ingress.gugum.local.entrypoint | quote }}
+    traefik.ingress.kubernetes.io/router.middlewares: {{ printf "%s-%s@kubernetescrd" .Values.ingress.gugum.namespace .Values.ingress.gugum.stripPrefixMiddlewareName | quote }}
+spec:
+  ingressClassName: {{ .Values.ingress.className }}
+  rules:
+    - host: {{ .Values.ingress.gugum.local.host }}
+      http:
+        paths:
+          - path: {{ .Values.ingress.gugum.path }}
+            pathType: Prefix
+            backend:
+              service: { name: {{ .Values.ingress.gugum.serviceName }}, port: { number: {{ .Values.ingress.gugum.servicePort }} } }
+{{- end }}
+{{- if .Values.ingress.gugum.public.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ .Values.ingress.gugum.public.name }}
+  namespace: {{ .Values.ingress.gugum.namespace }}
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: {{ .Values.ingress.gugum.public.entrypoint | quote }}
+    traefik.ingress.kubernetes.io/router.middlewares: {{ printf "%s-%s@kubernetescrd" .Values.ingress.gugum.namespace .Values.ingress.gugum.stripPrefixMiddlewareName | quote }}
+spec:
+  ingressClassName: {{ .Values.ingress.className }}
+  tls:
+    - hosts: [{{ .Values.ingress.gugum.public.host | quote }}]
+      secretName: {{ .Values.ingress.gugum.public.tlsSecretName }}
+  rules:
+    - host: {{ .Values.ingress.gugum.public.host }}
+      http:
+        paths:
+          - path: {{ .Values.ingress.gugum.path }}
+            pathType: Prefix
+            backend:
+              service: { name: {{ .Values.ingress.gugum.serviceName }}, port: { number: {{ .Values.ingress.gugum.servicePort }} } }
+{{- end }}
+{{- end }}
+{{- if and .Values.ingress.enabled .Values.ingress.media.enabled }}
+{{- if .Values.ingress.media.local.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ .Values.ingress.media.local.name }}
+  namespace: {{ include "home-platform.namespace" . }}
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: {{ .Values.ingress.media.local.entrypoint | quote }}
+spec:
+  ingressClassName: {{ .Values.ingress.className }}
+  rules:
+    - host: {{ .Values.ingress.media.local.host }}
+      http:
+        paths:
+          - path: {{ .Values.ingress.media.path }}
+            pathType: Prefix
+            backend:
+              service: { name: {{ .Values.ingress.media.serviceName }}, port: { number: {{ .Values.ingress.media.servicePort }} } }
+{{- end }}
+{{- if .Values.ingress.media.public.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ .Values.ingress.media.public.name }}
+  namespace: {{ include "home-platform.namespace" . }}
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: {{ .Values.ingress.media.public.entrypoint | quote }}
+spec:
+  ingressClassName: {{ .Values.ingress.className }}
+  tls:
+    - hosts: [{{ .Values.ingress.media.public.host | quote }}]
+      secretName: {{ .Values.ingress.media.public.tlsSecretName }}
+  rules:
+    - host: {{ .Values.ingress.media.public.host }}
+      http:
+        paths:
+          - path: {{ .Values.ingress.media.path }}
+            pathType: Prefix
+            backend:
+              service: { name: {{ .Values.ingress.media.serviceName }}, port: { number: {{ .Values.ingress.media.servicePort }} } }
+{{- end }}
+{{- end }}

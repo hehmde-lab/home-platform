@@ -4,8 +4,8 @@ This is the canonical architecture for the reusable home-server platform that ho
 family services. Application repositories contain their workloads and the manifests that consume this platform;
 shared host, database, object-storage, and cluster infrastructure belongs here.
 
-The checked-in manifests implement the initial shared-service topology. An application is usable only after the
-platform base and that application's consumption manifests have both been applied.
+The Helm chart implements the initial shared-service topology. An application is usable only after the platform
+chart and that application's consumption manifests have both been applied.
 
 ## Repository map
 
@@ -15,7 +15,8 @@ platform base and that application's consumption manifests have both been applie
 | `docs/runbooks/` | Raspberry Pi bootstrap, recovery, and recurring operational procedures. |
 | `images/` | Reproducible source builds for platform images that are no longer safely published upstream. |
 | `kind/` | Local multi-project cluster configuration. |
-| `k8s/base/` | Shared namespace, storage, MySQL, and MinIO workloads. |
+| `k8s/chart/home-platform/` | Helm chart for the platform namespace, retained local storage, MySQL, MinIO, network policies, and platform-owned ingress. All non-secret deployment settings live in `values.yaml`. |
+| `k8s/base/`, `k8s/ingress/` | Legacy Kustomize manifests retained only as a migration reference; deploy the Helm chart. |
 
 ## Goals and boundaries
 

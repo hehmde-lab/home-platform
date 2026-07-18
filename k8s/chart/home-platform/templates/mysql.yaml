@@ -1,0 +1,63 @@
+{{- if .Values.mysql.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Values.mysql.name }}
+  namespace: {{ include "home-platform.namespace" . }}
+  labels:
+    {{- include "home-platform.labels" . | nindent 4 }}
+    app.kubernetes.io/name: {{ .Values.mysql.name }}
+spec:
+  replicas: {{ .Values.mysql.replicas }}
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app.kubernetes.io/name: {{ .Values.mysql.name }} } }
+  template:
+    metadata:
+      labels:
+        {{- include "home-platform.labels" . | nindent 8 }}
+        app.kubernetes.io/name: {{ .Values.mysql.name }}
+    spec:
+      {{- with .Values.platform.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      nodeSelector:
+        {{- toYaml (merge .Values.mysql.nodeSelector .Values.storage.nodeSelector) | nindent 8 }}
+      tolerations: {{- toYaml .Values.mysql.tolerations | nindent 8 }}
+      affinity: {{- toYaml .Values.mysql.affinity | nindent 8 }}
+      containers:
+        - name: mysql
+          image: {{ printf "%s:%s" .Values.mysql.image.repository .Values.mysql.image.tag | quote }}
+          imagePullPolicy: {{ .Values.mysql.image.pullPolicy }}
+          args: {{- toYaml .Values.mysql.serverArgs | nindent 12 }}
+          ports: [{ name: mysql, containerPort: {{ .Values.mysql.service.port }} }]
+          env:
+            - name: MYSQL_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: {{ .Values.mysql.adminSecret.name }}, key: {{ .Values.mysql.adminSecret.rootPasswordKey }} }
+          volumeMounts: [{ name: data, mountPath: /var/lib/mysql }]
+          startupProbe:
+            exec: { command: [mysqladmin, ping, -h127.0.0.1, --silent] }
+            failureThreshold: {{ .Values.mysql.startupProbe.failureThreshold }}
+            periodSeconds: {{ .Values.mysql.startupProbe.periodSeconds }}
+          readinessProbe:
+            exec: { command: [mysqladmin, ping, -h127.0.0.1, --silent] }
+            periodSeconds: {{ .Values.mysql.readinessProbe.periodSeconds }}
+          livenessProbe:
+            exec: { command: [mysqladmin, ping, -h127.0.0.1, --silent] }
+            periodSeconds: {{ .Values.mysql.livenessProbe.periodSeconds }}
+          resources: {{- toYaml .Values.mysql.resources | nindent 12 }}
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: {{ .Values.storage.mysql.persistentVolumeClaim.name }} }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Values.mysql.name }}
+  namespace: {{ include "home-platform.namespace" . }}
+  labels: {{- include "home-platform.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.mysql.service.type }}
+  selector: { app.kubernetes.io/name: {{ .Values.mysql.name }} }
+  ports: [{ name: mysql, port: {{ .Values.mysql.service.port }}, targetPort: mysql }]
+{{- end }}
