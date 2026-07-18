@@ -107,11 +107,9 @@ they do not enforce quotas. Host free-space monitoring remains mandatory.
 
 ## Onboard an application
 
-The platform chart is now ready for an application's own consumption manifests. Follow that application's deployment
-guide to create its restricted credential Secrets and provision its database/account and bucket/policy/quota.
-Application provisioning Jobs may run in `platform` and reference platform administrator Secrets, but their manifests
-belong in the application repository. The chart owns the platform ingress routes; after the application namespace,
-Gugum Service, and referenced TLS Secrets exist, enable them with:
+The platform chart also owns Gugum onboarding: it creates the Gugum namespace, restricted credential Secret,
+runtime contract ConfigMap, database/account, bucket/policy/quota, and ingress configuration. After creating the
+Gugum application/TLS Secrets, install the Gugum workload chart and enable its routes with:
 
 ```bash
 helm upgrade home-platform ./k8s/chart/home-platform \
@@ -121,10 +119,10 @@ helm upgrade home-platform ./k8s/chart/home-platform \
 ```
 
 Important values—including image pins, resource limits, host paths/PV capacities, node selector, service ports,
-network-policy client namespaces, CORS origins, ingress hosts/paths/TLS Secret names, and administrator Secret
-references—are in `k8s/chart/home-platform/values.yaml`. Use `--values my-platform-values.yaml` for non-secret
-overrides. The chart expects you to create `platform-mysql-admin` and `platform-minio-admin` (or the configured
-names/keys) yourself.
+network-policy client namespaces, CORS origins, Gugum onboarding, ingress hosts/paths/TLS Secret names, and
+administrator Secret references—are in `k8s/chart/home-platform/values.yaml`. Use `--values
+my-platform-values.yaml` for non-secret overrides. The chart expects you to create `platform-mysql-admin` and
+`platform-minio-admin` (or the configured names/keys) yourself.
 
 Applications connect to the shared services at:
 
@@ -140,8 +138,8 @@ Keep MySQL and MinIO administrative endpoints cluster-internal:
 ```bash
 kubectl port-forward service/minio 9001:9001 -n platform
 kubectl get pods -n platform
-kubectl logs -n platform job/provision-gugum-mysql
-kubectl logs -n platform job/provision-gugum-minio
+kubectl logs -n platform job/gugum-provision-mysql
+kubectl logs -n platform job/gugum-provision-minio
 ```
 
 Then deploy the application and verify its health, schema migration, and application-specific media or data flows.

@@ -1,0 +1,192 @@
+{{- $g := .Values.applications.gugum }}
+{{- if $g.enabled }}
+{{- $pn := include "home-platform.namespace" . }}
+{{- $mysqlHost := printf "%s.%s.svc.cluster.local" .Values.mysql.name $pn }}
+{{- $minioEndpoint := printf "http://%s.%s.svc.cluster.local:%v" .Values.minio.name $pn .Values.minio.service.s3Port }}
+{{- if not (lookup "v1" "Namespace" "" $g.namespace) }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $g.namespace }}
+  labels: {{- toYaml $g.namespaceLabels | nindent 4 }}
+  annotations:
+    "helm.sh/hook": pre-install
+    "helm.sh/hook-weight": "-12"
+{{- end }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $g.provisionerServiceAccountName }}
+  namespace: {{ $pn }}
+  annotations: { "helm.sh/hook": pre-install,pre-upgrade, "helm.sh/hook-weight": "-11", "helm.sh/hook-delete-policy": before-hook-creation }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: gugum-application-credentials
+  namespace: {{ $g.namespace }}
+  annotations: { "helm.sh/hook": pre-install,pre-upgrade, "helm.sh/hook-weight": "-11", "helm.sh/hook-delete-policy": before-hook-creation }
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [{{ $g.credentialsSecretName | quote }}]
+    verbs: [get, patch, update]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gugum-application-credentials
+  namespace: {{ $g.namespace }}
+  annotations: { "helm.sh/hook": pre-install,pre-upgrade, "helm.sh/hook-weight": "-11", "helm.sh/hook-delete-policy": before-hook-creation }
+subjects: [{ kind: ServiceAccount, name: {{ $g.provisionerServiceAccountName }}, namespace: {{ $pn }} }]
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: gugum-application-credentials }
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: gugum-create-application-credentials
+  namespace: {{ $pn }}
+  annotations: { "helm.sh/hook": pre-install,pre-upgrade, "helm.sh/hook-weight": "-10", "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded }
+spec:
+  backoffLimit: 12
+  template:
+    spec:
+      serviceAccountName: {{ $g.provisionerServiceAccountName }}
+      restartPolicy: OnFailure
+      containers:
+        - name: create
+          image: "{{ .Values.tooling.kubectlImage.repository }}:{{ .Values.tooling.kubectlImage.tag }}"
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              kubectl get secret "$TARGET_SECRET_NAME" -n "$TARGET_NAMESPACE" >/dev/null 2>&1 && exit 0
+              umask 077; d="$(mktemp -d)"; trap 'rm -rf "$d"' EXIT
+              tr -dc 'A-Za-z0-9' </dev/urandom | head -c 40 >"$d/MYSQL_PASSWORD"
+              tr -dc 'A-Za-z0-9' </dev/urandom | head -c 20 >"$d/MINIO_ACCESS_KEY"
+              tr -dc 'A-Za-z0-9' </dev/urandom | head -c 40 >"$d/MINIO_SECRET_KEY"
+              kubectl create secret generic "$TARGET_SECRET_NAME" -n "$TARGET_NAMESPACE" --from-literal=MYSQL_USERNAME="$MYSQL_USERNAME" --from-file=MYSQL_PASSWORD="$d/MYSQL_PASSWORD" --from-file=MINIO_ACCESS_KEY="$d/MINIO_ACCESS_KEY" --from-file=MINIO_SECRET_KEY="$d/MINIO_SECRET_KEY"
+          env:
+            - { name: TARGET_NAMESPACE, value: {{ $g.namespace | quote }} }
+            - { name: TARGET_SECRET_NAME, value: {{ $g.credentialsSecretName | quote }} }
+            - { name: MYSQL_USERNAME, value: {{ $g.database.username | quote }} }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gugum-minio-policy
+  namespace: {{ $pn }}
+  annotations: { "helm.sh/hook": pre-install,pre-upgrade, "helm.sh/hook-weight": "-9", "helm.sh/hook-delete-policy": before-hook-creation }
+data:
+  policy.json: |
+    {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetBucketLocation","s3:ListBucket","s3:ListBucketMultipartUploads"],"Resource":["arn:aws:s3:::{{ $g.media.bucket }}"]},{"Effect":"Allow","Action":["s3:AbortMultipartUpload","s3:DeleteObject","s3:GetObject","s3:ListMultipartUploadParts","s3:PutObject"],"Resource":["arn:aws:s3:::{{ $g.media.bucket }}/*"]}]}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: gugum-provision-mysql
+  namespace: {{ $pn }}
+  annotations: { "helm.sh/hook": pre-install,pre-upgrade, "helm.sh/hook-weight": "-5", "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded }
+spec:
+  backoffLimit: 12
+  template:
+    spec:
+      serviceAccountName: {{ $g.provisionerServiceAccountName }}
+      restartPolicy: OnFailure
+      initContainers:
+        - name: credentials
+          image: "{{ .Values.tooling.kubectlImage.repository }}:{{ .Values.tooling.kubectlImage.tag }}"
+          command: ["/bin/sh", "-ec"]
+          args: ["kubectl get secret $TARGET_SECRET_NAME -n $TARGET_NAMESPACE -o jsonpath='{.data.MYSQL_PASSWORD}' | base64 -d >/credentials/MYSQL_PASSWORD; test -s /credentials/MYSQL_PASSWORD"]
+          env:
+            - { name: TARGET_NAMESPACE, value: {{ $g.namespace | quote }} }
+            - { name: TARGET_SECRET_NAME, value: {{ $g.credentialsSecretName | quote }} }
+          volumeMounts: [{ name: credentials, mountPath: /credentials }]
+      containers:
+        - name: provision
+          image: "{{ .Values.mysql.image.repository }}:{{ .Values.mysql.image.tag }}"
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              until mysqladmin ping -h"$MYSQL_HOST" --port="$MYSQL_PORT" --silent; do sleep 2; done
+              mysql -h"$MYSQL_HOST" --port="$MYSQL_PORT" -uroot -p"$MYSQL_ROOT_PASSWORD" <<SQL
+              CREATE DATABASE IF NOT EXISTS \`$DATABASE\` CHARACTER SET utf8mb4 COLLATE $COLLATION;
+              CREATE USER IF NOT EXISTS '$USERNAME'@'%' IDENTIFIED BY '$(cat /credentials/MYSQL_PASSWORD)';
+              ALTER USER '$USERNAME'@'%' IDENTIFIED BY '$(cat /credentials/MYSQL_PASSWORD)';
+              GRANT ALL PRIVILEGES ON \`$DATABASE\`.* TO '$USERNAME'@'%'; FLUSH PRIVILEGES;
+              SQL
+          env:
+            - { name: MYSQL_HOST, value: {{ $mysqlHost | quote }} }
+            - { name: MYSQL_PORT, value: {{ .Values.mysql.service.port | quote }} }
+            - { name: DATABASE, value: {{ $g.database.name | quote }} }
+            - { name: USERNAME, value: {{ $g.database.username | quote }} }
+            - { name: COLLATION, value: {{ $g.database.collation | quote }} }
+            - name: MYSQL_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: {{ .Values.mysql.adminSecret.name }}, key: {{ .Values.mysql.adminSecret.rootPasswordKey }} }
+          volumeMounts: [{ name: credentials, mountPath: /credentials, readOnly: true }]
+      volumes: [{ name: credentials, emptyDir: { medium: Memory } }]
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: gugum-provision-minio
+  namespace: {{ $pn }}
+  annotations: { "helm.sh/hook": pre-install,pre-upgrade, "helm.sh/hook-weight": "-5", "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded }
+spec:
+  backoffLimit: 12
+  template:
+    spec:
+      serviceAccountName: {{ $g.provisionerServiceAccountName }}
+      restartPolicy: OnFailure
+      initContainers:
+        - name: credentials
+          image: "{{ .Values.tooling.kubectlImage.repository }}:{{ .Values.tooling.kubectlImage.tag }}"
+          command: ["/bin/sh", "-ec"]
+          args: ["kubectl get secret $TARGET_SECRET_NAME -n $TARGET_NAMESPACE -o jsonpath='{.data.MINIO_ACCESS_KEY}' | base64 -d >/credentials/MINIO_ACCESS_KEY; kubectl get secret $TARGET_SECRET_NAME -n $TARGET_NAMESPACE -o jsonpath='{.data.MINIO_SECRET_KEY}' | base64 -d >/credentials/MINIO_SECRET_KEY; test -s /credentials/MINIO_ACCESS_KEY; test -s /credentials/MINIO_SECRET_KEY"]
+          env:
+            - { name: TARGET_NAMESPACE, value: {{ $g.namespace | quote }} }
+            - { name: TARGET_SECRET_NAME, value: {{ $g.credentialsSecretName | quote }} }
+          volumeMounts: [{ name: credentials, mountPath: /credentials }]
+      containers:
+        - name: provision
+          image: "{{ .Values.minio.clientImage.repository }}:{{ .Values.minio.clientImage.tag }}"
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              until mc alias set platform "$MINIO_ENDPOINT" "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD"; do sleep 2; done
+              mc mb --ignore-existing "platform/$BUCKET"; mc admin policy create platform "$POLICY" /config/policy.json || mc admin policy info platform "$POLICY"
+              mc admin user add platform "$(cat /credentials/MINIO_ACCESS_KEY)" "$(cat /credentials/MINIO_SECRET_KEY)"; mc admin policy attach platform "$POLICY" --user "$(cat /credentials/MINIO_ACCESS_KEY)"; mc quota set "platform/$BUCKET" --size "$QUOTA"
+          env:
+            - { name: MINIO_ENDPOINT, value: {{ $minioEndpoint | quote }} }
+            - { name: BUCKET, value: {{ $g.media.bucket | quote }} }
+            - { name: POLICY, value: {{ $g.media.policyName | quote }} }
+            - { name: QUOTA, value: {{ $g.media.quota | quote }} }
+            - name: MINIO_ROOT_USER
+              valueFrom:
+                secretKeyRef: { name: {{ .Values.minio.adminSecret.name }}, key: {{ .Values.minio.adminSecret.accessKeyKey }} }
+            - name: MINIO_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: {{ .Values.minio.adminSecret.name }}, key: {{ .Values.minio.adminSecret.secretKeyKey }} }
+          volumeMounts: [{ name: policy, mountPath: /config, readOnly: true }, { name: credentials, mountPath: /credentials, readOnly: true }]
+      volumes:
+        - name: policy
+          configMap: { name: gugum-minio-policy }
+        - name: credentials
+          emptyDir: { medium: Memory }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $g.contractConfigMapName }}
+  namespace: {{ $g.namespace }}
+data:
+  SPRING_DATASOURCE_URL: {{ printf "jdbc:mysql://%s:%v/%s?%s" $mysqlHost .Values.mysql.service.port $g.database.name $g.database.jdbcOptions | quote }}
+  SPRING_DATASOURCE_DRIVER_CLASS_NAME: {{ $g.database.driverClassName | quote }}
+  GUGUM_MEDIA_S3_ENDPOINT: {{ $minioEndpoint | quote }}
+  GUGUM_MEDIA_PUBLIC_ENDPOINT: {{ $g.media.publicEndpoint | quote }}
+  GUGUM_MEDIA_BUCKET: {{ $g.media.bucket | quote }}
+{{- end }}

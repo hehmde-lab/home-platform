@@ -30,9 +30,9 @@ chart and that application's consumption manifests have both been applied.
   do not make a single host or drive highly available.
 
 The platform owns the host OS, Kubernetes runtime, ingress infrastructure, shared MySQL, shared MinIO, persistent
-storage, ingress routing and TLS, platform administrator credentials, monitoring, and backup jobs. Each application
-owns its schema migrations, database contents, MinIO object lifecycle, application credentials, database/bucket
-provisioning manifests, and user-facing behaviour.
+storage, ingress routing and TLS, platform administrator credentials, monitoring, backup jobs, and declarative
+application onboarding. Each application owns its schema migrations, database contents, MinIO object lifecycle,
+application behaviour, and application-only workloads.
 
 ## Current Raspberry Pi baseline
 
@@ -224,10 +224,10 @@ Shared infrastructure does not mean shared application credentials:
 | Bucket-scoped MinIO account | Application namespace | That application's workloads only |
 | TLS private keys | Platform or ingress controller | The terminating ingress component only |
 
-Application provisioning must be repeatable and idempotent: create the application database and account, create its
-bucket and object-store account, apply the least-privilege policy, then use the platform's secret-management process
-to write only restricted credentials into the application namespace. Do not commit real credentials to either
-repository.
+Application onboarding must be repeatable and idempotent: create the application database and account, create its
+bucket and object-store account, apply the least-privilege policy, then write only restricted credentials into the
+application namespace. The `home-platform` chart is the single source for onboarding configuration. Do not commit
+real credentials to either repository.
 
 ## Backups and recovery
 
@@ -261,10 +261,9 @@ health checks, and retain a documented rollback or restore path.
 
 ## Application integration
 
-Each application repository owns a versioned platform-consumption contract and manifests for its database/account,
-bucket/policy/quota, Kubernetes Secret-key references, browser-facing object endpoint, and provisioning order. These
-resources may run in the `platform` namespace when they operate on platform Services; keeping their manifests with
-the application preserves lifecycle ownership without granting application workloads administrator credentials.
+The `home-platform` chart owns versioned onboarding settings for each hosted application: database/account,
+bucket/policy/quota, restricted credential Secret, runtime contract ConfigMap, browser-facing object endpoint, and
+ingress route. Application charts consume the resulting Secret and ConfigMap without administrator credentials.
 
 The platform base can be upgraded independently from an application only while those contracts remain compatible.
 Breaking endpoint, credential, database-version, or S3-policy changes require coordinated application updates and a

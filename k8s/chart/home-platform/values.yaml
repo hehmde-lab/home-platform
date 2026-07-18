@@ -65,6 +65,7 @@ minio:
   replicas: 1
   image: { repository: home-platform/minio, tag: RELEASE.2025-10-15T17-29-55Z, pullPolicy: IfNotPresent }
   initImage: { repository: busybox, tag: 1.37.0, pullPolicy: IfNotPresent }
+  clientImage: { repository: home-platform/mc, tag: RELEASE.2025-08-13T08-35-41Z, pullPolicy: IfNotPresent }
   adminSecret: { name: platform-minio-admin, accessKeyKey: MINIO_ROOT_USER, secretKeyKey: MINIO_ROOT_PASSWORD }
   service: { type: ClusterIP, s3Port: 9000, consolePort: 9001 }
   dataDirectory: /data
@@ -92,12 +93,34 @@ networkPolicy:
   mysqlClientNamespaces: [gugum]
   minioClientNamespaces: [gugum]
   minioIngressNamespaces: [kube-system, traefik]
+tooling:
+  kubectlImage: { repository: bitnami/kubectl, tag: 1.32.3, pullPolicy: IfNotPresent }
+applications:
+  gugum:
+    enabled: true
+    namespace: gugum
+    namespaceLabels:
+      home-platform/mysql-client: "true"
+      home-platform/minio-client: "true"
+    credentialsSecretName: gugum-platform-secret
+    contractConfigMapName: gugum-platform-contract
+    provisionerServiceAccountName: gugum-provisioner
+    database:
+      name: family_service
+      username: gugum_app
+      collation: utf8mb4_0900_ai_ci
+      jdbcOptions: useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+      driverClassName: com.mysql.cj.jdbc.Driver
+    media:
+      bucket: gugum-media
+      policyName: gugum-media
+      quota: 1500GB
+      publicEndpoint: https://media.hehmde.com
 ingress:
   enabled: true
   className: traefik
   gugum:
     enabled: true
-    namespace: gugum
     serviceName: gugum-frontend
     servicePort: 80
     path: /gugum
