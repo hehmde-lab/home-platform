@@ -40,7 +40,7 @@ and compatibility notes before deliberately changing this pin.
 ```bash
 curl -sfL https://get.k3s.io | \
   INSTALL_K3S_VERSION='v1.36.1+k3s1' \
-  sh -s - server --write-kubeconfig-mode 0600
+  sh -s - server --write-kubeconfig-mode 0600 --tls-san hehmde-pi.local
 ```
 
 Configure `kubectl` for the administrator, then label the single storage node:
@@ -94,6 +94,18 @@ directory and never commit or share it.
 
    If the connection is refused, confirm that TCP port `6443` is reachable only from your trusted LAN and that the
    host used in the replacement is valid for the K3s server certificate. Do not expose the Kubernetes API publicly.
+
+   For an existing K3s installation whose certificate has the short host name (for example `hehmde-pi`) but not the
+   `.local` name, keep the reachable server address and add a TLS verification name to the kubeconfig instead:
+
+   ```powershell
+   (Get-Content -Raw $platformKubeconfig).Replace('server: https://<pi-host>:6443', "server: https://<pi-host>:6443`n    tls-server-name: <certificate-hostname>") | Set-Content -Encoding utf8 $platformKubeconfig
+   kubectl --kubeconfig $platformKubeconfig get nodes -o wide
+   ```
+
+   For this Pi, use `<pi-host>` as `hehmde-pi.local` and `<certificate-hostname>` as `hehmde-pi`. For a permanent
+   solution, add the desired LAN name under `tls-san:` in `/etc/rancher/k3s/config.yaml` and rotate the `api-server`
+   certificate during a maintenance window before changing the kubeconfig back.
 
 2. Build the pinned ARM64 MinIO and `mc` images on the PC, copy the OCI archives to the Pi, then import them into
    K3s:
