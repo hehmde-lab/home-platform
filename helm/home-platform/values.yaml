@@ -97,7 +97,9 @@ networkPolicy:
   minioClientNamespaces: [gugum]
   minioIngressNamespaces: [kube-system, traefik]
 tooling:
-  kubectlImage: { repository: bitnami/kubectl, tag: 1.32.3, pullPolicy: IfNotPresent }
+  # This image runs the short-lived, in-cluster onboarding Jobs. Keep it within
+  # one Kubernetes minor version of the control plane.
+  kubectlImage: { repository: registry.k8s.io/kubectl, tag: v1.32.3, pullPolicy: IfNotPresent }
 applications:
   gugum:
     enabled: true

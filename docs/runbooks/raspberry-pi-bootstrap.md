@@ -108,7 +108,8 @@ directory and never commit or share it.
    certificate during a maintenance window before changing the kubeconfig back.
 
 2. Build the pinned ARM64 MinIO and `mc` images on the PC, copy the OCI archives to the Pi, then import them into
-   K3s:
+   K3s. The onboarding Jobs pull the pinned, multi-architecture Kubernetes-maintained `registry.k8s.io/kubectl:v1.32.3`
+   image directly on the Pi; ensure the Pi can reach `registry.k8s.io` during the first platform deployment:
 
    ```powershell
    docker buildx build --platform linux/arm64 --tag home-platform/minio:RELEASE.2025-10-15T17-29-55Z --output type=oci,dest=home-platform-minio-arm64.tar images/minio
