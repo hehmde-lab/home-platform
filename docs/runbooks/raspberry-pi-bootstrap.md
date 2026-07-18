@@ -149,7 +149,7 @@ directory and never commit or share it.
 4. Install the platform without application ingress until Gugum’s Service and TLS Secrets exist:
 
    ```powershell
-   helm upgrade --install home-platform .\helm\home-platform --kubeconfig $platformKubeconfig --namespace platform --create-namespace --set ingress.enabled=false --wait --timeout 10m
+   helm upgrade --install home-platform .\helm\home-platform --kubeconfig $platformKubeconfig --namespace platform --set ingress.enabled=false --wait --timeout 10m
    kubectl --kubeconfig $platformKubeconfig rollout status deployment/mysql -n platform --timeout=300s
    kubectl --kubeconfig $platformKubeconfig rollout status deployment/minio -n platform --timeout=300s
    kubectl --kubeconfig $platformKubeconfig get pods,pv,pvc -A

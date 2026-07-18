@@ -5,7 +5,10 @@ nameOverride: ""
 fullnameOverride: ""
 platform:
   namespace:
-    create: true
+    # Create this only when Helm, rather than your secret-management process,
+    # owns the namespace. The documented deployment creates it first so the
+    # administrator Secrets can be supplied before this release is installed.
+    create: false
     name: platform
     labels: {}
   imagePullSecrets: []
