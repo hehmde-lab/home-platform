@@ -45,7 +45,7 @@ spec:
               containerPort: 9001
           env:
             - name: MINIO_API_CORS_ALLOW_ORIGIN
-              value: http://hehmde-pi.local,https://hehmde.com,http://localhost:5173,http://192.168.50.138:5173
+              value: http://hehmde-pi.local,http://hehmde-pi.local:8080,http://hehmde-pi.local:18080,https://hehmde.com,http://localhost:5173,http://192.168.50.138:5173
             - name: MINIO_ROOT_USER
               valueFrom:
                 secretKeyRef:

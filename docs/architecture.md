@@ -199,6 +199,8 @@ query-latency metrics.
 - Pin the MinIO container version or digest. Do not operate the shared platform on an unreviewed `latest` image.
 - Configure CORS per approved browser origin and keep all buckets private. Issue short-lived signed URLs only after
   application authorization.
+- Gugum's approved local browser origins include `http://hehmde-pi.local:8080`; `:18080` is also retained for an
+  alternate Kind mapping when the standard port is already occupied.
 
 The initial resource envelope is a 1 GiB memory request, a 2 GiB memory limit, a 250 millicore CPU request, and a
 one-core CPU limit. Preview processing belongs to Gugum rather than MinIO and must remain bounded independently.
