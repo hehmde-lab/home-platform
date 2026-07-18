@@ -87,8 +87,8 @@ directory and never commit or share it.
    ```powershell
    $platformKubeconfig = Join-Path $env:USERPROFILE ".kube\home-platform.yaml"
    New-Item -ItemType Directory -Force (Split-Path $platformKubeconfig) | Out-Null
-   ssh <pi-user>@<pi-host> "sudo cat /etc/rancher/k3s/k3s.yaml" | Set-Content -NoNewline $platformKubeconfig
-   (Get-Content -Raw $platformKubeconfig).Replace('https://127.0.0.1:6443', 'https://<pi-host>:6443') | Set-Content -NoNewline $platformKubeconfig
+   ssh <pi-user>@<pi-host> "sudo cat /etc/rancher/k3s/k3s.yaml" | Set-Content -Encoding utf8 $platformKubeconfig
+   (Get-Content -Raw $platformKubeconfig).Replace('https://127.0.0.1:6443', 'https://<pi-host>:6443') | Set-Content -Encoding utf8 $platformKubeconfig
    kubectl --kubeconfig $platformKubeconfig get nodes -o wide
    ```
 
