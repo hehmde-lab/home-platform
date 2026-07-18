@@ -16,7 +16,6 @@ chart and that application's consumption manifests have both been applied.
 | `images/` | Reproducible source builds for platform images that are no longer safely published upstream. |
 | `kind/` | Local multi-project cluster configuration. |
 | `k8s/chart/home-platform/` | Helm chart for the platform namespace, retained local storage, MySQL, MinIO, network policies, and platform-owned ingress. All non-secret deployment settings live in `values.yaml`. |
-| `k8s/base/`, `k8s/ingress/` | Legacy Kustomize manifests retained only as a migration reference; deploy the Helm chart. |
 
 ## Goals and boundaries
 

@@ -2,7 +2,7 @@
 
 This guide deploys one shared MySQL instance and one shared MinIO instance for Gugum and future family services. The
 `k8s/chart/home-platform` Helm chart owns the platform namespace, retained local storage, workloads, network policies,
-and platform-owned ingress. The legacy Kustomize directories are migration references only.
+and platform-owned ingress.
 
 ## Prerequisites
 
