@@ -5,7 +5,7 @@
 Before changing this platform, read:
 
 1. [Platform architecture](docs/architecture.md)
-2. [Kubernetes deployment guide](k8s/README.md)
+2. [Raspberry Pi bootstrap and PC deployment](docs/runbooks/raspberry-pi-bootstrap.md)
 3. The relevant application contract in that application's repository
 4. The relevant operational runbook under `docs/runbooks/`
 

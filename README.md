@@ -6,7 +6,7 @@ shared MinIO-compatible object storage, persistent volumes, generic application 
 Start with:
 
 - [Platform architecture](docs/architecture.md)
-- [Kubernetes deployment guide](k8s/README.md)
+- [Raspberry Pi bootstrap and PC deployment](docs/runbooks/raspberry-pi-bootstrap.md)
 - [Raspberry Pi bootstrap](docs/runbooks/raspberry-pi-bootstrap.md)
 
 Application repositories own their platform-consumption manifests and integration contracts. They consume platform

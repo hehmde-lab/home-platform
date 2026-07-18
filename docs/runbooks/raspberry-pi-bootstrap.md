@@ -75,5 +75,59 @@ sudo k3s ctr images import home-platform-mc-arm64.tar
 sudo k3s ctr images list | grep home-platform
 ```
 
-Continue with [the Kubernetes deployment guide](../../k8s/README.md). Reboot only after `kubectl get pods -A` is
-healthy and the platform data paths have been verified.
+## Deploy the platform from a PC
+
+Use this procedure after the Pi has completed the preceding bootstrap. Run the commands from a checkout of the
+`home-platform` repository on your PC. Replace `<pi-user>` and `<pi-host>` with the SSH user and stable Pi hostname
+or LAN address. The copied K3s kubeconfig is a cluster-administrator credential: keep it in a protected local
+directory and never commit or share it.
+
+1. Copy the kubeconfig over SSH, point it at the Pi instead of loopback, and verify access. On Windows PowerShell:
+
+   ```powershell
+   $platformKubeconfig = Join-Path $env:USERPROFILE ".kube\home-platform.yaml"
+   New-Item -ItemType Directory -Force (Split-Path $platformKubeconfig) | Out-Null
+   ssh <pi-user>@<pi-host> "sudo cat /etc/rancher/k3s/k3s.yaml" | Set-Content -NoNewline $platformKubeconfig
+   (Get-Content -Raw $platformKubeconfig).Replace('https://127.0.0.1:6443', 'https://<pi-host>:6443') | Set-Content -NoNewline $platformKubeconfig
+   kubectl --kubeconfig $platformKubeconfig get nodes -o wide
+   ```
+
+   If the connection is refused, confirm that TCP port `6443` is reachable only from your trusted LAN and that the
+   host used in the replacement is valid for the K3s server certificate. Do not expose the Kubernetes API publicly.
+
+2. Build the pinned ARM64 MinIO and `mc` images on the PC, copy the OCI archives to the Pi, then import them into
+   K3s:
+
+   ```powershell
+   docker buildx build --platform linux/arm64 --tag home-platform/minio:RELEASE.2025-10-15T17-29-55Z --output type=oci,dest=home-platform-minio-arm64.tar images/minio
+   docker buildx build --platform linux/arm64 --tag home-platform/mc:RELEASE.2025-08-13T08-35-41Z --output type=oci,dest=home-platform-mc-arm64.tar images/mc
+   scp .\home-platform-minio-arm64.tar .\home-platform-mc-arm64.tar <pi-user>@<pi-host>:/tmp/
+   ssh <pi-user>@<pi-host> "sudo k3s ctr images import /tmp/home-platform-minio-arm64.tar && sudo k3s ctr images import /tmp/home-platform-mc-arm64.tar && rm /tmp/home-platform-minio-arm64.tar /tmp/home-platform-mc-arm64.tar"
+   ```
+
+3. Create the platform administrator Secrets yourself through the approved secret-management process. The Helm chart
+   expects `platform-mysql-admin` (`MYSQL_ROOT_PASSWORD`) and `platform-minio-admin` (`MINIO_ROOT_USER`,
+   `MINIO_ROOT_PASSWORD`) in the `platform` namespace. Create that namespace first with
+   `kubectl --kubeconfig $platformKubeconfig create namespace platform --dry-run=client -o yaml | kubectl --kubeconfig $platformKubeconfig apply -f -`.
+   Do not pass secret values to Helm.
+
+4. Install the platform without application ingress until Gugum’s Service and TLS Secrets exist:
+
+   ```powershell
+   helm upgrade --install home-platform .\helm\home-platform --kubeconfig $platformKubeconfig --namespace platform --create-namespace --set ingress.enabled=false --wait --timeout 10m
+   kubectl --kubeconfig $platformKubeconfig rollout status deployment/mysql -n platform --timeout=300s
+   kubectl --kubeconfig $platformKubeconfig rollout status deployment/minio -n platform --timeout=300s
+   kubectl --kubeconfig $platformKubeconfig get pods,pv,pvc -A
+   ```
+
+5. Build and deploy Gugum from its repository using `helm/gugum`, then enable platform ingress with the same
+   `home-platform` release:
+
+   ```powershell
+   helm upgrade home-platform .\helm\home-platform --kubeconfig $platformKubeconfig --namespace platform --reuse-values --set ingress.enabled=true --wait --timeout 10m
+   kubectl --kubeconfig $platformKubeconfig get ingress -A
+   ```
+
+   Before enabling the public routes, provide `hehmde-com-tls` in `gugum` and `media-hehmde-com-tls` in `platform`.
+   Reboot only after `kubectl --kubeconfig $platformKubeconfig get pods -A` is healthy and the platform data paths
+   have been verified.
