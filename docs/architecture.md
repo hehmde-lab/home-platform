@@ -226,7 +226,9 @@ Shared infrastructure does not mean shared application credentials:
 Application onboarding must be repeatable and idempotent: create the application database and account, create its
 bucket and object-store account, apply the least-privilege policy, then write only restricted credentials into the
 application namespace. The `home-platform` chart is the single source for onboarding configuration. Do not commit
-real credentials to either repository.
+real credentials to either repository. The chart applies platform services and the onboarding RBAC as ordinary
+resources, then runs credential and database/bucket provisioning as post-install/post-upgrade Jobs. This ensures
+the Jobs do not wait on services Helm has not yet created.
 
 ## Backups and recovery
 

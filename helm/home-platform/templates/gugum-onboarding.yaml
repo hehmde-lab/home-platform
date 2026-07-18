@@ -9,9 +9,6 @@ kind: Namespace
 metadata:
   name: {{ $g.namespace }}
   labels: {{- toYaml $g.namespaceLabels | nindent 4 }}
-  annotations:
-    "helm.sh/hook": pre-install
-    "helm.sh/hook-weight": "-12"
 {{- end }}
 ---
 apiVersion: v1
@@ -19,14 +16,12 @@ kind: ServiceAccount
 metadata:
   name: {{ $g.provisionerServiceAccountName }}
   namespace: {{ $pn }}
-  annotations: { "helm.sh/hook": pre-install,pre-upgrade, "helm.sh/hook-weight": "-11", "helm.sh/hook-delete-policy": before-hook-creation }
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: gugum-application-credentials
   namespace: {{ $g.namespace }}
-  annotations: { "helm.sh/hook": pre-install,pre-upgrade, "helm.sh/hook-weight": "-11", "helm.sh/hook-delete-policy": before-hook-creation }
 rules:
   - apiGroups: [""]
     resources: [secrets]
@@ -41,7 +36,6 @@ kind: RoleBinding
 metadata:
   name: gugum-application-credentials
   namespace: {{ $g.namespace }}
-  annotations: { "helm.sh/hook": pre-install,pre-upgrade, "helm.sh/hook-weight": "-11", "helm.sh/hook-delete-policy": before-hook-creation }
 subjects: [{ kind: ServiceAccount, name: {{ $g.provisionerServiceAccountName }}, namespace: {{ $pn }} }]
 roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: gugum-application-credentials }
 ---
@@ -50,7 +44,10 @@ kind: Job
 metadata:
   name: gugum-create-application-credentials
   namespace: {{ $pn }}
-  annotations: { "helm.sh/hook": pre-install,pre-upgrade, "helm.sh/hook-weight": "-10", "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded }
+  annotations:
+    "helm.sh/hook": "post-install,post-upgrade"
+    "helm.sh/hook-weight": "0"
+    "helm.sh/hook-delete-policy": "before-hook-creation,hook-succeeded"
 spec:
   backoffLimit: 12
   template:
@@ -79,7 +76,6 @@ kind: ConfigMap
 metadata:
   name: gugum-minio-policy
   namespace: {{ $pn }}
-  annotations: { "helm.sh/hook": pre-install,pre-upgrade, "helm.sh/hook-weight": "-9", "helm.sh/hook-delete-policy": before-hook-creation }
 data:
   policy.json: |
     {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetBucketLocation","s3:ListBucket","s3:ListBucketMultipartUploads"],"Resource":["arn:aws:s3:::{{ $g.media.bucket }}"]},{"Effect":"Allow","Action":["s3:AbortMultipartUpload","s3:DeleteObject","s3:GetObject","s3:ListMultipartUploadParts","s3:PutObject"],"Resource":["arn:aws:s3:::{{ $g.media.bucket }}/*"]}]}
@@ -89,7 +85,10 @@ kind: Job
 metadata:
   name: gugum-provision-mysql
   namespace: {{ $pn }}
-  annotations: { "helm.sh/hook": pre-install,pre-upgrade, "helm.sh/hook-weight": "-5", "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded }
+  annotations:
+    "helm.sh/hook": "post-install,post-upgrade"
+    "helm.sh/hook-weight": "1"
+    "helm.sh/hook-delete-policy": "before-hook-creation,hook-succeeded"
 spec:
   backoffLimit: 12
   template:
@@ -135,7 +134,10 @@ kind: Job
 metadata:
   name: gugum-provision-minio
   namespace: {{ $pn }}
-  annotations: { "helm.sh/hook": pre-install,pre-upgrade, "helm.sh/hook-weight": "-5", "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded }
+  annotations:
+    "helm.sh/hook": "post-install,post-upgrade"
+    "helm.sh/hook-weight": "1"
+    "helm.sh/hook-delete-policy": "before-hook-creation,hook-succeeded"
 spec:
   backoffLimit: 12
   template:

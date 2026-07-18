@@ -11,7 +11,14 @@ the version pin and source attribution when publishing an image.
 `images/mc/Dockerfile` builds the short-lived provisioning client at `RELEASE.2025-08-13T08-35-41Z`. The client image
 is used only by provisioning/administration Jobs and is not a long-running service.
 
-Before changing either pin:
+## Kubernetes client helper
+
+`images/kubectl/Dockerfile` combines the pinned Kubernetes `v1.32.3` `kubectl` binary with BusyBox `1.37.0`.
+Kubernetes' upstream image is intentionally shell-less, while the platform's short-lived onboarding Jobs use POSIX
+shell scripts to create application-scoped Secrets and provision database and bucket access. This helper is not
+used by application workloads.
+
+Before changing an image pin:
 
 1. Review upstream release/security notes and repository maintenance status.
 2. Build both `linux/amd64` and `linux/arm64` images.
