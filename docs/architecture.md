@@ -15,7 +15,7 @@ chart and that application's consumption manifests have both been applied.
 | `docs/runbooks/` | Raspberry Pi bootstrap, recovery, and recurring operational procedures. |
 | `images/` | Reproducible source builds for platform images that are no longer safely published upstream. |
 | `kind/` | Local multi-project cluster configuration. |
-| `k8s/chart/home-platform/` | Helm chart for the platform namespace, retained local storage, MySQL, MinIO, network policies, and platform-owned ingress. All non-secret deployment settings live in `values.yaml`. |
+| `helm/home-platform/` | Helm chart for the platform namespace, retained local storage, MySQL, MinIO, network policies, and platform-owned ingress. All non-secret deployment settings live in `values.yaml`. |
 
 ## Goals and boundaries
 
