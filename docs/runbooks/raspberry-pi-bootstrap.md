@@ -18,11 +18,74 @@ lsusb -t
 The architecture baseline expects `aarch64`, the T5 EVO as the root disk, at least 200 GB free, active cooling, wired
 Ethernet, and a stable 5 V / 5 A supply.
 
-Enable SSD trimming after confirming the USB bridge reports discard support:
+## Enable and verify SSD TRIM
+
+Check whether the T5 EVO already exposes discard support through USB:
 
 ```bash
 lsblk --discard
+```
+
+If `sda` has non-zero `DISC-GRAN` and `DISC-MAX` values, skip to the `fstrim` verification below. If both values
+are `0B`, the T5 EVO USB interface is not exposing UNMAP (SCSI discard) to Linux by default. Do not enable the
+timer yet. First check whether the kernel provides a provisioning-mode control and identify the SCSI address for
+`sda`:
+
+```bash
+find /sys/class/scsi_disk -name provisioning_mode -print -exec cat {} \;
+readlink -f /sys/block/sda/device
+```
+
+The final component of the second command's output is an address such as `0:0:0:0`. If a matching
+`/sys/class/scsi_disk/<address>/provisioning_mode` file exists, temporarily select UNMAP and confirm that discard
+is now exposed:
+
+```bash
+echo unmap | sudo tee /sys/class/scsi_disk/<address>/provisioning_mode
+lsblk --discard
+```
+
+Replace `<address>` with the actual SCSI address. Continue only when `sda` now reports non-zero discard values.
+This setting is temporary and is reset after a reboot. If no matching provisioning-mode file exists, or discard
+values remain `0B`, do not force this workaround; leave scheduled TRIM disabled.
+
+Before making the setting persistent, verify that the filesystem accepts a real discard request:
+
+```bash
+sudo fstrim -av
+```
+
+For the observed T5 EVO, `lsusb -nn` reports the USB ID `04e8:6200`. Create the following udev rule to apply the
+working UNMAP setting whenever that drive is connected. Confirm the ID on the host before using it; the vendor and
+product fields contain the two separate parts of the USB ID, not the complete `vendor:product` string.
+
+```bash
+lsusb -nn
+sudo nano /etc/udev/rules.d/50-usb-ssd-trim.rules
+```
+
+Add this one line to the rule file:
+
+```udev
+ACTION=="add|change", SUBSYSTEM=="scsi_disk", ATTRS{idVendor}=="04e8", ATTRS{idProduct}=="6200", ATTR{provisioning_mode}="unmap"
+```
+
+Reload the rules and apply them, then confirm the setting also survives a reboot:
+
+```bash
+sudo udevadm control --reload-rules
+sudo udevadm trigger --action=change --subsystem-match=scsi_disk
+sudo udevadm settle
+lsblk --discard
+sudo reboot
+```
+
+After reconnecting, run `lsblk --discard` again. Only when `sda` continues to report non-zero discard values should
+the periodic timer be enabled:
+
+```bash
 sudo systemctl enable --now fstrim.timer
+systemctl status fstrim.timer
 ```
 
 Create platform-owned storage directories before Kubernetes:
@@ -30,6 +93,32 @@ Create platform-owned storage directories before Kubernetes:
 ```bash
 sudo install -d -m 0755 /var/lib/platform/mysql
 sudo install -d -m 0755 /var/lib/platform/minio
+```
+
+## Enable the required Raspberry Pi cgroups
+
+K3s requires memory cgroups on Raspberry Pi OS. Before installing K3s, inspect the kernel command line:
+
+```bash
+cat /boot/firmware/cmdline.txt
+```
+
+If `cgroup_memory=1` and `cgroup_enable=memory` are not already present, edit the file:
+
+```bash
+sudo nano /boot/firmware/cmdline.txt
+```
+
+Append the following two parameters to the end of its existing single line. Do not add a second line:
+
+```text
+cgroup_memory=1 cgroup_enable=memory
+```
+
+Reboot to apply the kernel configuration, then reconnect and continue with the K3s installation:
+
+```bash
+sudo reboot
 ```
 
 ## Install the pinned K3s baseline
@@ -80,7 +169,7 @@ sudo k3s ctr images import home-platform-kubectl-arm64.tar
 sudo k3s ctr images list | grep home-platform
 ```
 
-## Deploy the platform from a PC
+## Deploy the platform
 
 Use this procedure after the Pi has completed the preceding bootstrap. Run the commands from a checkout of the
 `home-platform` repository on your PC. Replace `<pi-user>` and `<pi-host>` with the SSH user and stable Pi hostname

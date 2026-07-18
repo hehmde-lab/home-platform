@@ -65,12 +65,16 @@ paths and filesystem UUIDs when a separate filesystem is introduced.
 - Run a 64-bit Raspberry Pi OS release and apply security updates before platform deployment.
 - Configure a DHCP reservation or stable LAN address and a stable hostname.
 - Use SSH keys for administration. Disable password SSH only after key-based recovery access is verified.
-- Enable and verify the periodic TRIM timer. Confirm discard support for the USB bridge before relying on it:
+- Enable Raspberry Pi memory cgroups before installing K3s by adding `cgroup_memory=1 cgroup_enable=memory` to the
+  existing single line in `/boot/firmware/cmdline.txt`, then rebooting.
+- Enable and verify the periodic TRIM timer. Confirm discard support for the USB bridge before relying on it. The
+  observed T5 EVO may require the documented udev UNMAP workaround before it reports discard support; use that
+  workaround only after its temporary setting and a real `fstrim` request both succeed:
 
   ```bash
   lsblk --discard
-  systemctl status fstrim.timer
   sudo systemctl enable --now fstrim.timer
+  systemctl status fstrim.timer
   ```
 
 - Monitor temperature, throttling, free disk space, SSD health where the USB bridge exposes it, and Kubernetes node
