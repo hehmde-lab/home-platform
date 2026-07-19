@@ -120,7 +120,8 @@ applications:
       bucket: gugum-media
       policyName: gugum-media
       quota: 1500GB
-      publicEndpoint: https://media.hehmde.com
+      publicEndpoint: https://hehmde.com
+      publicPathPrefix: /media
 ingress:
   enabled: true
   className: traefik
@@ -129,6 +130,7 @@ ingress:
     serviceName: gugum-frontend
     servicePort: 80
     path: /gugum
+    apiPath: /api
     stripPrefixMiddlewareName: strip-gugum-prefix
     local: { enabled: true, name: gugum-local, host: hehmde-pi.local, entrypoint: web }
     public: { enabled: true, name: gugum-public, host: hehmde.com, entrypoint: websecure, tlsSecretName: hehmde-com-tls }
@@ -136,6 +138,7 @@ ingress:
     enabled: true
     serviceName: minio
     servicePort: 9000
-    path: /
-    local: { enabled: true, name: gugum-media-local, host: media.hehmde-pi.local, entrypoint: web }
-    public: { enabled: true, name: gugum-media-public, host: media.hehmde.com, entrypoint: websecure, tlsSecretName: media-hehmde-com-tls }
+    path: /media
+    stripPrefixMiddlewareName: strip-media-prefix
+    local: { enabled: true, name: gugum-media-local, host: hehmde-pi.local, entrypoint: web }
+    public: { enabled: true, name: gugum-media-public, host: hehmde.com, entrypoint: websecure, tlsSecretName: hehmde-com-tls }

@@ -258,6 +258,7 @@ directory and never commit or share it.
    kubectl --kubeconfig $platformKubeconfig get ingress -A
    ```
 
-   Before enabling the public routes, provide `hehmde-com-tls` in `gugum` and `media-hehmde-com-tls` in `platform`.
+   Before enabling the public routes, provide `hehmde-com-tls` in both `gugum` and `platform`; Kubernetes TLS
+   Secrets are namespace-scoped, so the same certificate material is required in each namespace.
    Reboot only after `kubectl --kubeconfig $platformKubeconfig get pods -A` is healthy and the platform data paths
    have been verified.

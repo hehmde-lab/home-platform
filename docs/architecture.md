@@ -268,7 +268,10 @@ health checks, and retain a documented rollback or restore path.
 
 The `home-platform` chart owns versioned onboarding settings for each hosted application: database/account,
 bucket/policy/quota, restricted credential Secret, runtime contract ConfigMap, browser-facing object endpoint, and
-ingress route. Application charts consume the resulting Secret and ConfigMap without administrator credentials.
+ingress route. Gugum uses one external host: `/gugum` serves the UI, `/api` serves its API, and `/media` forwards
+signed object requests to MinIO. The media route strips only `/media` before proxying and retains the original host,
+method, body, and query string, preserving MinIO's S3 signature. Application charts consume the resulting Secret and
+ConfigMap without administrator credentials.
 
 The platform base can be upgraded independently from an application only while those contracts remain compatible.
 Breaking endpoint, credential, database-version, or S3-policy changes require coordinated application updates and a
