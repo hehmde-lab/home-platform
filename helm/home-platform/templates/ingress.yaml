@@ -28,10 +28,6 @@ spec:
             pathType: Prefix
             backend:
               service: { name: {{ .Values.ingress.gugum.serviceName }}, port: { number: {{ .Values.ingress.gugum.servicePort }} } }
-          - path: {{ .Values.ingress.gugum.apiPath }}
-            pathType: Prefix
-            backend:
-              service: { name: {{ .Values.ingress.gugum.serviceName }}, port: { number: {{ .Values.ingress.gugum.servicePort }} } }
 {{- end }}
 {{- if .Values.ingress.gugum.public.enabled }}
 ---
@@ -53,10 +49,6 @@ spec:
       http:
         paths:
           - path: {{ .Values.ingress.gugum.path }}
-            pathType: Prefix
-            backend:
-              service: { name: {{ .Values.ingress.gugum.serviceName }}, port: { number: {{ .Values.ingress.gugum.servicePort }} } }
-          - path: {{ .Values.ingress.gugum.apiPath }}
             pathType: Prefix
             backend:
               service: { name: {{ .Values.ingress.gugum.serviceName }}, port: { number: {{ .Values.ingress.gugum.servicePort }} } }

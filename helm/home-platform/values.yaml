@@ -130,7 +130,6 @@ ingress:
     serviceName: gugum-frontend
     servicePort: 80
     path: /gugum
-    apiPath: /api
     stripPrefixMiddlewareName: strip-gugum-prefix
     local: { enabled: true, name: gugum-local, host: hehmde-pi.local, entrypoint: web }
     public: { enabled: true, name: gugum-public, host: hehmde.com, entrypoint: websecure, tlsSecretName: hehmde-com-tls }
