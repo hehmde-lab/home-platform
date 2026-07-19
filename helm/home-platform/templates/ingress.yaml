@@ -55,10 +55,11 @@ spec:
 {{- end }}
 {{- end }}
 {{- if and .Values.ingress.enabled .Values.ingress.media.enabled }}
+{{- $mediaStripPrefixMiddlewareName := default "strip-media-prefix" .Values.ingress.media.stripPrefixMiddlewareName }}
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
 metadata:
-  name: {{ .Values.ingress.media.stripPrefixMiddlewareName }}
+  name: {{ $mediaStripPrefixMiddlewareName }}
   namespace: {{ include "home-platform.namespace" . }}
   labels: {{- include "home-platform.labels" . | nindent 4 }}
 spec:
@@ -73,7 +74,7 @@ metadata:
   namespace: {{ include "home-platform.namespace" . }}
   annotations:
     traefik.ingress.kubernetes.io/router.entrypoints: {{ .Values.ingress.media.local.entrypoint | quote }}
-    traefik.ingress.kubernetes.io/router.middlewares: {{ printf "%s-%s@kubernetescrd" (include "home-platform.namespace" .) .Values.ingress.media.stripPrefixMiddlewareName | quote }}
+    traefik.ingress.kubernetes.io/router.middlewares: {{ printf "%s-%s@kubernetescrd" (include "home-platform.namespace" .) $mediaStripPrefixMiddlewareName | quote }}
 spec:
   ingressClassName: {{ .Values.ingress.className }}
   rules:
@@ -94,7 +95,7 @@ metadata:
   namespace: {{ include "home-platform.namespace" . }}
   annotations:
     traefik.ingress.kubernetes.io/router.entrypoints: {{ .Values.ingress.media.public.entrypoint | quote }}
-    traefik.ingress.kubernetes.io/router.middlewares: {{ printf "%s-%s@kubernetescrd" (include "home-platform.namespace" .) .Values.ingress.media.stripPrefixMiddlewareName | quote }}
+    traefik.ingress.kubernetes.io/router.middlewares: {{ printf "%s-%s@kubernetescrd" (include "home-platform.namespace" .) $mediaStripPrefixMiddlewareName | quote }}
 spec:
   ingressClassName: {{ .Values.ingress.className }}
   tls:

@@ -190,6 +190,6 @@ data:
   SPRING_DATASOURCE_DRIVER_CLASS_NAME: {{ $g.database.driverClassName | quote }}
   GUGUM_MEDIA_S3_ENDPOINT: {{ $minioEndpoint | quote }}
   GUGUM_MEDIA_PUBLIC_ENDPOINT: {{ $g.media.publicEndpoint | quote }}
-  GUGUM_MEDIA_PUBLIC_PATH_PREFIX: {{ $g.media.publicPathPrefix | quote }}
+  GUGUM_MEDIA_PUBLIC_PATH_PREFIX: {{ default "/media" $g.media.publicPathPrefix | quote }}
   GUGUM_MEDIA_BUCKET: {{ $g.media.bucket | quote }}
 {{- end }}

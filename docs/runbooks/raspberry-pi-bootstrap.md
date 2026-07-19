@@ -262,3 +262,18 @@ directory and never commit or share it.
    Secrets are namespace-scoped, so the same certificate material is required in each namespace.
    Reboot only after `kubectl --kubeconfig $platformKubeconfig get pods -A` is healthy and the platform data paths
    have been verified.
+
+   An installation created before the shared-host media migration must explicitly replace the retained media settings
+   when using `--reuse-values`. For the LAN-only route, add these overrides to the upgrade command:
+
+   ```powershell
+   --set applications.gugum.media.publicEndpoint=http://hehmde-pi.local:8080 `
+   --set-string applications.gugum.media.publicPathPrefix=/media `
+   --set-string ingress.media.path=/media `
+   --set-string ingress.media.stripPrefixMiddlewareName=strip-media-prefix `
+   --set-string ingress.media.local.host=hehmde-pi.local
+   ```
+
+   For the public route, use `https://hehmde.com` for `applications.gugum.media.publicEndpoint`, set
+   `ingress.media.public.host=hehmde.com`, and keep the same `/media` path and prefix. This is necessary because
+   `--reuse-values` retains the old media subdomain and root-path settings rather than taking the chart's new defaults.
