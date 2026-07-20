@@ -267,7 +267,7 @@ directory and never commit or share it.
    when using `--reuse-values`. For the LAN-only route, add these overrides to the upgrade command:
 
    ```powershell
-   --set applications.gugum.media.publicEndpoint=http://hehmde-pi.local:8080 `
+   --set applications.gugum.media.publicEndpoint=http://hehmde-pi.local `
    --set-string applications.gugum.media.publicPathPrefix=/media `
    --set-string ingress.media.path=/media `
    --set-string ingress.media.stripPrefixMiddlewareName=strip-media-prefix `
