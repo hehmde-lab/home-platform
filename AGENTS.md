@@ -24,3 +24,14 @@ Before changing this platform, read:
 - Keep application provisioning idempotent and least-privileged.
 
 Update `docs/architecture.md` whenever storage, security, tenancy, service endpoints, or platform ownership changes.
+
+## Shared agent skills
+
+The shared Hehmde Lab skills are maintained in the Gugum checkout at
+`../gugum/gugum/.agents/skills/` in this local workspace. For relevant work, read the matching
+`SKILL.md` there: `hehmde-task-context`, `hehmde-issue-workflow`,
+`hehmde-result-verification`, or `hehmde-agent-handoff`. DevOps work can also use
+`hehmde-kubernetes-helm`, `hehmde-pi-operations`, `docker-build-strategies`, and
+`docker-compose-patterns`.
+The Gugum checkout must be available at that path; if it is not, locate the skills in the
+`hehmde-lab/gugum` repository. Skills supplement the platform instructions above.
