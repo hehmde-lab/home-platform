@@ -1,0 +1,10 @@
+{{- $root := . }}
+{{- range $name, $data := .Values.configMaps }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name | quote }}
+  namespace: {{ $root.Release.Namespace }}
+data: {{- toYaml $data | nindent 2 }}
+{{- end }}

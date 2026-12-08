@@ -1,16 +1,23 @@
-{{- $g := .Values.applications.gugum }}
-{{- if $g.enabled }}
-{{- $pn := include "home-platform.namespace" . }}
+{{- $g := .Values.infrastructure }}
+{{- if or $g.database.enabled $g.media.enabled }}
+{{- range $key := list "name" "namespace" "credentialsSecretName" "provisionerServiceAccountName" }}
+{{- $value := required (printf "service.%s is required" $key) (index $g $key) }}
+{{- if or (gt (len $value) 30) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $value)) }}{{ fail (printf "invalid service.%s" $key) }}{{ end }}
+{{- end }}
+{{- if $g.database.enabled }}
+{{- if not (regexMatch "^[a-zA-Z0-9_]{1,32}$" (required "database.name required" $g.database.name)) }}{{ fail "invalid database.name" }}{{ end }}
+{{- if not (regexMatch "^[a-zA-Z0-9_]{1,32}$" (required "database.username required" $g.database.username)) }}{{ fail "invalid database.username" }}{{ end }}
+{{- if not (regexMatch "^[a-zA-Z0-9_]+$" (required "database.collation required" $g.database.collation)) }}{{ fail "invalid database.collation" }}{{ end }}
+{{- end }}
+{{- if $g.media.enabled }}
+{{- if not (regexMatch "^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$" (required "media.bucket required" $g.media.bucket)) }}{{ fail "invalid media.bucket" }}{{ end }}
+{{- if not (regexMatch "^[a-zA-Z0-9_-]{1,128}$" (required "media.policyName required" $g.media.policyName)) }}{{ fail "invalid media.policyName" }}{{ end }}
+{{- if not (regexMatch "^[1-9][0-9]*(KB|MB|GB|TB|KiB|MiB|GiB|TiB)$" (required "media.quota required" $g.media.quota)) }}{{ fail "invalid media.quota" }}{{ end }}
+{{- end }}
+{{- if ne $g.namespace .Release.Namespace }}{{ fail "infrastructure.namespace must equal the release namespace" }}{{ end }}
+{{- $pn := .Values.platform.namespace }}
 {{- $mysqlHost := printf "%s.%s.svc.cluster.local" .Values.mysql.name $pn }}
 {{- $minioEndpoint := printf "http://%s.%s.svc.cluster.local:%v" .Values.minio.name $pn .Values.minio.service.s3Port }}
-{{- if not (lookup "v1" "Namespace" "" $g.namespace) }}
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: {{ $g.namespace }}
-  labels: {{- toYaml $g.namespaceLabels | nindent 4 }}
-{{- end }}
----
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -20,13 +27,13 @@ metadata:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: gugum-application-credentials
+  name: {{ $g.name }}-application-credentials
   namespace: {{ $g.namespace }}
 rules:
   - apiGroups: [""]
     resources: [secrets]
     resourceNames: [{{ $g.credentialsSecretName | quote }}]
-    verbs: [get, patch, update]
+    verbs: [get]
   - apiGroups: [""]
     resources: [secrets]
     verbs: [create]
@@ -34,20 +41,16 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: gugum-application-credentials
+  name: {{ $g.name }}-application-credentials
   namespace: {{ $g.namespace }}
 subjects: [{ kind: ServiceAccount, name: {{ $g.provisionerServiceAccountName }}, namespace: {{ $pn }} }]
-roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: gugum-application-credentials }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $g.name }}-application-credentials }
 ---
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: gugum-create-application-credentials
+  name: {{ $g.name }}-credentials-{{ .Release.Revision }}
   namespace: {{ $pn }}
-  annotations:
-    "helm.sh/hook": "post-install,post-upgrade"
-    "helm.sh/hook-weight": "0"
-    "helm.sh/hook-delete-policy": "before-hook-creation,hook-succeeded"
 spec:
   backoffLimit: 12
   template:
@@ -60,35 +63,51 @@ spec:
           command: ["/bin/sh", "-ec"]
           args:
             - |
-              kubectl get secret "$TARGET_SECRET_NAME" -n "$TARGET_NAMESPACE" >/dev/null 2>&1 && exit 0
+              if kubectl get secret "$TARGET_SECRET_NAME" -n "$TARGET_NAMESPACE" >/dev/null 2>&1; then
+                {{- if $g.database.enabled }}
+                actual_username="$(kubectl get secret "$TARGET_SECRET_NAME" -n "$TARGET_NAMESPACE" -o jsonpath='{.data.MYSQL_USERNAME}' | base64 -d)"
+                test "$actual_username" = "$MYSQL_USERNAME" || { echo 'Existing Secret has missing or mismatched MYSQL_USERNAME' >&2; exit 1; }
+                test -n "$(kubectl get secret "$TARGET_SECRET_NAME" -n "$TARGET_NAMESPACE" -o jsonpath='{.data.MYSQL_PASSWORD}')" || { echo 'Existing Secret lacks MYSQL_PASSWORD' >&2; exit 1; }
+                {{- end }}
+                {{- if $g.media.enabled }}
+                test -n "$(kubectl get secret "$TARGET_SECRET_NAME" -n "$TARGET_NAMESPACE" -o jsonpath='{.data.MINIO_ACCESS_KEY}')" || { echo 'Existing Secret lacks MINIO_ACCESS_KEY' >&2; exit 1; }
+                test -n "$(kubectl get secret "$TARGET_SECRET_NAME" -n "$TARGET_NAMESPACE" -o jsonpath='{.data.MINIO_SECRET_KEY}')" || { echo 'Existing Secret lacks MINIO_SECRET_KEY' >&2; exit 1; }
+                {{- end }}
+                exit 0
+              fi
               umask 077; d="$(mktemp -d)"; trap 'rm -rf "$d"' EXIT
+              {{- if $g.database.enabled }}
               tr -dc 'A-Za-z0-9' </dev/urandom | head -c 40 >"$d/MYSQL_PASSWORD"
+              {{- end }}
+              {{- if $g.media.enabled }}
               tr -dc 'A-Za-z0-9' </dev/urandom | head -c 20 >"$d/MINIO_ACCESS_KEY"
               tr -dc 'A-Za-z0-9' </dev/urandom | head -c 40 >"$d/MINIO_SECRET_KEY"
-              kubectl create secret generic "$TARGET_SECRET_NAME" -n "$TARGET_NAMESPACE" --from-literal=MYSQL_USERNAME="$MYSQL_USERNAME" --from-file=MYSQL_PASSWORD="$d/MYSQL_PASSWORD" --from-file=MINIO_ACCESS_KEY="$d/MINIO_ACCESS_KEY" --from-file=MINIO_SECRET_KEY="$d/MINIO_SECRET_KEY"
+              {{- end }}
+              kubectl create secret generic "$TARGET_SECRET_NAME" -n "$TARGET_NAMESPACE" {{ if $g.database.enabled }}--from-literal=MYSQL_USERNAME="$MYSQL_USERNAME" --from-file=MYSQL_PASSWORD="$d/MYSQL_PASSWORD"{{ end }} {{ if $g.media.enabled }}--from-file=MINIO_ACCESS_KEY="$d/MINIO_ACCESS_KEY" --from-file=MINIO_SECRET_KEY="$d/MINIO_SECRET_KEY"{{ end }}
           env:
             - { name: TARGET_NAMESPACE, value: {{ $g.namespace | quote }} }
             - { name: TARGET_SECRET_NAME, value: {{ $g.credentialsSecretName | quote }} }
+            {{- if $g.database.enabled }}
             - { name: MYSQL_USERNAME, value: {{ $g.database.username | quote }} }
+            {{- end }}
+{{- if $g.media.enabled }}
 ---
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: gugum-minio-policy
+  name: {{ $g.name }}-minio-policy
   namespace: {{ $pn }}
 data:
   policy.json: |
     {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetBucketLocation","s3:ListBucket","s3:ListBucketMultipartUploads"],"Resource":["arn:aws:s3:::{{ $g.media.bucket }}"]},{"Effect":"Allow","Action":["s3:AbortMultipartUpload","s3:DeleteObject","s3:GetObject","s3:ListMultipartUploadParts","s3:PutObject"],"Resource":["arn:aws:s3:::{{ $g.media.bucket }}/*"]}]}
+{{- end }}
+{{- if $g.database.enabled }}
 ---
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: gugum-provision-mysql
+  name: {{ $g.name }}-mysql-{{ .Release.Revision }}
   namespace: {{ $pn }}
-  annotations:
-    "helm.sh/hook": "post-install,post-upgrade"
-    "helm.sh/hook-weight": "1"
-    "helm.sh/hook-delete-policy": "before-hook-creation,hook-succeeded"
 spec:
   backoffLimit: 12
   template:
@@ -99,10 +118,11 @@ spec:
         - name: credentials
           image: "{{ .Values.tooling.kubectlImage.repository }}:{{ .Values.tooling.kubectlImage.tag }}"
           command: ["/bin/sh", "-ec"]
-          args: ["kubectl get secret $TARGET_SECRET_NAME -n $TARGET_NAMESPACE -o jsonpath='{.data.MYSQL_PASSWORD}' | base64 -d >/credentials/MYSQL_PASSWORD; test -s /credentials/MYSQL_PASSWORD"]
+          args: ["until kubectl get secret $TARGET_SECRET_NAME -n $TARGET_NAMESPACE >/dev/null 2>&1; do sleep 2; done; actual=$(kubectl get secret $TARGET_SECRET_NAME -n $TARGET_NAMESPACE -o jsonpath='{.data.MYSQL_USERNAME}' | base64 -d); test \"$actual\" = \"$MYSQL_USERNAME\"; kubectl get secret $TARGET_SECRET_NAME -n $TARGET_NAMESPACE -o jsonpath='{.data.MYSQL_PASSWORD}' | base64 -d >/credentials/MYSQL_PASSWORD; test -s /credentials/MYSQL_PASSWORD"]
           env:
             - { name: TARGET_NAMESPACE, value: {{ $g.namespace | quote }} }
             - { name: TARGET_SECRET_NAME, value: {{ $g.credentialsSecretName | quote }} }
+            - { name: MYSQL_USERNAME, value: {{ $g.database.username | quote }} }
           volumeMounts: [{ name: credentials, mountPath: /credentials }]
       containers:
         - name: provision
@@ -111,10 +131,12 @@ spec:
           args:
             - |
               until mysqladmin ping -h"$MYSQL_HOST" --port="$MYSQL_PORT" --silent; do sleep 2; done
+              password="$(cat /credentials/MYSQL_PASSWORD)"
+              case "$password" in ''|*[!A-Za-z0-9]*) echo 'Unsupported database password format' >&2; exit 1;; esac
               mysql -h"$MYSQL_HOST" --port="$MYSQL_PORT" -uroot -p"$MYSQL_ROOT_PASSWORD" <<SQL
               CREATE DATABASE IF NOT EXISTS \`$DATABASE\` CHARACTER SET utf8mb4 COLLATE $COLLATION;
-              CREATE USER IF NOT EXISTS '$USERNAME'@'%' IDENTIFIED BY '$(cat /credentials/MYSQL_PASSWORD)';
-              ALTER USER '$USERNAME'@'%' IDENTIFIED BY '$(cat /credentials/MYSQL_PASSWORD)';
+              CREATE USER IF NOT EXISTS '$USERNAME'@'%' IDENTIFIED BY '$password';
+              ALTER USER '$USERNAME'@'%' IDENTIFIED BY '$password';
               GRANT ALL PRIVILEGES ON \`$DATABASE\`.* TO '$USERNAME'@'%'; FLUSH PRIVILEGES;
               SQL
           env:
@@ -128,16 +150,14 @@ spec:
                 secretKeyRef: { name: {{ .Values.mysql.adminSecret.name }}, key: {{ .Values.mysql.adminSecret.rootPasswordKey }} }
           volumeMounts: [{ name: credentials, mountPath: /credentials, readOnly: true }]
       volumes: [{ name: credentials, emptyDir: { medium: Memory } }]
+{{- end }}
+{{- if $g.media.enabled }}
 ---
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: gugum-provision-minio
+  name: {{ $g.name }}-minio-{{ .Release.Revision }}
   namespace: {{ $pn }}
-  annotations:
-    "helm.sh/hook": "post-install,post-upgrade"
-    "helm.sh/hook-weight": "1"
-    "helm.sh/hook-delete-policy": "before-hook-creation,hook-succeeded"
 spec:
   backoffLimit: 12
   template:
@@ -148,7 +168,7 @@ spec:
         - name: credentials
           image: "{{ .Values.tooling.kubectlImage.repository }}:{{ .Values.tooling.kubectlImage.tag }}"
           command: ["/bin/sh", "-ec"]
-          args: ["kubectl get secret $TARGET_SECRET_NAME -n $TARGET_NAMESPACE -o jsonpath='{.data.MINIO_ACCESS_KEY}' | base64 -d >/credentials/MINIO_ACCESS_KEY; kubectl get secret $TARGET_SECRET_NAME -n $TARGET_NAMESPACE -o jsonpath='{.data.MINIO_SECRET_KEY}' | base64 -d >/credentials/MINIO_SECRET_KEY; test -s /credentials/MINIO_ACCESS_KEY; test -s /credentials/MINIO_SECRET_KEY"]
+          args: ["until kubectl get secret $TARGET_SECRET_NAME -n $TARGET_NAMESPACE >/dev/null 2>&1; do sleep 2; done; kubectl get secret $TARGET_SECRET_NAME -n $TARGET_NAMESPACE -o jsonpath='{.data.MINIO_ACCESS_KEY}' | base64 -d >/credentials/MINIO_ACCESS_KEY; kubectl get secret $TARGET_SECRET_NAME -n $TARGET_NAMESPACE -o jsonpath='{.data.MINIO_SECRET_KEY}' | base64 -d >/credentials/MINIO_SECRET_KEY; test -s /credentials/MINIO_ACCESS_KEY; test -s /credentials/MINIO_SECRET_KEY"]
           env:
             - { name: TARGET_NAMESPACE, value: {{ $g.namespace | quote }} }
             - { name: TARGET_SECRET_NAME, value: {{ $g.credentialsSecretName | quote }} }
@@ -176,20 +196,8 @@ spec:
           volumeMounts: [{ name: policy, mountPath: /config, readOnly: true }, { name: credentials, mountPath: /credentials, readOnly: true }]
       volumes:
         - name: policy
-          configMap: { name: gugum-minio-policy }
+          configMap: { name: {{ $g.name }}-minio-policy }
         - name: credentials
           emptyDir: { medium: Memory }
----
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: {{ $g.contractConfigMapName }}
-  namespace: {{ $g.namespace }}
-data:
-  SPRING_DATASOURCE_URL: {{ printf "jdbc:mysql://%s:%v/%s?%s" $mysqlHost .Values.mysql.service.port $g.database.name $g.database.jdbcOptions | quote }}
-  SPRING_DATASOURCE_DRIVER_CLASS_NAME: {{ $g.database.driverClassName | quote }}
-  GUGUM_MEDIA_S3_ENDPOINT: {{ $minioEndpoint | quote }}
-  GUGUM_MEDIA_PUBLIC_ENDPOINT: {{ $g.media.publicEndpoint | quote }}
-  GUGUM_MEDIA_PUBLIC_PATH_PREFIX: {{ default "/media" $g.media.publicPathPrefix | quote }}
-  GUGUM_MEDIA_BUCKET: {{ $g.media.bucket | quote }}
+{{- end }}
 {{- end }}

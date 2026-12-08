@@ -1,0 +1,51 @@
+{{- $root := . }}
+{{- range $route := .Values.routes }}
+{{- if $route.enabled }}
+{{- $ns := default $root.Release.Namespace $route.namespace }}
+{{- $strip := true }}
+{{- if hasKey $route "stripPrefix" }}{{- $strip = $route.stripPrefix }}{{- end }}
+{{- if $strip }}
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: {{ required "route middleware name is required" $route.middlewareName | quote }}
+  namespace: {{ $ns | quote }}
+spec:
+  stripPrefix:
+    prefixes: [{{ $route.path | quote }}]
+{{- end }}
+{{- range $entry := $route.hosts }}
+{{- if $entry.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $entry.name | quote }}
+  namespace: {{ $ns | quote }}
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: {{ $entry.entrypoint | quote }}
+    {{- if $strip }}
+    traefik.ingress.kubernetes.io/router.middlewares: {{ printf "%s-%s@kubernetescrd" $ns $route.middlewareName | quote }}
+    {{- end }}
+spec:
+  ingressClassName: {{ $route.className | default "traefik" | quote }}
+  {{- if $entry.tlsSecretName }}
+  tls:
+    - hosts: [{{ $entry.host | quote }}]
+      secretName: {{ $entry.tlsSecretName | quote }}
+  {{- end }}
+  rules:
+    - host: {{ $entry.host | quote }}
+      http:
+        paths:
+          - path: {{ $route.path | quote }}
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $route.serviceName | quote }}
+                port: { number: {{ $route.servicePort }} }
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
