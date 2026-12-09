@@ -1,0 +1,45 @@
+name: Validate cross-platform image builds
+
+on:
+  push:
+    branches: [codex/cross-build-validation]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [minio, mc]
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Build local image
+        env:
+          IMAGE: ${{ matrix.image }}
+          ARCH: ${{ matrix.arch }}
+        run: docker buildx build --pull --platform "linux/$ARCH" --load --tag "cross-check/$IMAGE:$ARCH" "./images/$IMAGE"
+      - name: Verify binary architecture
+        env:
+          IMAGE: ${{ matrix.image }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          container_id=$(docker create "cross-check/$IMAGE:$ARCH")
+          trap 'docker rm -f "$container_id" >/dev/null' EXIT
+          docker cp "$container_id:/usr/local/bin/$IMAGE" ./binary
+          python3 - "$ARCH" <<'PY'
+          import pathlib, struct, sys
+          header = pathlib.Path('binary').read_bytes()[:20]
+          assert len(header) >= 20 and header[:4] == b'\x7fELF', 'not an ELF binary'
+          assert header[4] == 2 and header[5] == 1, 'expected 64-bit little-endian ELF'
+          actual = struct.unpack_from('<H', header, 18)[0]
+          expected = {'amd64': 62, 'arm64': 183}[sys.argv[1]]
+          assert actual == expected, f'expected ELF machine {expected}, got {actual}'
+          print(f'{sys.argv[1]} binary has ELF machine {actual}')
+          PY
