@@ -69,15 +69,34 @@ jobs:
         with:
           version: v0.70.0
       - name: Scan both image architectures
+        id: scan
         env:
           IMAGE_NAME: ${{ steps.image.outputs.name }}
           IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
         run: |
+          mkdir -p scan-reports
+          printf '%s@%s\n' "$IMAGE_NAME" "$IMAGE_DIGEST" > scan-reports/image.txt
           result=0
           for platform in linux/amd64 linux/arm64; do
-            trivy image --platform "$platform" --scanners vuln --severity HIGH,CRITICAL --exit-code 1 "${IMAGE_NAME}@${IMAGE_DIGEST}" || result=1
+            report="scan-reports/${platform#linux/}.json"
+            echo "Scanning $platform"
+            trivy image --platform "$platform" --scanners vuln --severity HIGH,CRITICAL --format json --output "$report" --exit-code 1 "${IMAGE_NAME}@${IMAGE_DIGEST}" || result=1
+            if [ -s "$report" ]; then
+              jq -r '.Results[]? | .Target as $target | .Vulnerabilities[]? | [$target, .PkgName, .InstalledVersion, .VulnerabilityID, .Severity, (.FixedVersion // "no fix listed")] | @tsv' "$report" || result=1
+            else
+              echo "No scan report was produced for $platform" >&2
+              result=1
+            fi
           done
           exit "$result"
+      - name: Upload vulnerability reports
+        if: ${{ !cancelled() && steps.scan.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-${{ matrix.image }}
+          path: scan-reports/
+          if-no-files-found: error
+          retention-days: 30
       - name: Promote scanned image to latest
         env:
           IMAGE_NAME: ${{ steps.image.outputs.name }}
