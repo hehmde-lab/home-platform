@@ -66,9 +66,9 @@ minio:
   enabled: true
   name: minio
   replicas: 1
-  image: { repository: home-platform/minio, tag: RELEASE.2025-10-15T17-29-55Z, pullPolicy: IfNotPresent }
+  image: { repository: ghcr.io/hehmde-lab/home-platform/minio, tag: latest, pullPolicy: Always }
   initImage: { repository: busybox, tag: 1.37.0, pullPolicy: IfNotPresent }
-  clientImage: { repository: home-platform/mc, tag: RELEASE.2025-08-13T08-35-41Z, pullPolicy: IfNotPresent }
+  clientImage: { repository: ghcr.io/hehmde-lab/home-platform/mc, tag: latest, pullPolicy: Always }
   adminSecret: { name: platform-minio-admin, accessKeyKey: MINIO_ROOT_USER, secretKeyKey: MINIO_ROOT_PASSWORD }
   service: { type: ClusterIP, s3Port: 9000, consolePort: 9001 }
   dataDirectory: /data
@@ -78,7 +78,6 @@ minio:
     - http://hehmde-pi.local
     - http://hehmde-pi.local:8080
     - http://hehmde-pi.local:18080
-    - https://hehmde.com
     - http://localhost:5173
     - http://192.168.50.138:5173
   startupProbe: { failureThreshold: 30, periodSeconds: 5 }

@@ -4,11 +4,12 @@ imagePullSecrets: []
 components: {}
 configMaps: {}
 routes: []
+tailscaleIngress: { enabled: false }
 
 # Operator-controlled shared platform settings. No credentials belong in values.
-platform: { namespace: platform }
+platform: { namespace: platform, imagePullSecrets: [] }
 tooling:
-  kubectlImage: { repository: home-platform/kubectl, tag: v1.32.3 }
+  kubectlImage: { repository: ghcr.io/hehmde-lab/home-platform/kubectl, tag: latest, pullPolicy: Always }
 mysql:
   name: mysql
   image: { repository: mysql, tag: 8.0.46 }
@@ -17,7 +18,7 @@ mysql:
 minio:
   name: minio
   service: { s3Port: 9000 }
-  clientImage: { repository: home-platform/mc, tag: RELEASE.2025-08-13T08-35-41Z }
+  clientImage: { repository: ghcr.io/hehmde-lab/home-platform/mc, tag: latest, pullPolicy: Always }
   adminSecret: { name: platform-minio-admin, accessKeyKey: MINIO_ROOT_USER, secretKeyKey: MINIO_ROOT_PASSWORD }
 infrastructure:
   database: { enabled: false }

@@ -1,0 +1,27 @@
+{{- if .Values.tailscaleIngress.enabled }}
+{{- $ingress := .Values.tailscaleIngress }}
+{{- $fqdn := required "tailscaleIngress.fqdn must be the actual MagicDNS FQDN" $ingress.fqdn }}
+{{- if not (regexMatch `^[a-z0-9]([-a-z0-9]*[a-z0-9])?\.[a-z0-9-]+\.ts\.net$` $fqdn) }}{{ fail "tailscaleIngress.fqdn must be a MagicDNS .ts.net FQDN" }}{{ end }}
+{{- if ne (first (splitList "." $fqdn)) $ingress.hostname }}{{ fail "tailscaleIngress.hostname must match the first FQDN label" }}{{ end }}
+{{- if or $ingress.endpointConfigMap $ingress.endpointKey }}
+{{- if not (and $ingress.endpointConfigMap $ingress.endpointKey) }}{{ fail "tailscaleIngress.endpointConfigMap and endpointKey must be set together" }}{{ end }}
+{{- if not (hasKey .Values.configMaps $ingress.endpointConfigMap) }}{{ fail "tailscaleIngress.endpointConfigMap must name a configured ConfigMap" }}{{ end }}
+{{- $endpoint := index (index .Values.configMaps $ingress.endpointConfigMap) $ingress.endpointKey }}
+{{- if and $endpoint (ne $endpoint (printf "https://%s" $fqdn)) }}{{ fail "configured endpoint must match the Tailscale HTTPS FQDN" }}{{ end }}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $ingress.name | quote }}
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    tailscale.com/tags: {{ required "tailscaleIngress.tags is required" $ingress.tags | quote }}
+spec:
+  ingressClassName: tailscale
+  tls:
+    - hosts: [{{ $ingress.hostname | quote }}]
+  defaultBackend:
+    service:
+      name: {{ $ingress.serviceName | quote }}
+      port: { number: {{ $ingress.servicePort }} }
+{{- end }}
