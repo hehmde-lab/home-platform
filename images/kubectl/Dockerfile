@@ -1,4 +1,4 @@
-FROM registry.k8s.io/kubectl:v1.32.3 AS kubectl
+FROM registry.k8s.io/kubectl:v1.36.8 AS kubectl
 
 FROM busybox:1.37.0
 
