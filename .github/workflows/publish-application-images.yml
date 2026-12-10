@@ -29,12 +29,8 @@ jobs:
       - name: Check credentials are configured
         env:
           SOURCE_TOKEN: ${{ secrets.APPLICATION_SOURCE_TOKEN }}
-          REGISTRY_TOKEN: ${{ secrets.GHCR_PUSH_TOKEN }}
-          REGISTRY_USERNAME: ${{ vars.GHCR_USERNAME }}
         run: |
-          for name in SOURCE_TOKEN REGISTRY_TOKEN REGISTRY_USERNAME; do
-            if [ -z "${!name}" ]; then echo "$name is not configured" >&2; exit 1; fi
-          done
+          if [ -z "$SOURCE_TOKEN" ]; then echo 'APPLICATION_SOURCE_TOKEN is not configured' >&2; exit 1; fi
       - name: Select approved application
         id: project
         env:
@@ -105,6 +101,9 @@ jobs:
   build:
     needs: prepare
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
@@ -120,8 +119,8 @@ jobs:
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
-          username: ${{ vars.GHCR_USERNAME }}
-          password: ${{ secrets.GHCR_PUSH_TOKEN }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build and push candidate
         id: build
         uses: docker/build-push-action@v6
@@ -173,6 +172,8 @@ jobs:
   release:
     needs: [prepare, build]
     runs-on: ubuntu-latest
+    permissions:
+      packages: write
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -206,8 +207,8 @@ jobs:
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
-          username: ${{ vars.GHCR_USERNAME }}
-          password: ${{ secrets.GHCR_PUSH_TOKEN }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - name: Publish release manifest and promote images
         env:
           REPOSITORY: ${{ needs.prepare.outputs.repository }}

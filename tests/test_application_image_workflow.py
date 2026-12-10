@@ -41,6 +41,20 @@ class ImageWorkflowTests(unittest.TestCase):
         self.assertEqual(publish['env']['REPOSITORY'], '${{ needs.prepare.outputs.repository }}')
         self.assertIn('image="ghcr.io/${REPOSITORY,,}/release"', publish['run'])
 
+    def test_registry_auth_uses_job_scoped_github_token(self):
+        workflow = yaml.safe_load(WORKFLOW.read_text(encoding='utf-8'))
+        self.assertEqual(workflow['permissions'], {'contents': 'read'})
+        for name in ('build', 'release'):
+            job = workflow['jobs'][name]
+            self.assertEqual(job['permissions']['packages'], 'write')
+            login = next(step for step in job['steps']
+                         if step.get('uses', '').startswith('docker/login-action@'))
+            self.assertEqual(login['with']['registry'], 'ghcr.io')
+            self.assertEqual(login['with']['username'], '${{ github.actor }}')
+            self.assertEqual(login['with']['password'], '${{ secrets.GITHUB_TOKEN }}')
+        self.assertNotIn('GHCR_PUSH_TOKEN', WORKFLOW.read_text(encoding='utf-8'))
+        self.assertNotIn('GHCR_USERNAME', WORKFLOW.read_text(encoding='utf-8'))
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
