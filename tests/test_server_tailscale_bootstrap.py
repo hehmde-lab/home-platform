@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 
 SCRIPT = (Path(__file__).parents[1] / 'scripts/setup-home-platform.sh').read_text(encoding='utf-8')
-PYTHON = SCRIPT.split("python3 - <<'PY'\n", 1)[1].split('\nPY\n', 1)[0]
+PYTHON = (Path(__file__).parents[1] / 'scripts/tailscale-bootstrap.py').read_text(encoding='utf-8')
 
 
 class Response:
@@ -27,6 +27,10 @@ class Response:
 
 
 class BootstrapTests(unittest.TestCase):
+    def test_setup_invokes_external_bootstrap(self):
+        self.assertIn('python3 "$SCRIPT_DIR/tailscale-bootstrap.py"', SCRIPT)
+        self.assertLess(SCRIPT.index('Tailscale bootstrap script missing'), SCRIPT.index('kubectl create namespace'))
+
     def test_preserves_policy_comments_and_stores_scoped_client(self):
         requests = []
         processes = []
