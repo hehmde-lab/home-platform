@@ -17,7 +17,7 @@
 {{- if ne $g.namespace .Release.Namespace }}{{ fail "infrastructure.namespace must equal the release namespace" }}{{ end }}
 {{- $pn := .Values.platform.namespace }}
 {{- $mysqlHost := printf "%s.%s.svc.cluster.local" .Values.mysql.name $pn }}
-{{- $minioEndpoint := printf "http://%s.%s.svc.cluster.local:%v" .Values.minio.name $pn .Values.minio.service.s3Port }}
+{{- $siloEndpoint := printf "http://%s.%s.svc.cluster.local:%v" .Values.silo.name $pn .Values.silo.service.s3Port }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -74,8 +74,8 @@ spec:
                 test -n "$(kubectl get secret "$TARGET_SECRET_NAME" -n "$TARGET_NAMESPACE" -o jsonpath='{.data.MYSQL_PASSWORD}')" || { echo 'Existing Secret lacks MYSQL_PASSWORD' >&2; exit 1; }
                 {{- end }}
                 {{- if $g.media.enabled }}
-                test -n "$(kubectl get secret "$TARGET_SECRET_NAME" -n "$TARGET_NAMESPACE" -o jsonpath='{.data.MINIO_ACCESS_KEY}')" || { echo 'Existing Secret lacks MINIO_ACCESS_KEY' >&2; exit 1; }
-                test -n "$(kubectl get secret "$TARGET_SECRET_NAME" -n "$TARGET_NAMESPACE" -o jsonpath='{.data.MINIO_SECRET_KEY}')" || { echo 'Existing Secret lacks MINIO_SECRET_KEY' >&2; exit 1; }
+                test -n "$(kubectl get secret "$TARGET_SECRET_NAME" -n "$TARGET_NAMESPACE" -o jsonpath='{.data.SILO_ACCESS_KEY}')" || { echo 'Existing Secret lacks SILO_ACCESS_KEY' >&2; exit 1; }
+                test -n "$(kubectl get secret "$TARGET_SECRET_NAME" -n "$TARGET_NAMESPACE" -o jsonpath='{.data.SILO_SECRET_KEY}')" || { echo 'Existing Secret lacks SILO_SECRET_KEY' >&2; exit 1; }
                 {{- end }}
                 exit 0
               fi
@@ -84,10 +84,10 @@ spec:
               tr -dc 'A-Za-z0-9' </dev/urandom | head -c 40 >"$d/MYSQL_PASSWORD"
               {{- end }}
               {{- if $g.media.enabled }}
-              tr -dc 'A-Za-z0-9' </dev/urandom | head -c 20 >"$d/MINIO_ACCESS_KEY"
-              tr -dc 'A-Za-z0-9' </dev/urandom | head -c 40 >"$d/MINIO_SECRET_KEY"
+              tr -dc 'A-Za-z0-9' </dev/urandom | head -c 20 >"$d/SILO_ACCESS_KEY"
+              tr -dc 'A-Za-z0-9' </dev/urandom | head -c 40 >"$d/SILO_SECRET_KEY"
               {{- end }}
-              kubectl create secret generic "$TARGET_SECRET_NAME" -n "$TARGET_NAMESPACE" {{ if $g.database.enabled }}--from-literal=MYSQL_USERNAME="$MYSQL_USERNAME" --from-file=MYSQL_PASSWORD="$d/MYSQL_PASSWORD"{{ end }} {{ if $g.media.enabled }}--from-file=MINIO_ACCESS_KEY="$d/MINIO_ACCESS_KEY" --from-file=MINIO_SECRET_KEY="$d/MINIO_SECRET_KEY"{{ end }}
+              kubectl create secret generic "$TARGET_SECRET_NAME" -n "$TARGET_NAMESPACE" {{ if $g.database.enabled }}--from-literal=MYSQL_USERNAME="$MYSQL_USERNAME" --from-file=MYSQL_PASSWORD="$d/MYSQL_PASSWORD"{{ end }} {{ if $g.media.enabled }}--from-file=SILO_ACCESS_KEY="$d/SILO_ACCESS_KEY" --from-file=SILO_SECRET_KEY="$d/SILO_SECRET_KEY"{{ end }}
           env:
             - { name: TARGET_NAMESPACE, value: {{ $g.namespace | quote }} }
             - { name: TARGET_SECRET_NAME, value: {{ $g.credentialsSecretName | quote }} }
@@ -99,7 +99,7 @@ spec:
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ $g.name }}-minio-policy
+  name: {{ $g.name }}-silo-policy
   namespace: {{ $pn }}
 data:
   policy.json: |
@@ -164,7 +164,7 @@ spec:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: {{ $g.name }}-minio-{{ .Release.Revision }}
+  name: {{ $g.name }}-silo-{{ .Release.Revision }}
   namespace: {{ $pn }}
 spec:
   backoffLimit: 12
@@ -180,36 +180,36 @@ spec:
           image: {{ if hasPrefix "sha256:" .Values.tooling.kubectlImage.tag }}{{ printf "%s@%s" .Values.tooling.kubectlImage.repository .Values.tooling.kubectlImage.tag | quote }}{{ else }}{{ printf "%s:%s" .Values.tooling.kubectlImage.repository .Values.tooling.kubectlImage.tag | quote }}{{ end }}
           imagePullPolicy: {{ .Values.tooling.kubectlImage.pullPolicy | default "IfNotPresent" }}
           command: ["/bin/sh", "-ec"]
-          args: ["until kubectl get secret $TARGET_SECRET_NAME -n $TARGET_NAMESPACE >/dev/null 2>&1; do sleep 2; done; kubectl get secret $TARGET_SECRET_NAME -n $TARGET_NAMESPACE -o jsonpath='{.data.MINIO_ACCESS_KEY}' | base64 -d >/credentials/MINIO_ACCESS_KEY; kubectl get secret $TARGET_SECRET_NAME -n $TARGET_NAMESPACE -o jsonpath='{.data.MINIO_SECRET_KEY}' | base64 -d >/credentials/MINIO_SECRET_KEY; test -s /credentials/MINIO_ACCESS_KEY; test -s /credentials/MINIO_SECRET_KEY"]
+          args: ["until kubectl get secret $TARGET_SECRET_NAME -n $TARGET_NAMESPACE >/dev/null 2>&1; do sleep 2; done; kubectl get secret $TARGET_SECRET_NAME -n $TARGET_NAMESPACE -o jsonpath='{.data.SILO_ACCESS_KEY}' | base64 -d >/credentials/SILO_ACCESS_KEY; kubectl get secret $TARGET_SECRET_NAME -n $TARGET_NAMESPACE -o jsonpath='{.data.SILO_SECRET_KEY}' | base64 -d >/credentials/SILO_SECRET_KEY; test -s /credentials/SILO_ACCESS_KEY; test -s /credentials/SILO_SECRET_KEY"]
           env:
             - { name: TARGET_NAMESPACE, value: {{ $g.namespace | quote }} }
             - { name: TARGET_SECRET_NAME, value: {{ $g.credentialsSecretName | quote }} }
           volumeMounts: [{ name: credentials, mountPath: /credentials }]
       containers:
         - name: provision
-          image: {{ if hasPrefix "sha256:" .Values.minio.clientImage.tag }}{{ printf "%s@%s" .Values.minio.clientImage.repository .Values.minio.clientImage.tag | quote }}{{ else }}{{ printf "%s:%s" .Values.minio.clientImage.repository .Values.minio.clientImage.tag | quote }}{{ end }}
-          imagePullPolicy: {{ .Values.minio.clientImage.pullPolicy | default "IfNotPresent" }}
+          image: {{ if hasPrefix "sha256:" .Values.silo.clientImage.tag }}{{ printf "%s@%s" .Values.silo.clientImage.repository .Values.silo.clientImage.tag | quote }}{{ else }}{{ printf "%s:%s" .Values.silo.clientImage.repository .Values.silo.clientImage.tag | quote }}{{ end }}
+          imagePullPolicy: {{ .Values.silo.clientImage.pullPolicy | default "IfNotPresent" }}
           command: ["/bin/sh", "-ec"]
           args:
             - |
-              until mc alias set platform "$MINIO_ENDPOINT" "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD"; do sleep 2; done
+              until mc alias set platform "$SILO_ENDPOINT" "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD"; do sleep 2; done
               mc mb --ignore-existing "platform/$BUCKET"; mc admin policy create platform "$POLICY" /config/policy.json || mc admin policy info platform "$POLICY"
-              mc admin user add platform "$(cat /credentials/MINIO_ACCESS_KEY)" "$(cat /credentials/MINIO_SECRET_KEY)"; mc admin policy attach platform "$POLICY" --user "$(cat /credentials/MINIO_ACCESS_KEY)"; mc quota set "platform/$BUCKET" --size "$QUOTA"
+              mc admin user add platform "$(cat /credentials/SILO_ACCESS_KEY)" "$(cat /credentials/SILO_SECRET_KEY)"; mc admin policy attach platform "$POLICY" --user "$(cat /credentials/SILO_ACCESS_KEY)"; mc quota set "platform/$BUCKET" --size "$QUOTA"
           env:
-            - { name: MINIO_ENDPOINT, value: {{ $minioEndpoint | quote }} }
+            - { name: SILO_ENDPOINT, value: {{ $siloEndpoint | quote }} }
             - { name: BUCKET, value: {{ $g.media.bucket | quote }} }
             - { name: POLICY, value: {{ $g.media.policyName | quote }} }
             - { name: QUOTA, value: {{ $g.media.quota | quote }} }
             - name: MINIO_ROOT_USER
               valueFrom:
-                secretKeyRef: { name: {{ .Values.minio.adminSecret.name }}, key: {{ .Values.minio.adminSecret.accessKeyKey }} }
+                secretKeyRef: { name: {{ .Values.silo.adminSecret.name }}, key: {{ .Values.silo.adminSecret.accessKeyKey }} }
             - name: MINIO_ROOT_PASSWORD
               valueFrom:
-                secretKeyRef: { name: {{ .Values.minio.adminSecret.name }}, key: {{ .Values.minio.adminSecret.secretKeyKey }} }
+                secretKeyRef: { name: {{ .Values.silo.adminSecret.name }}, key: {{ .Values.silo.adminSecret.secretKeyKey }} }
           volumeMounts: [{ name: policy, mountPath: /config, readOnly: true }, { name: credentials, mountPath: /credentials, readOnly: true }]
       volumes:
         - name: policy
-          configMap: { name: {{ $g.name }}-minio-policy }
+          configMap: { name: {{ $g.name }}-silo-policy }
         - name: credentials
           emptyDir: { medium: Memory }
 {{- end }}

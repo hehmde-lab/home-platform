@@ -1,0 +1,31 @@
+# Explicitly select the already-deployed public image and storage during the
+# legacy release's coordinated Silo naming transition. Contains no secrets.
+storage:
+  silo:
+    persistentVolume:
+      create: true
+      name: platform-silo-data
+      path: /var/lib/platform/silo
+      capacity: 1500Gi
+      accessModes: [ReadWriteOnce]
+      reclaimPolicy: Retain
+    persistentVolumeClaim:
+      create: true
+      name: platform-silo-data
+      requestedStorage: 1500Gi
+silo:
+  name: silo
+  image:
+    repository: docker.io/pgsty/silo
+    tag: RELEASE.2026-12-07T07-00-00Z@sha256:03a0c8c46c8d171499b7a7765aaea4e868b1efa6c2706b792f863ceffcf3a293
+    pullPolicy: IfNotPresent
+  adminSecret:
+    name: platform-silo-admin
+    accessKeyKey: MINIO_ROOT_USER
+    secretKeyKey: MINIO_ROOT_PASSWORD
+networkPolicy:
+  siloClientNamespaces: [gugum]
+  siloIngressNamespaces: [kube-system, traefik]
+ingress:
+  media:
+    serviceName: silo

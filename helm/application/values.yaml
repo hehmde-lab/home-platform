@@ -15,11 +15,11 @@ mysql:
   image: { repository: mysql, tag: 8.0.46 }
   service: { port: 3306 }
   adminSecret: { name: platform-mysql-admin, rootPasswordKey: MYSQL_ROOT_PASSWORD }
-minio:
-  name: minio
+silo:
+  name: silo
   service: { s3Port: 9000 }
   clientImage: { repository: ghcr.io/hehmde-lab/home-platform/mc, tag: latest, pullPolicy: Always }
-  adminSecret: { name: platform-minio-admin, accessKeyKey: MINIO_ROOT_USER, secretKeyKey: MINIO_ROOT_PASSWORD }
+  adminSecret: { name: platform-silo-admin, accessKeyKey: MINIO_ROOT_USER, secretKeyKey: MINIO_ROOT_PASSWORD }
 infrastructure:
   database: { enabled: false }
   media: { enabled: false }

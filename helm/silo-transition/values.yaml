@@ -62,14 +62,14 @@ mysql:
   nodeSelector: {}
   tolerations: []
   affinity: {}
-minio:
+silo:
   enabled: true
-  name: minio
+  name: silo
   replicas: 1
   image: { repository: docker.io/pgsty/silo, tag: RELEASE.2026-12-07T07-00-00Z@sha256:03a0c8c46c8d171499b7a7765aaea4e868b1efa6c2706b792f863ceffcf3a293, pullPolicy: IfNotPresent }
   initImage: { repository: busybox, tag: 1.37.0, pullPolicy: IfNotPresent }
   clientImage: { repository: home-platform/mc, tag: RELEASE.2025-08-13T08-35-41Z, pullPolicy: IfNotPresent }
-  adminSecret: { name: platform-minio-admin, accessKeyKey: MINIO_ROOT_USER, secretKeyKey: MINIO_ROOT_PASSWORD }
+  adminSecret: { name: platform-silo-admin, accessKeyKey: MINIO_ROOT_USER, secretKeyKey: MINIO_ROOT_PASSWORD }
   service: { type: ClusterIP, s3Port: 9000, consolePort: 9001 }
   dataDirectory: /data
   runAsUser: 1000
@@ -94,8 +94,8 @@ networkPolicy:
   enabled: true
   defaultDenyIngress: true
   mysqlClientNamespaces: [gugum]
-  minioClientNamespaces: [gugum]
-  minioIngressNamespaces: [kube-system, traefik]
+  siloClientNamespaces: [gugum]
+  siloIngressNamespaces: [kube-system, traefik]
 tooling:
   # This shell-capable image runs the short-lived, in-cluster onboarding Jobs.
   # Keep kubectl within one Kubernetes minor version of the control plane.
@@ -106,7 +106,7 @@ applications:
     namespace: gugum
     namespaceLabels:
       home-platform/mysql-client: "true"
-      home-platform/minio-client: "true"
+      home-platform/silo-client: "true"
     credentialsSecretName: gugum-platform-secret
     contractConfigMapName: gugum-platform-contract
     provisionerServiceAccountName: gugum-provisioner
@@ -135,7 +135,7 @@ ingress:
     public: { enabled: true, name: gugum-public, host: hehmde.com, entrypoint: websecure, tlsSecretName: hehmde-com-tls }
   media:
     enabled: true
-    serviceName: minio
+    serviceName: silo
     servicePort: 9000
     path: /media
     stripPrefixMiddlewareName: strip-media-prefix

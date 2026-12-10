@@ -1,0 +1,84 @@
+{{- if .Values.silo.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Values.silo.name }}
+  namespace: {{ include "home-platform.namespace" . }}
+  labels:
+    {{- include "home-platform.labels" . | nindent 4 }}
+    app.kubernetes.io/name: {{ .Values.silo.name }}
+spec:
+  replicas: {{ .Values.silo.replicas }}
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app.kubernetes.io/name: {{ .Values.silo.name }} } }
+  template:
+    metadata:
+      labels:
+        {{- include "home-platform.labels" . | nindent 8 }}
+        app.kubernetes.io/name: {{ .Values.silo.name }}
+    spec:
+      {{- with .Values.platform.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      nodeSelector:
+        {{- toYaml (merge .Values.silo.nodeSelector .Values.storage.nodeSelector) | nindent 8 }}
+      tolerations: {{- toYaml .Values.silo.tolerations | nindent 8 }}
+      affinity: {{- toYaml .Values.silo.affinity | nindent 8 }}
+      initContainers:
+        - name: prepare-data-directory
+          image: {{ printf "%s:%s" .Values.silo.initImage.repository .Values.silo.initImage.tag | quote }}
+          imagePullPolicy: {{ .Values.silo.initImage.pullPolicy }}
+          command: [sh, -c, "chown {{ .Values.silo.runAsUser }}:{{ .Values.silo.runAsGroup }} {{ .Values.silo.dataDirectory }}"]
+          securityContext: { runAsUser: 0 }
+          volumeMounts: [{ name: data, mountPath: {{ .Values.silo.dataDirectory }} }]
+      containers:
+        - name: silo
+          image: {{ printf "%s:%s" .Values.silo.image.repository .Values.silo.image.tag | quote }}
+          imagePullPolicy: {{ .Values.silo.image.pullPolicy }}
+          args: [server, {{ .Values.silo.dataDirectory }}, --console-address, ":{{ .Values.silo.service.consolePort }}"]
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: {{ .Values.silo.runAsUser }}
+            runAsGroup: {{ .Values.silo.runAsGroup }}
+            allowPrivilegeEscalation: false
+          ports:
+            - { name: s3, containerPort: {{ .Values.silo.service.s3Port }} }
+            - { name: console, containerPort: {{ .Values.silo.service.consolePort }} }
+          env:
+            - name: MINIO_API_CORS_ALLOW_ORIGIN
+              value: {{ join "," .Values.silo.corsAllowedOrigins | quote }}
+            - name: MINIO_ROOT_USER
+              valueFrom:
+                secretKeyRef: { name: {{ .Values.silo.adminSecret.name }}, key: {{ .Values.silo.adminSecret.accessKeyKey }} }
+            - name: MINIO_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: {{ .Values.silo.adminSecret.name }}, key: {{ .Values.silo.adminSecret.secretKeyKey }} }
+          volumeMounts: [{ name: data, mountPath: {{ .Values.silo.dataDirectory }} }]
+          startupProbe:
+            httpGet: { path: /minio/health/live, port: s3 }
+            failureThreshold: {{ .Values.silo.startupProbe.failureThreshold }}
+            periodSeconds: {{ .Values.silo.startupProbe.periodSeconds }}
+          readinessProbe:
+            httpGet: { path: /minio/health/ready, port: s3 }
+            periodSeconds: {{ .Values.silo.readinessProbe.periodSeconds }}
+          livenessProbe:
+            httpGet: { path: /minio/health/live, port: s3 }
+            periodSeconds: {{ .Values.silo.livenessProbe.periodSeconds }}
+          resources: {{- toYaml .Values.silo.resources | nindent 12 }}
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: {{ .Values.storage.silo.persistentVolumeClaim.name }} }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Values.silo.name }}
+  namespace: {{ include "home-platform.namespace" . }}
+  labels: {{- include "home-platform.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.silo.service.type }}
+  selector: { app.kubernetes.io/name: {{ .Values.silo.name }} }
+  ports:
+    - { name: s3, port: {{ .Values.silo.service.s3Port }}, targetPort: s3 }
+    - { name: console, port: {{ .Values.silo.service.consolePort }}, targetPort: console }
+{{- end }}

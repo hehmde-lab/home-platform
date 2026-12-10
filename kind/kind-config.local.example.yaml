@@ -13,6 +13,6 @@ nodes:
       # Replace with the absolute path to home-platform/local-storage/mysql.
       - hostPath: C:/replace/with/absolute/path/to/home-platform/local-storage/mysql
         containerPath: /var/lib/platform/mysql
-      # Replace with the absolute path to home-platform/local-storage/minio.
-      - hostPath: C:/replace/with/absolute/path/to/home-platform/local-storage/minio
-        containerPath: /var/lib/platform/minio
+      # Replace with the absolute path to home-platform/local-storage/silo.
+      - hostPath: C:/replace/with/absolute/path/to/home-platform/local-storage/silo
+        containerPath: /var/lib/platform/silo

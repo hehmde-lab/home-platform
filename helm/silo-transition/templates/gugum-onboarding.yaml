@@ -2,7 +2,7 @@
 {{- if $g.enabled }}
 {{- $pn := include "home-platform.namespace" . }}
 {{- $mysqlHost := printf "%s.%s.svc.cluster.local" .Values.mysql.name $pn }}
-{{- $minioEndpoint := printf "http://%s.%s.svc.cluster.local:%v" .Values.minio.name $pn .Values.minio.service.s3Port }}
+{{- $siloEndpoint := printf "http://%s.%s.svc.cluster.local:%v" .Values.silo.name $pn .Values.silo.service.s3Port }}
 {{- if not (lookup "v1" "Namespace" "" $g.namespace) }}
 apiVersion: v1
 kind: Namespace
@@ -63,9 +63,9 @@ spec:
               kubectl get secret "$TARGET_SECRET_NAME" -n "$TARGET_NAMESPACE" >/dev/null 2>&1 && exit 0
               umask 077; d="$(mktemp -d)"; trap 'rm -rf "$d"' EXIT
               tr -dc 'A-Za-z0-9' </dev/urandom | head -c 40 >"$d/MYSQL_PASSWORD"
-              tr -dc 'A-Za-z0-9' </dev/urandom | head -c 20 >"$d/MINIO_ACCESS_KEY"
-              tr -dc 'A-Za-z0-9' </dev/urandom | head -c 40 >"$d/MINIO_SECRET_KEY"
-              kubectl create secret generic "$TARGET_SECRET_NAME" -n "$TARGET_NAMESPACE" --from-literal=MYSQL_USERNAME="$MYSQL_USERNAME" --from-file=MYSQL_PASSWORD="$d/MYSQL_PASSWORD" --from-file=MINIO_ACCESS_KEY="$d/MINIO_ACCESS_KEY" --from-file=MINIO_SECRET_KEY="$d/MINIO_SECRET_KEY"
+              tr -dc 'A-Za-z0-9' </dev/urandom | head -c 20 >"$d/SILO_ACCESS_KEY"
+              tr -dc 'A-Za-z0-9' </dev/urandom | head -c 40 >"$d/SILO_SECRET_KEY"
+              kubectl create secret generic "$TARGET_SECRET_NAME" -n "$TARGET_NAMESPACE" --from-literal=MYSQL_USERNAME="$MYSQL_USERNAME" --from-file=MYSQL_PASSWORD="$d/MYSQL_PASSWORD" --from-file=SILO_ACCESS_KEY="$d/SILO_ACCESS_KEY" --from-file=SILO_SECRET_KEY="$d/SILO_SECRET_KEY"
           env:
             - { name: TARGET_NAMESPACE, value: {{ $g.namespace | quote }} }
             - { name: TARGET_SECRET_NAME, value: {{ $g.credentialsSecretName | quote }} }
@@ -74,7 +74,7 @@ spec:
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: gugum-minio-policy
+  name: gugum-silo-policy
   namespace: {{ $pn }}
 data:
   policy.json: |
@@ -132,7 +132,7 @@ spec:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: gugum-provision-minio
+  name: gugum-provision-silo
   namespace: {{ $pn }}
   annotations:
     "helm.sh/hook": "post-install,post-upgrade"
@@ -148,35 +148,35 @@ spec:
         - name: credentials
           image: "{{ .Values.tooling.kubectlImage.repository }}:{{ .Values.tooling.kubectlImage.tag }}"
           command: ["/bin/sh", "-ec"]
-          args: ["kubectl get secret $TARGET_SECRET_NAME -n $TARGET_NAMESPACE -o jsonpath='{.data.MINIO_ACCESS_KEY}' | base64 -d >/credentials/MINIO_ACCESS_KEY; kubectl get secret $TARGET_SECRET_NAME -n $TARGET_NAMESPACE -o jsonpath='{.data.MINIO_SECRET_KEY}' | base64 -d >/credentials/MINIO_SECRET_KEY; test -s /credentials/MINIO_ACCESS_KEY; test -s /credentials/MINIO_SECRET_KEY"]
+          args: ["kubectl get secret $TARGET_SECRET_NAME -n $TARGET_NAMESPACE -o jsonpath='{.data.SILO_ACCESS_KEY}' | base64 -d >/credentials/SILO_ACCESS_KEY; kubectl get secret $TARGET_SECRET_NAME -n $TARGET_NAMESPACE -o jsonpath='{.data.SILO_SECRET_KEY}' | base64 -d >/credentials/SILO_SECRET_KEY; test -s /credentials/SILO_ACCESS_KEY; test -s /credentials/SILO_SECRET_KEY"]
           env:
             - { name: TARGET_NAMESPACE, value: {{ $g.namespace | quote }} }
             - { name: TARGET_SECRET_NAME, value: {{ $g.credentialsSecretName | quote }} }
           volumeMounts: [{ name: credentials, mountPath: /credentials }]
       containers:
         - name: provision
-          image: "{{ .Values.minio.clientImage.repository }}:{{ .Values.minio.clientImage.tag }}"
+          image: "{{ .Values.silo.clientImage.repository }}:{{ .Values.silo.clientImage.tag }}"
           command: ["/bin/sh", "-ec"]
           args:
             - |
-              until mc alias set platform "$MINIO_ENDPOINT" "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD"; do sleep 2; done
+              until mc alias set platform "$SILO_ENDPOINT" "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD"; do sleep 2; done
               mc mb --ignore-existing "platform/$BUCKET"; mc admin policy create platform "$POLICY" /config/policy.json || mc admin policy info platform "$POLICY"
-              mc admin user add platform "$(cat /credentials/MINIO_ACCESS_KEY)" "$(cat /credentials/MINIO_SECRET_KEY)"; mc admin policy attach platform "$POLICY" --user "$(cat /credentials/MINIO_ACCESS_KEY)"; mc quota set "platform/$BUCKET" --size "$QUOTA"
+              mc admin user add platform "$(cat /credentials/SILO_ACCESS_KEY)" "$(cat /credentials/SILO_SECRET_KEY)"; mc admin policy attach platform "$POLICY" --user "$(cat /credentials/SILO_ACCESS_KEY)"; mc quota set "platform/$BUCKET" --size "$QUOTA"
           env:
-            - { name: MINIO_ENDPOINT, value: {{ $minioEndpoint | quote }} }
+            - { name: SILO_ENDPOINT, value: {{ $siloEndpoint | quote }} }
             - { name: BUCKET, value: {{ $g.media.bucket | quote }} }
             - { name: POLICY, value: {{ $g.media.policyName | quote }} }
             - { name: QUOTA, value: {{ $g.media.quota | quote }} }
             - name: MINIO_ROOT_USER
               valueFrom:
-                secretKeyRef: { name: {{ .Values.minio.adminSecret.name }}, key: {{ .Values.minio.adminSecret.accessKeyKey }} }
+                secretKeyRef: { name: {{ .Values.silo.adminSecret.name }}, key: {{ .Values.silo.adminSecret.accessKeyKey }} }
             - name: MINIO_ROOT_PASSWORD
               valueFrom:
-                secretKeyRef: { name: {{ .Values.minio.adminSecret.name }}, key: {{ .Values.minio.adminSecret.secretKeyKey }} }
+                secretKeyRef: { name: {{ .Values.silo.adminSecret.name }}, key: {{ .Values.silo.adminSecret.secretKeyKey }} }
           volumeMounts: [{ name: policy, mountPath: /config, readOnly: true }, { name: credentials, mountPath: /credentials, readOnly: true }]
       volumes:
         - name: policy
-          configMap: { name: gugum-minio-policy }
+          configMap: { name: gugum-silo-policy }
         - name: credentials
           emptyDir: { medium: Memory }
 ---
@@ -188,7 +188,7 @@ metadata:
 data:
   SPRING_DATASOURCE_URL: {{ printf "jdbc:mysql://%s:%v/%s?%s" $mysqlHost .Values.mysql.service.port $g.database.name $g.database.jdbcOptions | quote }}
   SPRING_DATASOURCE_DRIVER_CLASS_NAME: {{ $g.database.driverClassName | quote }}
-  GUGUM_MEDIA_S3_ENDPOINT: {{ $minioEndpoint | quote }}
+  GUGUM_MEDIA_S3_ENDPOINT: {{ $siloEndpoint | quote }}
   GUGUM_MEDIA_PUBLIC_ENDPOINT: {{ $g.media.publicEndpoint | quote }}
   GUGUM_MEDIA_PUBLIC_PATH_PREFIX: {{ default "/media" $g.media.publicPathPrefix | quote }}
   GUGUM_MEDIA_BUCKET: {{ $g.media.bucket | quote }}

@@ -33,7 +33,7 @@ storage:
       create: true
       name: platform-mysql-data
       requestedStorage: 50Gi
-  minio:
+  silo:
     persistentVolume:
       create: true
       name: platform-silo-data
@@ -62,14 +62,14 @@ mysql:
   nodeSelector: {}
   tolerations: []
   affinity: {}
-minio:
+silo:
   enabled: true
-  name: minio
+  name: silo
   replicas: 1
   image: { repository: docker.io/pgsty/silo, tag: 'sha256:03a0c8c46c8d171499b7a7765aaea4e868b1efa6c2706b792f863ceffcf3a293', pullPolicy: IfNotPresent }
   initImage: { repository: busybox, tag: 1.37.0, pullPolicy: IfNotPresent }
   clientImage: { repository: ghcr.io/hehmde-lab/home-platform/mc, tag: latest, pullPolicy: Always }
-  adminSecret: { name: platform-minio-admin, accessKeyKey: MINIO_ROOT_USER, secretKeyKey: MINIO_ROOT_PASSWORD }
+  adminSecret: { name: platform-silo-admin, accessKeyKey: MINIO_ROOT_USER, secretKeyKey: MINIO_ROOT_PASSWORD }
   service: { type: ClusterIP, s3Port: 9000, consolePort: 9001 }
   dataDirectory: /data
   runAsUser: 1000
@@ -93,5 +93,5 @@ networkPolicy:
   enabled: true
   defaultDenyIngress: true
   mysqlClientNamespaces: []
-  minioClientNamespaces: []
-  minioIngressNamespaces: [kube-system, traefik]
+  siloClientNamespaces: []
+  siloIngressNamespaces: [kube-system, traefik]
