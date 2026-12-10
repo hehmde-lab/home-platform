@@ -1,0 +1,19 @@
+# Non-secret Pi overrides. Kubernetes Secrets are created separately.
+platform:
+  imagePullSecrets:
+    - name: ghcr-pull
+networkPolicy:
+  mysqlClientNamespaces: [gugum]
+  siloClientNamespaces: [gugum]
+silo:
+  image:
+    repository: docker.io/pgsty/silo
+    tag: RELEASE.2026-12-07T07-00-00Z@sha256:03a0c8c46c8d171499b7a7765aaea4e868b1efa6c2706b792f863ceffcf3a293
+    pullPolicy: IfNotPresent
+  corsAllowedOrigins:
+    - http://hehmde-pi.local
+    - http://hehmde-pi.local:8080
+    - http://hehmde-pi.local:18080
+    - https://hehmde.com
+    - http://localhost:5173
+    - http://192.168.50.138:5173

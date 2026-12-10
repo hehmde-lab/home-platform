@@ -45,6 +45,7 @@ metadata:
   namespace: {{ $g.namespace }}
 subjects: [{ kind: ServiceAccount, name: {{ $g.provisionerServiceAccountName }}, namespace: {{ $pn }} }]
 roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $g.name }}-application-credentials }
+{{- if $g.runProvisionJobs }}
 ---
 apiVersion: batch/v1
 kind: Job
@@ -94,6 +95,7 @@ spec:
             {{- if $g.database.enabled }}
             - { name: MYSQL_USERNAME, value: {{ $g.database.username | quote }} }
             {{- end }}
+{{- end }}
 {{- if $g.media.enabled }}
 ---
 apiVersion: v1
@@ -105,7 +107,7 @@ data:
   policy.json: |
     {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetBucketLocation","s3:ListBucket","s3:ListBucketMultipartUploads"],"Resource":["arn:aws:s3:::{{ $g.media.bucket }}"]},{"Effect":"Allow","Action":["s3:AbortMultipartUpload","s3:DeleteObject","s3:GetObject","s3:ListMultipartUploadParts","s3:PutObject"],"Resource":["arn:aws:s3:::{{ $g.media.bucket }}/*"]}]}
 {{- end }}
-{{- if $g.database.enabled }}
+{{- if and $g.database.enabled $g.runProvisionJobs }}
 ---
 apiVersion: batch/v1
 kind: Job
@@ -159,7 +161,7 @@ spec:
           volumeMounts: [{ name: credentials, mountPath: /credentials, readOnly: true }]
       volumes: [{ name: credentials, emptyDir: { medium: Memory } }]
 {{- end }}
-{{- if $g.media.enabled }}
+{{- if and $g.media.enabled $g.runProvisionJobs }}
 ---
 apiVersion: batch/v1
 kind: Job

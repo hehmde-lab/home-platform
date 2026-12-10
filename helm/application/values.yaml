@@ -21,5 +21,7 @@ silo:
   clientImage: { repository: ghcr.io/hehmde-lab/home-platform/mc, tag: latest, pullPolicy: Always }
   adminSecret: { name: platform-silo-admin, accessKeyKey: MINIO_ROOT_USER, secretKeyKey: MINIO_ROOT_PASSWORD }
 infrastructure:
+  # Existing installations may transfer ownership without rerunning provisioning.
+  runProvisionJobs: true
   database: { enabled: false }
   media: { enabled: false }
