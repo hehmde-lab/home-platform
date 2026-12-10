@@ -1,0 +1,92 @@
+"""Contract checks for the inline reusable workflow parser and image rendering.
+
+Requires Python with PyYAML and Helm. Run with python -m unittest discover -s tests.
+"""
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOW = ROOT / '.github/workflows/publish-application-images.yml'
+
+
+class ImageWorkflowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        workflow = yaml.safe_load(WORKFLOW.read_text(encoding='utf-8'))
+        steps = workflow['jobs']['prepare']['steps']
+        command = next(step['run'] for step in steps if step.get('id') == 'components')
+        cls.parser = command.split("python - <<'PY'\n", 1)[1].rsplit('\nPY', 1)[0]
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.output = self.root / 'output'
+
+    def make_dockerfile(self, path):
+        file = self.root / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text('FROM scratch\n', encoding='utf-8')
+
+    def parse(self, components, values_file='platform-values.yaml'):
+        (self.root / 'platform-values.yaml').write_text(json.dumps({'components': components}), encoding='utf-8')
+        env = dict(os.environ, VALUES_FILE=values_file, REPOSITORY='example/app', GITHUB_OUTPUT=str(self.output))
+        result = subprocess.run(['python', '-c', self.parser], cwd=self.root, env=env, capture_output=True, text=True)
+        if result.returncode == 0:
+            matrix = json.loads(self.output.read_text(encoding='utf-8').split('=', 1)[1])
+            return result, matrix['include']
+        return result, None
+
+    def test_defaults_overrides_and_opt_out(self):
+        self.make_dockerfile('backend/Dockerfile')
+        self.make_dockerfile('custom/Workerfile')
+        result, matrix = self.parse({
+            'backend': {'image': {'repository': 'ghcr.io/example/app/backend'}},
+            'worker': {'image': {'repository': 'ghcr.io/example/app/worker'},
+                       'build': {'context': './custom', 'dockerfile': './custom/Workerfile'}},
+            'redis': {'build': {'enabled': False}, 'image': {'repository': 'redis'}},
+        })
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([item['name'] for item in matrix], ['backend', 'worker'])
+        self.assertEqual(Path(matrix[0]['context']), Path('backend'))
+        self.assertEqual(Path(matrix[0]['dockerfile']), Path('backend/Dockerfile'))
+        self.assertEqual(Path(matrix[1]['dockerfile']), Path('custom/Workerfile'))
+
+    def test_invalid_paths_and_registry_fail(self):
+        component = {'image': {'repository': 'ghcr.io/example/app/backend'}}
+        self.assertNotEqual(self.parse({'backend': component})[0].returncode, 0)
+        self.make_dockerfile('backend/Dockerfile')
+        self.assertNotEqual(self.parse({'backend': component}, '../outside.yaml')[0].returncode, 0)
+        component['build'] = {'context': '../outside'}
+        self.assertNotEqual(self.parse({'backend': component})[0].returncode, 0)
+        component.pop('build')
+        component['image']['repository'] = 'ghcr.io/other/project/backend'
+        self.assertNotEqual(self.parse({'backend': component})[0].returncode, 0)
+
+    def test_chart_tag_digest_and_bad_digest(self):
+        component = {'replicas': 1, 'image': {'repository': 'example/backend', 'tag': 'v1'},
+                     'service': {'port': 80, 'targetPort': 8080}}
+        def render():
+            values = self.root / 'values.json'
+            values.write_text(json.dumps({'components': {'backend': component}}), encoding='utf-8')
+            return subprocess.run(['helm', 'template', 'test', str(ROOT / 'helm/application'), '-f', str(values)],
+                                  capture_output=True, text=True)
+        tagged = render()
+        self.assertEqual(tagged.returncode, 0, tagged.stderr)
+        self.assertIn('example/backend:v1', tagged.stdout)
+        component['image']['digest'] = 'sha256:' + 'a' * 64
+        digest = render()
+        self.assertEqual(digest.returncode, 0, digest.stderr)
+        self.assertIn('example/backend@sha256:' + 'a' * 64, digest.stdout)
+        component['image']['digest'] = 'sha256:bad'
+        self.assertNotEqual(render().returncode, 0)
+
+
+if __name__ == '__main__':
+    unittest.main()

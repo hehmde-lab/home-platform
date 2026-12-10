@@ -37,7 +37,13 @@ spec:
       {{- end }}
       containers:
         - name: {{ $name | quote }}
-          image: {{ printf "%s:%s" (required "image.repository is required" $component.image.repository) (required "image.tag is required" $component.image.tag) | quote }}
+          {{- $repository := required "image.repository is required" $component.image.repository }}
+          {{- if $component.image.digest }}
+          {{- if not (regexMatch "^sha256:[a-f0-9]{64}$" $component.image.digest) }}{{ fail (printf "invalid image digest for %s" $name) }}{{ end }}
+          image: {{ printf "%s@%s" $repository $component.image.digest | quote }}
+          {{- else }}
+          image: {{ printf "%s:%s" $repository (required "image.tag is required when digest is absent" $component.image.tag) | quote }}
+          {{- end }}
           imagePullPolicy: {{ $component.image.pullPolicy | default "IfNotPresent" }}
           ports:
             - name: http

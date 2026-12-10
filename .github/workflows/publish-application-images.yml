@@ -1,0 +1,194 @@
+name: Publish application images
+
+on:
+  workflow_call:
+    inputs:
+      values-file:
+        type: string
+        default: platform-values.yaml
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: application-images-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.components.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python -m pip install PyYAML==6.0.2
+      - id: components
+        env:
+          VALUES_FILE: ${{ inputs.values-file }}
+          REPOSITORY: ${{ github.repository }}
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json, os, pathlib, re, sys, yaml
+          root = pathlib.Path.cwd().resolve()
+          def path(value, kind):
+              if not isinstance(value, str) or not value or pathlib.Path(value).is_absolute():
+                  sys.exit(f'invalid {kind}: {value!r}')
+              resolved = (root / value).resolve()
+              if not resolved.is_relative_to(root):
+                  sys.exit(f'{kind} must be inside the checkout')
+              if not (resolved.is_dir() if kind == 'context' else resolved.is_file()):
+                  sys.exit(f'{kind} does not exist: {value}')
+              return str(resolved.relative_to(root))
+          values = yaml.safe_load((root / path(os.environ['VALUES_FILE'], 'values file')).read_text())
+          components = values.get('components') if isinstance(values, dict) else None
+          if not isinstance(components, dict) or not components:
+              sys.exit('components must be a nonempty mapping')
+          items = []
+          for name, component in components.items():
+              if not isinstance(name, str) or not re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*', name) or not isinstance(component, dict):
+                  sys.exit(f'invalid component: {name!r}')
+              if name == 'release':
+                  sys.exit('component name release is reserved for release manifests')
+              build = component.get('build', {})
+              if not isinstance(build, dict) or set(build) - {'enabled', 'context', 'dockerfile'}:
+                  sys.exit(f'invalid build settings for {name}')
+              if 'enabled' in build and not isinstance(build['enabled'], bool):
+                  sys.exit(f'build.enabled must be boolean for {name}')
+              if build.get('enabled', True) is False:
+                  continue
+              context = path(build.get('context', f'./{name}'), 'context')
+              dockerfile = path(build.get('dockerfile', f'./{name}/Dockerfile'), 'dockerfile')
+              image = component.get('image', {}).get('repository')
+              expected = f"ghcr.io/{os.environ['REPOSITORY'].lower()}/{name}"
+              if image != expected:
+                  sys.exit(f'{name}: image.repository must be {expected}')
+              items.append({'name': name, 'context': context, 'dockerfile': dockerfile, 'image': image})
+          if not items:
+              sys.exit('no components are enabled for building')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write('matrix=' + json.dumps({'include': items}, separators=(',', ':')) + '\n')
+          PY
+
+  build:
+    needs: prepare
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push candidate
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/arm64
+          pull: true
+          push: true
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          tags: ${{ matrix.image }}:run-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567
+        with:
+          version: v0.70.0
+      - name: Scan candidate
+        id: scan
+        env:
+          IMAGE: ${{ matrix.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p scan-reports
+          printf '%s@%s\n' "$IMAGE" "$DIGEST" > scan-reports/image.txt
+          trivy image --platform linux/arm64 --scanners vuln --severity HIGH,CRITICAL --format json --output scan-reports/arm64.json --exit-code 0 "$IMAGE@$DIGEST"
+          test -s scan-reports/arm64.json
+          jq -r '.Results[]? | .Target as $target | .Vulnerabilities[]? | [$target, .PkgName, .InstalledVersion, .VulnerabilityID, .Severity, (.FixedVersion // "no fix listed")] | @tsv' scan-reports/arm64.json
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.scan.outcome != 'skipped' }}
+        with:
+          name: trivy-${{ matrix.name }}
+          path: scan-reports/
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+      - name: Record component digest
+        env:
+          NAME: ${{ matrix.name }}
+          IMAGE: ${{ matrix.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p component
+          jq -n --arg name "$NAME" --arg image "$IMAGE" --arg digest "$DIGEST" '{name:$name,repository:$image,digest:$digest}' > component/component.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: component-${{ matrix.name }}
+          path: component/component.json
+          if-no-files-found: error
+          overwrite: true
+
+  release:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: component-*
+          path: components
+      - name: Assemble release manifest
+        env:
+          MATRIX: ${{ needs.prepare.outputs.matrix }}
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          RELEASE: run-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          python - <<'PY'
+          import glob, json, os, re
+          expected = {x['name']: x['image'] for x in json.loads(os.environ['MATRIX'])['include']}
+          result = {}
+          for file in glob.glob('components/component-*/component.json'):
+              item = json.load(open(file))
+              name = item['name']
+              if name in result or expected.get(name) != item['repository'] or not re.fullmatch(r'sha256:[0-9a-f]{64}', item['digest']):
+                  raise ValueError(f'invalid component record: {name}')
+              result[name] = {'repository': item['repository'], 'digest': item['digest']}
+          if set(result) != set(expected):
+              raise ValueError('component records do not match build matrix')
+          manifest = {'schemaVersion': 1, 'source': {'repository': os.environ['REPOSITORY'], 'sha': os.environ['SHA']}, 'release': os.environ['RELEASE'], 'components': result}
+          with open('release.json', 'w') as output:
+              json.dump(manifest, output, indent=2, sort_keys=True)
+              output.write('\n')
+          PY
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish release manifest and promote images
+        env:
+          REPOSITORY: ${{ github.repository }}
+          RELEASE: run-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          while IFS=$'\t' read -r repository digest; do
+            docker buildx imagetools create --tag "$repository:$RELEASE" --tag "$repository:latest" "$repository@$digest"
+          done < <(jq -r '.components[] | [.repository, .digest] | @tsv' release.json)
+          image="ghcr.io/${REPOSITORY,,}/release"
+          printf 'FROM scratch\nCOPY release.json /release.json\n' > Dockerfile.release
+          docker buildx build --platform linux/arm64 --push --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$REPOSITORY" -f Dockerfile.release -t "$image:$RELEASE" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-manifest
+          path: release.json
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true
