@@ -1,0 +1,20 @@
+# Apply with --reuse-values: the installed release's historical values otherwise
+# replace this chart's new defaults. No credentials belong in this file.
+storage:
+  silo:
+    persistentVolume:
+      create: true
+      name: platform-silo-data
+      path: /var/lib/platform/silo
+      capacity: 1500Gi
+      accessModes: [ReadWriteOnce]
+      reclaimPolicy: Retain
+    persistentVolumeClaim:
+      create: true
+      name: platform-silo-data
+      requestedStorage: 1500Gi
+minio:
+  image:
+    repository: docker.io/pgsty/silo
+    tag: RELEASE.2026-12-07T07-00-00Z@sha256:03a0c8c46c8d171499b7a7765aaea4e868b1efa6c2706b792f863ceffcf3a293
+    pullPolicy: IfNotPresent

@@ -1,0 +1,11 @@
+{{- if .Values.platform.namespace.create }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ include "home-platform.namespace" . }}
+  labels:
+    {{- include "home-platform.labels" . | nindent 4 }}
+    {{- with .Values.platform.namespace.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}

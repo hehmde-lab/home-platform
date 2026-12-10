@@ -36,14 +36,14 @@ storage:
   minio:
     persistentVolume:
       create: true
-      name: platform-minio-data
-      path: /var/lib/platform/minio
+      name: platform-silo-data
+      path: /var/lib/platform/silo
       capacity: 1500Gi
       accessModes: [ReadWriteOnce]
       reclaimPolicy: Retain
     persistentVolumeClaim:
       create: true
-      name: platform-minio-data
+      name: platform-silo-data
       requestedStorage: 1500Gi
 mysql:
   enabled: true
@@ -66,7 +66,7 @@ minio:
   enabled: true
   name: minio
   replicas: 1
-  image: { repository: ghcr.io/hehmde-lab/home-platform/silo, tag: latest, pullPolicy: Always }
+  image: { repository: docker.io/pgsty/silo, tag: 'sha256:03a0c8c46c8d171499b7a7765aaea4e868b1efa6c2706b792f863ceffcf3a293', pullPolicy: IfNotPresent }
   initImage: { repository: busybox, tag: 1.37.0, pullPolicy: IfNotPresent }
   clientImage: { repository: ghcr.io/hehmde-lab/home-platform/mc, tag: latest, pullPolicy: Always }
   adminSecret: { name: platform-minio-admin, accessKeyKey: MINIO_ROOT_USER, secretKeyKey: MINIO_ROOT_PASSWORD }

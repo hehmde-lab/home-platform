@@ -1,0 +1,54 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- if .Values.networkPolicy.defaultDenyIngress }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: {{ include "home-platform.namespace" . }}
+  labels: {{- include "home-platform.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+{{- end }}
+{{- if .Values.mysql.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mysql-clients
+  namespace: {{ include "home-platform.namespace" . }}
+  labels: {{- include "home-platform.labels" . | nindent 4 }}
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: {{ .Values.mysql.name }} } }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ include "home-platform.namespace" . }} } }
+        {{- range .Values.networkPolicy.mysqlClientNamespaces }}
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ . }} } }
+        {{- end }}
+      ports: [{ protocol: TCP, port: {{ .Values.mysql.service.port }} }]
+{{- end }}
+{{- if .Values.minio.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: minio-clients
+  namespace: {{ include "home-platform.namespace" . }}
+  labels: {{- include "home-platform.labels" . | nindent 4 }}
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: {{ .Values.minio.name }} } }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ include "home-platform.namespace" . }} } }
+        {{- range concat .Values.networkPolicy.minioClientNamespaces .Values.networkPolicy.minioIngressNamespaces | uniq }}
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ . }} } }
+        {{- end }}
+      ports: [{ protocol: TCP, port: {{ .Values.minio.service.s3Port }} }]
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ include "home-platform.namespace" . }} } }
+      ports: [{ protocol: TCP, port: {{ .Values.minio.service.consolePort }} }]
+{{- end }}
+{{- end }}
