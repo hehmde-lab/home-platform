@@ -21,16 +21,18 @@ class EncryptionGateTests(unittest.TestCase):
 
     def test_accepts_only_enabled_active_secretbox(self):
         self.assertEqual(self.check_status('Encryption Status: Enabled\n * secretbox key1').returncode, 0)
+        self.assertEqual(self.check_status('Encryption Status: Enabled\n * XSalsa20-POLY1305 secretboxkey').returncode, 0)
         for status, code in [('', 1), ('Encryption Status: Disabled\n * secretbox key1', 0),
                              ('Encryption Status: Enabled\n   secretbox old\n * AES-CBC active', 0),
                              ('Encryption Status: Enabled, but not verified\n * secretbox key1', 0)]:
             self.assertNotEqual(self.check_status(status, code).returncode, 0, status)
 
-    def test_fresh_only_and_fail_before_platform_secret_creation(self):
-        self.assertLess(INIT.index('Existing K3s installation or data detected'), INIT.index('apt-get update'))
+    def test_encryption_gate_and_explicit_reset(self):
+        self.assertLess(INIT.index('K3s data or configuration exists without K3s'), INIT.index('apt-get update', INIT.index('else\n  if [[ -e /etc/rancher/k3s')))
         for marker in ('/etc/rancher/k3s', '/var/lib/rancher/k3s', '/etc/systemd/system/k3s.service',
                        '${!K3S_@}', '${!INSTALL_K3S_@}'):
             self.assertIn(marker, INIT)
+        self.assertIn('if $erase; then', INIT)
         self.assertIn('--secrets-encryption --secrets-encryption-provider secretbox', INIT)
         self.assertLess(INIT.index('require_k3s_secretbox\n'), INIT.index('kubectl label node'))
         self.assertLess(SETUP.index('require_k3s_secretbox\n'), SETUP.index('kubectl create namespace'))

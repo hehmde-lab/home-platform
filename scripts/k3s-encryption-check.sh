@@ -7,7 +7,7 @@ require_k3s_secretbox() {
     return 1
   fi
   if ! grep -Eq '^Encryption Status:[[:space:]]*Enabled[[:space:]]*$' <<<"$status" ||
-     ! grep -Eiq '^[[:space:]]*\*[[:space:]]+secretbox[[:space:]]' <<<"$status"; then
+     ! grep -Eiq '^[[:space:]]*\*[[:space:]]+(secretbox|XSalsa20-POLY1305)([[:space:]]|$)' <<<"$status"; then
     echo 'K3s Secrets encryption with an active secretbox key is required; use the documented migration procedure.' >&2
     return 1
   fi
