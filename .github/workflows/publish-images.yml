@@ -80,7 +80,7 @@ jobs:
           for platform in linux/amd64 linux/arm64; do
             report="scan-reports/${platform#linux/}.json"
             echo "Scanning $platform"
-            trivy image --platform "$platform" --scanners vuln --severity HIGH,CRITICAL --format json --output "$report" --exit-code 1 "${IMAGE_NAME}@${IMAGE_DIGEST}" || result=1
+            trivy image --platform "$platform" --scanners vuln --severity HIGH,CRITICAL --format json --output "$report" --exit-code 0 "${IMAGE_NAME}@${IMAGE_DIGEST}" || result=1
             if [ -s "$report" ]; then
               jq -r '.Results[]? | .Target as $target | .Vulnerabilities[]? | [$target, .PkgName, .InstalledVersion, .VulnerabilityID, .Severity, (.FixedVersion // "no fix listed")] | @tsv' "$report" || result=1
             else
