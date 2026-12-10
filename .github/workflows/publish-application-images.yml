@@ -1,33 +1,63 @@
 name: Publish application images
 
 on:
-  workflow_call:
+  workflow_dispatch:
     inputs:
-      values-file:
-        type: string
-        default: platform-values.yaml
+      project:
+        description: Application to build
+        type: choice
+        required: true
+        options:
+          - gugum
 
 permissions:
   contents: read
-  packages: write
 
 concurrency:
-  group: application-images-${{ github.repository }}
+  group: application-images-${{ inputs.project }}
   cancel-in-progress: false
 
 jobs:
   prepare:
-    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.components.outputs.matrix }}
+      repository: ${{ steps.project.outputs.repository }}
+      sha: ${{ steps.revision.outputs.sha }}
     steps:
+      - name: Check credentials are configured
+        env:
+          SOURCE_TOKEN: ${{ secrets.APPLICATION_SOURCE_TOKEN }}
+          REGISTRY_TOKEN: ${{ secrets.GHCR_PUSH_TOKEN }}
+          REGISTRY_USERNAME: ${{ vars.GHCR_USERNAME }}
+        run: |
+          for name in SOURCE_TOKEN REGISTRY_TOKEN REGISTRY_USERNAME; do
+            if [ -z "${!name}" ]; then echo "$name is not configured" >&2; exit 1; fi
+          done
+      - name: Select approved application
+        id: project
+        env:
+          PROJECT: ${{ inputs.project }}
+        run: |
+          case "$PROJECT" in
+            gugum) echo 'repository=hehmde-lab/gugum' >> "$GITHUB_OUTPUT" ;;
+            *) echo 'Unknown application' >&2; exit 1 ;;
+          esac
       - uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.project.outputs.repository }}
+          ref: main
+          token: ${{ secrets.APPLICATION_SOURCE_TOKEN }}
+          persist-credentials: false
+      - name: Record source commit
+        id: revision
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - run: python -m pip install PyYAML==6.0.2
       - id: components
         env:
-          VALUES_FILE: ${{ inputs.values-file }}
-          REPOSITORY: ${{ github.repository }}
+          VALUES_FILE: platform-values.yaml
+          REPOSITORY: ${{ steps.project.outputs.repository }}
         shell: bash
         run: |
           python - <<'PY'
@@ -80,13 +110,18 @@ jobs:
       matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          repository: ${{ needs.prepare.outputs.repository }}
+          ref: ${{ needs.prepare.outputs.sha }}
+          token: ${{ secrets.APPLICATION_SOURCE_TOKEN }}
+          persist-credentials: false
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          username: ${{ vars.GHCR_USERNAME }}
+          password: ${{ secrets.GHCR_PUSH_TOKEN }}
       - name: Build and push candidate
         id: build
         uses: docker/build-push-action@v6
@@ -96,7 +131,7 @@ jobs:
           platforms: linux/arm64
           pull: true
           push: true
-          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ needs.prepare.outputs.repository }}
           tags: ${{ matrix.image }}:run-${{ github.run_id }}-${{ github.run_attempt }}
       - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567
         with:
@@ -146,8 +181,8 @@ jobs:
       - name: Assemble release manifest
         env:
           MATRIX: ${{ needs.prepare.outputs.matrix }}
-          REPOSITORY: ${{ github.repository }}
-          SHA: ${{ github.sha }}
+          REPOSITORY: ${{ needs.prepare.outputs.repository }}
+          SHA: ${{ needs.prepare.outputs.sha }}
           RELEASE: run-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           python - <<'PY'
@@ -171,11 +206,11 @@ jobs:
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          username: ${{ vars.GHCR_USERNAME }}
+          password: ${{ secrets.GHCR_PUSH_TOKEN }}
       - name: Publish release manifest and promote images
         env:
-          REPOSITORY: ${{ github.repository }}
+          REPOSITORY: ${{ needs.prepare.outputs.repository }}
           RELEASE: run-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail

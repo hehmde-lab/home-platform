@@ -1,4 +1,4 @@
-"""Contract checks for the inline reusable workflow parser and image rendering.
+"""Contract checks for manual application publication and image rendering.
 
 Requires Python with PyYAML and Helm. Run with python -m unittest discover -s tests.
 """
@@ -22,6 +22,24 @@ class ImageWorkflowTests(unittest.TestCase):
         steps = workflow['jobs']['prepare']['steps']
         command = next(step['run'] for step in steps if step.get('id') == 'components')
         cls.parser = command.split("python - <<'PY'\n", 1)[1].rsplit('\nPY', 1)[0]
+
+    def test_manual_dispatch_uses_selected_source_for_build_and_release(self):
+        workflow = yaml.safe_load(WORKFLOW.read_text(encoding='utf-8'))
+        # PyYAML 1.1 treats the workflow key 'on' as a boolean.
+        event = workflow[True]
+        self.assertEqual(set(event), {'workflow_dispatch'})
+        self.assertEqual(event['workflow_dispatch']['inputs']['project']['options'], ['gugum'])
+        prepare = workflow['jobs']['prepare']
+        self.assertIn('hehmde-lab/gugum', next(s['run'] for s in prepare['steps'] if s.get('id') == 'project'))
+        checkout = next(s for s in workflow['jobs']['build']['steps'] if s.get('uses', '').startswith('actions/checkout@'))
+        self.assertEqual(checkout['with']['repository'], '${{ needs.prepare.outputs.repository }}')
+        self.assertEqual(checkout['with']['ref'], '${{ needs.prepare.outputs.sha }}')
+        release = next(s for s in workflow['jobs']['release']['steps'] if s.get('name') == 'Assemble release manifest')
+        self.assertEqual(release['env']['REPOSITORY'], '${{ needs.prepare.outputs.repository }}')
+        self.assertEqual(release['env']['SHA'], '${{ needs.prepare.outputs.sha }}')
+        publish = next(s for s in workflow['jobs']['release']['steps'] if s.get('name') == 'Publish release manifest and promote images')
+        self.assertEqual(publish['env']['REPOSITORY'], '${{ needs.prepare.outputs.repository }}')
+        self.assertIn('image="ghcr.io/${REPOSITORY,,}/release"', publish['run'])
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
