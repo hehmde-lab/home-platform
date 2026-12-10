@@ -50,12 +50,12 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build and publish both architectures
+      - name: Build and publish ARM64 image
         id: build
         uses: docker/build-push-action@v6
         with:
           context: ./images/${{ matrix.image }}
-          platforms: linux/amd64,linux/arm64
+          platforms: linux/arm64
           pull: true
           no-cache: true
           push: true
@@ -68,7 +68,7 @@ jobs:
         uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
         with:
           version: v0.70.0
-      - name: Scan both image architectures
+      - name: Scan ARM64 image
         id: scan
         env:
           IMAGE_NAME: ${{ steps.image.outputs.name }}
@@ -77,17 +77,14 @@ jobs:
           mkdir -p scan-reports
           printf '%s@%s\n' "$IMAGE_NAME" "$IMAGE_DIGEST" > scan-reports/image.txt
           result=0
-          for platform in linux/amd64 linux/arm64; do
-            report="scan-reports/${platform#linux/}.json"
-            echo "Scanning $platform"
-            trivy image --platform "$platform" --scanners vuln --severity HIGH,CRITICAL --format json --output "$report" --exit-code 0 "${IMAGE_NAME}@${IMAGE_DIGEST}" || result=1
-            if [ -s "$report" ]; then
-              jq -r '.Results[]? | .Target as $target | .Vulnerabilities[]? | [$target, .PkgName, .InstalledVersion, .VulnerabilityID, .Severity, (.FixedVersion // "no fix listed")] | @tsv' "$report" || result=1
-            else
-              echo "No scan report was produced for $platform" >&2
-              result=1
-            fi
-          done
+          report=scan-reports/arm64.json
+          trivy image --platform linux/arm64 --scanners vuln --severity HIGH,CRITICAL --format json --output "$report" --exit-code 0 "${IMAGE_NAME}@${IMAGE_DIGEST}" || result=1
+          if [ -s "$report" ]; then
+            jq -r '.Results[]? | .Target as $target | .Vulnerabilities[]? | [$target, .PkgName, .InstalledVersion, .VulnerabilityID, .Severity, (.FixedVersion // "no fix listed")] | @tsv' "$report" || result=1
+          else
+            echo 'No scan report was produced for linux/arm64' >&2
+            result=1
+          fi
           exit "$result"
       - name: Upload vulnerability reports
         if: ${{ !cancelled() && steps.scan.outcome != 'skipped' }}
