@@ -4,7 +4,7 @@ on:
   push:
     paths:
       - 'images/**'
-      - '.github/workflows/publish-images.yml'
+      - '.github/workflows/publish-platform-images.yml'
   schedule:
     - cron: '17 3 * * 1'
   workflow_dispatch:
