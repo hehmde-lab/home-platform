@@ -25,8 +25,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - image: minio
-            upstream: https://github.com/minio/minio
+          - image: silo
+            upstream: https://github.com/pgsty/silo
           - image: mc
             upstream: https://github.com/minio/mc
           - image: kubectl

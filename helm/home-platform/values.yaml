@@ -66,7 +66,7 @@ minio:
   enabled: true
   name: minio
   replicas: 1
-  image: { repository: ghcr.io/hehmde-lab/home-platform/minio, tag: latest, pullPolicy: Always }
+  image: { repository: ghcr.io/hehmde-lab/home-platform/silo, tag: latest, pullPolicy: Always }
   initImage: { repository: busybox, tag: 1.37.0, pullPolicy: IfNotPresent }
   clientImage: { repository: ghcr.io/hehmde-lab/home-platform/mc, tag: latest, pullPolicy: Always }
   adminSecret: { name: platform-minio-admin, accessKeyKey: MINIO_ROOT_USER, secretKeyKey: MINIO_ROOT_PASSWORD }
