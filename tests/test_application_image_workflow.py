@@ -55,6 +55,18 @@ class ImageWorkflowTests(unittest.TestCase):
         self.assertNotIn('GHCR_PUSH_TOKEN', WORKFLOW.read_text(encoding='utf-8'))
         self.assertNotIn('GHCR_USERNAME', WORKFLOW.read_text(encoding='utf-8'))
 
+    def test_build_cache_is_isolated_and_refreshes_weekly(self):
+        workflow = yaml.safe_load(WORKFLOW.read_text(encoding='utf-8'))
+        prepare = workflow['jobs']['prepare']
+        epoch = next(step for step in prepare['steps'] if step.get('id') == 'cache-epoch')
+        self.assertIn('date -u +%G-W%V', epoch['run'])
+        build = next(step for step in workflow['jobs']['build']['steps']
+                     if step.get('name') == 'Build and push candidate')['with']
+        scope = 'app-${{ inputs.project }}-${{ matrix.name }}-${{ needs.prepare.outputs.cache_epoch }}'
+        self.assertEqual(build['cache-from'], f'type=gha,scope={scope}')
+        self.assertEqual(build['cache-to'], f'type=gha,mode=max,scope={scope}')
+        self.assertTrue(build['pull'])
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

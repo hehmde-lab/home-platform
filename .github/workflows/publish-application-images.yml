@@ -25,6 +25,7 @@ jobs:
       matrix: ${{ steps.components.outputs.matrix }}
       repository: ${{ steps.project.outputs.repository }}
       sha: ${{ steps.revision.outputs.sha }}
+      cache_epoch: ${{ steps.cache-epoch.outputs.value }}
     steps:
       - name: Check credentials are configured
         env:
@@ -49,6 +50,9 @@ jobs:
       - name: Record source commit
         id: revision
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Set weekly build cache epoch
+        id: cache-epoch
+        run: echo "value=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
       - run: python -m pip install PyYAML==6.0.2
       - id: components
         env:
@@ -130,6 +134,8 @@ jobs:
           platforms: linux/arm64
           pull: true
           push: true
+          cache-from: type=gha,scope=app-${{ inputs.project }}-${{ matrix.name }}-${{ needs.prepare.outputs.cache_epoch }}
+          cache-to: type=gha,mode=max,scope=app-${{ inputs.project }}-${{ matrix.name }}-${{ needs.prepare.outputs.cache_epoch }}
           labels: org.opencontainers.image.source=${{ github.server_url }}/${{ needs.prepare.outputs.repository }}
           tags: ${{ matrix.image }}:run-${{ github.run_id }}-${{ github.run_attempt }}
       - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567
