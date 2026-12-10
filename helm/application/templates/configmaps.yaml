@@ -4,6 +4,17 @@
 {{- if and $root.Values.tailscaleIngress.enabled (eq $name ($root.Values.tailscaleIngress.endpointConfigMap | default "")) $root.Values.tailscaleIngress.endpointKey }}
 {{- $_ := set $renderedData $root.Values.tailscaleIngress.endpointKey (printf "https://%s" $root.Values.tailscaleIngress.fqdn) }}
 {{- end }}
+{{- if and $root.Values.tailscaleIngress.enabled (eq $name ($root.Values.tailscaleIngress.endpointConfigMap | default "")) $root.Values.tailscaleIngress.endpointListKey }}
+{{- $key := $root.Values.tailscaleIngress.endpointListKey }}
+{{- $endpoint := printf "https://%s" $root.Values.tailscaleIngress.fqdn }}
+{{- $existing := required "tailscaleIngress.endpointListKey must contain at least one configured origin" (index $renderedData $key) }}
+{{- $origins := list }}
+{{- range splitList "," $existing }}
+{{- $origins = append $origins (trim .) }}
+{{- end }}
+{{- if not (has $endpoint $origins) }}{{- $origins = append $origins $endpoint }}{{- end }}
+{{- $_ := set $renderedData $key (join "," $origins) }}
+{{- end }}
 ---
 apiVersion: v1
 kind: ConfigMap

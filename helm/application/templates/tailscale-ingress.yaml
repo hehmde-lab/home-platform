@@ -3,7 +3,12 @@
 {{- $fqdn := required "tailscaleIngress.fqdn must be the actual MagicDNS FQDN" $ingress.fqdn }}
 {{- if not (regexMatch `^[a-z0-9]([-a-z0-9]*[a-z0-9])?\.[a-z0-9-]+\.ts\.net$` $fqdn) }}{{ fail "tailscaleIngress.fqdn must be a MagicDNS .ts.net FQDN" }}{{ end }}
 {{- if ne (first (splitList "." $fqdn)) $ingress.hostname }}{{ fail "tailscaleIngress.hostname must match the first FQDN label" }}{{ end }}
-{{- if or $ingress.endpointConfigMap $ingress.endpointKey }}
+{{- if and $ingress.endpointKey $ingress.endpointListKey }}{{ fail "tailscaleIngress.endpointKey and endpointListKey are mutually exclusive" }}{{ end }}
+{{- if $ingress.endpointListKey }}
+{{- if not $ingress.endpointConfigMap }}{{ fail "tailscaleIngress.endpointConfigMap is required with endpointListKey" }}{{ end }}
+{{- if not (hasKey .Values.configMaps $ingress.endpointConfigMap) }}{{ fail "tailscaleIngress.endpointConfigMap must name a configured ConfigMap" }}{{ end }}
+{{- end }}
+{{- if and (not $ingress.endpointListKey) (or $ingress.endpointConfigMap $ingress.endpointKey) }}
 {{- if not (and $ingress.endpointConfigMap $ingress.endpointKey) }}{{ fail "tailscaleIngress.endpointConfigMap and endpointKey must be set together" }}{{ end }}
 {{- if not (hasKey .Values.configMaps $ingress.endpointConfigMap) }}{{ fail "tailscaleIngress.endpointConfigMap must name a configured ConfigMap" }}{{ end }}
 {{- $endpoint := index (index .Values.configMaps $ingress.endpointConfigMap) $ingress.endpointKey }}
