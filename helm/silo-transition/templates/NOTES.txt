@@ -1,7 +1,0 @@
-This chart deliberately does not create administrator or TLS Secret values.
-
-Before installing, create these administrator Secrets in {{ include "home-platform.namespace" . }}:
-  * {{ .Values.mysql.adminSecret.name }} (key: {{ .Values.mysql.adminSecret.rootPasswordKey }})
-  * {{ .Values.silo.adminSecret.name }} (keys: {{ .Values.silo.adminSecret.accessKeyKey }}, {{ .Values.silo.adminSecret.secretKeyKey }})
-
-Create each TLS Secret in the namespace configured for the corresponding public ingress before enabling it.

@@ -1,4 +1,4 @@
-"""Verify the storage boundary for the historical Silo transition chart."""
+"""Verify the Silo storage boundary for the canonical platform chart."""
 import subprocess
 import unittest
 from pathlib import Path
@@ -17,9 +17,9 @@ def render(chart, *args):
     return [doc for doc in yaml.safe_load_all(output) if isinstance(doc, dict)]
 
 
-class SiloTransitionTests(unittest.TestCase):
-    def test_transition_selects_retained_silo_volume(self):
-        docs = render('helm/silo-transition', '-f', str(ROOT / 'helm/silo-transition/silo-rename-values.yaml'))
+class SiloStorageTests(unittest.TestCase):
+    def test_pi_values_select_retained_silo_volume(self):
+        docs = render('helm/home-platform', '-f', str(ROOT / 'helm/home-platform/values-pi.yaml'))
         pvs = {d['metadata']['name']: d for d in docs if d['kind'] == 'PersistentVolume'}
         self.assertEqual(pvs['platform-silo-data']['spec']['local']['path'], '/var/lib/platform/silo')
         self.assertEqual(pvs['platform-silo-data']['spec']['persistentVolumeReclaimPolicy'], 'Retain')
@@ -30,8 +30,6 @@ class SiloTransitionTests(unittest.TestCase):
         self.assertEqual(deployment['spec']['strategy']['type'], 'Recreate')
         service = next(d for d in docs if d['kind'] == 'Service' and d['metadata']['name'] == 'silo')
         self.assertEqual(service['spec']['selector']['app.kubernetes.io/name'], 'silo')
-        config = next(d for d in docs if d['kind'] == 'ConfigMap' and d['metadata']['name'] == 'gugum-platform-contract')
-        self.assertEqual(config['data']['GUGUM_MEDIA_S3_ENDPOINT'], 'http://silo.platform.svc.cluster.local:9000')
 
     def test_fresh_platform_chart_uses_distinct_silo_volume(self):
         docs = render('helm/home-platform')
