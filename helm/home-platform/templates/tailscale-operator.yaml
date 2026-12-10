@@ -1,0 +1,14 @@
+{{- if .Values.tailscaleOperator.enabled }}
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: tailscale-operator
+  namespace: kube-system
+  labels: {{- include "home-platform.labels" . | nindent 4 }}
+spec:
+  chart: tailscale-operator
+  repo: https://pkgs.tailscale.com/helmcharts
+  version: {{ required "tailscaleOperator.version must be pinned" .Values.tailscaleOperator.version | quote }}
+  targetNamespace: tailscale
+  failurePolicy: abort
+{{- end }}

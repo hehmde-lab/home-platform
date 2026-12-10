@@ -1,6 +1,11 @@
 # Administrator credentials are supplied out of band as Kubernetes Secrets.
 # Do not put secret values in this file or pass them with --set.
 
+# K3s Helm Controller installs the operator in its own namespace.
+tailscaleOperator:
+  enabled: false
+  version: 1.106.4
+
 nameOverride: ""
 fullnameOverride: ""
 platform:
