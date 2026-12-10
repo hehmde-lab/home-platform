@@ -1,4 +1,4 @@
-name: Build platform images
+name: Publish platform images
 
 on:
   push:

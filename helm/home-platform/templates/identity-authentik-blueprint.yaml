@@ -1,0 +1,48 @@
+{{- if .Values.identity.authentik.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: platform-authentik-blueprint, namespace: {{ .Release.Namespace }} }
+data:
+  gugum.yaml: |
+    version: 1
+    metadata:
+      name: Home Platform - Gugum access
+    entries:
+      # Keep both attributes in the same update: authentik requires at least
+      # one setup stage when configuration is mandatory.
+      - model: authentik_stages_authenticator_validate.authenticatorvalidatestage
+        identifiers: { name: default-authentication-mfa-validation }
+        attrs:
+          not_configured_action: configure
+          configuration_stages:
+            - !Find [authentik_stages_authenticator_totp.authenticatortotpstage, [name, default-authenticator-totp-setup]]
+      - model: authentik_core.group
+        identifiers: { name: gugum-users }
+        id: gugum-users
+      - model: authentik_core.group
+        identifiers: { name: gugum-admins }
+      - model: authentik_providers_proxy.proxyprovider
+        id: gugum-provider
+        identifiers: { name: gugum-forward-auth }
+        attrs:
+          mode: forward_single
+          external_host: {{ .Values.identity.authentik.baseUrl | quote }}
+          authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+          invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+      - model: authentik_core.application
+        id: gugum-app
+        identifiers: { slug: gugum }
+        attrs:
+          name: Gugum
+          provider: !KeyOf gugum-provider
+      - model: authentik_policies.policybinding
+        identifiers:
+          target: !KeyOf gugum-app
+          order: 0
+        attrs:
+          group: !KeyOf gugum-users
+      - model: authentik_outposts.outpost
+        identifiers: { name: authentik Embedded Outpost }
+        attrs:
+          providers: [!KeyOf gugum-provider]
+{{- end }}

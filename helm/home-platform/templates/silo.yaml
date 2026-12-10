@@ -17,6 +17,7 @@ spec:
         {{- include "home-platform.labels" . | nindent 8 }}
         app.kubernetes.io/name: {{ .Values.silo.name }}
     spec:
+      automountServiceAccountToken: false
       {{- with .Values.platform.imagePullSecrets }}
       imagePullSecrets: {{- toYaml . | nindent 8 }}
       {{- end }}
@@ -29,7 +30,7 @@ spec:
           image: {{ printf "%s:%s" .Values.silo.initImage.repository .Values.silo.initImage.tag | quote }}
           imagePullPolicy: {{ .Values.silo.initImage.pullPolicy }}
           command: [sh, -c, "chown {{ .Values.silo.runAsUser }}:{{ .Values.silo.runAsGroup }} {{ .Values.silo.dataDirectory }}"]
-          securityContext: { runAsUser: 0 }
+          securityContext: { runAsUser: 0, allowPrivilegeEscalation: false, capabilities: { drop: [NET_RAW] } }
           volumeMounts: [{ name: data, mountPath: {{ .Values.silo.dataDirectory }} }]
       containers:
         - name: silo
@@ -37,10 +38,12 @@ spec:
           imagePullPolicy: {{ .Values.silo.image.pullPolicy }}
           args: [server, {{ .Values.silo.dataDirectory }}, --console-address, ":{{ .Values.silo.service.consolePort }}"]
           securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+            seccompProfile: { type: RuntimeDefault }
             runAsNonRoot: true
             runAsUser: {{ .Values.silo.runAsUser }}
             runAsGroup: {{ .Values.silo.runAsGroup }}
-            allowPrivilegeEscalation: false
           ports:
             - { name: s3, containerPort: {{ .Values.silo.service.s3Port }} }
             - { name: console, containerPort: {{ .Values.silo.service.consolePort }} }

@@ -1,0 +1,60 @@
+{{- if .Values.identity.authentik.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: platform-authentik-postgres, namespace: {{ .Release.Namespace }} }
+spec:
+  podSelector: { matchLabels: { app: platform-authentik-postgres } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector: { matchExpressions: [{ key: app, operator: In, values: [platform-authentik-server, platform-authentik-worker] }] }
+      ports: [{ protocol: TCP, port: 5432 }]
+  egress: []
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: platform-authentik-server, namespace: {{ .Release.Namespace }} }
+spec:
+  podSelector: { matchLabels: { app: platform-authentik-server } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.authorization.tailscale.traefikNamespace }} } }
+          podSelector:
+            matchLabels: {{- toYaml .Values.authorization.tailscale.traefikSelector | nindent 14 }}
+      ports: [{ protocol: TCP, port: 9000 }]
+    {{- if .Values.identity.authentik.directory.enabled }}
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.authorization.applicationNamespace }} } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: gugum, app.kubernetes.io/component: backend } }
+      ports: [{ protocol: TCP, port: 8443 }]
+    {{- end }}
+  egress:
+    - to: [{ podSelector: { matchLabels: { app: platform-authentik-postgres } } }]
+      ports: [{ protocol: TCP, port: 5432 }]
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+          podSelector: { matchLabels: { k8s-app: kube-dns } }
+      ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+    {{- if .Values.identity.authentik.smtp.host }}
+    - ports: [{ protocol: TCP, port: {{ .Values.identity.authentik.smtp.port }} }]
+    {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: platform-authentik-worker, namespace: {{ .Release.Namespace }} }
+spec:
+  podSelector: { matchLabels: { app: platform-authentik-worker } }
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to: [{ podSelector: { matchLabels: { app: platform-authentik-postgres } } }]
+      ports: [{ protocol: TCP, port: 5432 }]
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+          podSelector: { matchLabels: { k8s-app: kube-dns } }
+      ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+    {{- if .Values.identity.authentik.smtp.host }}
+    - ports: [{ protocol: TCP, port: {{ .Values.identity.authentik.smtp.port }} }]
+    {{- end }}
+{{- end }}

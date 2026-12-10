@@ -3,10 +3,21 @@
 set -Eeuo pipefail
 umask 077
 
-K3S_VERSION='v1.36.1+k3s1'
+PINNED_K3S_VERSION='v1.36.1+k3s1'
 HELM_VERSION='v4.3.2'
 
 [[ $EUID -eq 0 ]] || { echo 'Run as root (sudo bash scripts/init-server.sh).' >&2; exit 1; }
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+. "$SCRIPT_DIR/k3s-encryption-check.sh"
+# This is a fresh-install procedure, never an in-place encryption migration.
+if command -v k3s >/dev/null || [[ -e /etc/rancher/k3s || -e /var/lib/rancher/k3s || -e /etc/systemd/system/k3s.service ]]; then
+  echo 'Existing K3s installation or data detected; use the documented migration or recovery procedure.' >&2
+  exit 1
+fi
+for variable in ${!K3S_@} ${!INSTALL_K3S_@}; do
+  echo "Unexpected K3s environment override: $variable; use a clean fresh-install environment." >&2
+  exit 1
+done
 [[ -r /etc/os-release ]] || { echo 'Cannot identify Linux distribution.' >&2; exit 1; }
 . /etc/os-release
 [[ ${ID:-} == debian && ${VERSION_ID:-} == 13 ]] || {
@@ -30,16 +41,12 @@ else
   echo 'Discard unavailable; fstrim timer was not enabled.' >&2
 fi
 
-if command -v k3s >/dev/null; then
-  [[ $(k3s --version | head -n1) == *"$K3S_VERSION"* ]] || {
-    echo 'A different K3s version is installed; refusing an automatic upgrade.' >&2; exit 1;
-  }
-else
-  curl -fsSL https://get.k3s.io | INSTALL_K3S_VERSION="$K3S_VERSION" \
-    sh -s - server --write-kubeconfig-mode 0600 --tls-san "$(hostname -f)"
-fi
+curl -fsSL https://get.k3s.io | INSTALL_K3S_VERSION="$PINNED_K3S_VERSION" \
+  sh -s - server --write-kubeconfig-mode 0600 --tls-san "$(hostname -f)" \
+  --secrets-encryption --secrets-encryption-provider secretbox
 export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 kubectl wait --for=condition=Ready node/"$(hostname)" --timeout=5m
+require_k3s_secretbox
 kubectl label node "$(hostname)" home-platform/storage=true --overwrite
 
 if ! command -v helm >/dev/null || [[ $(helm version --short) != "$HELM_VERSION"* ]]; then

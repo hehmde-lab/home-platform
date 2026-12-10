@@ -1,0 +1,45 @@
+{{- if and .Values.authorization.enabled (not .Values.identity.authentik.enabled) }}
+{{- $context := dict "Values" .Values.authorization "Release" .Release "Chart" .Chart "Capabilities" .Capabilities }}
+{{- with $context }}
+{{- include "authorization.validate" . }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: platform-authelia-database-{{ .Release.Revision }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  backoffLimit: 12
+  template:
+    metadata: { labels: { home-platform.hehmde.dev/mysql-client: "true" } }
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      containers:
+        - name: provision
+          image: {{ .Values.mysql.image | quote }}
+          command: [/bin/sh, -ec]
+          args:
+            - |
+              password="$(cat /credentials/mysql_password)"
+              case "$password" in ''|*[!A-Za-z0-9]*) echo 'MySQL password must be alphanumeric' >&2; exit 1;; esac
+              mysql -h mysql -uroot <<SQL
+              CREATE DATABASE IF NOT EXISTS \`authelia\` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+              CREATE USER IF NOT EXISTS 'authelia'@'%' IDENTIFIED BY '$password';
+              ALTER USER 'authelia'@'%' IDENTIFIED BY '$password';
+              GRANT ALL PRIVILEGES ON \`authelia\`.* TO 'authelia'@'%';
+              SQL
+          env:
+            - name: MYSQL_PWD
+              valueFrom:
+                secretKeyRef: { name: {{ .Values.mysql.adminSecretName }}, key: MYSQL_ROOT_PASSWORD }
+          volumeMounts: [{ name: credentials, mountPath: /credentials, readOnly: true }]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+            seccompProfile: { type: RuntimeDefault }
+      volumes:
+        - name: credentials
+          secret: { secretName: {{ .Values.authelia.secretsName }} }
+
+{{- end }}
+{{- end }}

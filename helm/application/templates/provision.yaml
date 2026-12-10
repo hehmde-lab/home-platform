@@ -63,6 +63,7 @@ spec:
       restartPolicy: OnFailure
       containers:
         - name: create
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [NET_RAW] } }
           image: {{ if hasPrefix "sha256:" .Values.tooling.kubectlImage.tag }}{{ printf "%s@%s" .Values.tooling.kubectlImage.repository .Values.tooling.kubectlImage.tag | quote }}{{ else }}{{ printf "%s:%s" .Values.tooling.kubectlImage.repository .Values.tooling.kubectlImage.tag | quote }}{{ end }}
           imagePullPolicy: {{ .Values.tooling.kubectlImage.pullPolicy | default "IfNotPresent" }}
           command: ["/bin/sh", "-ec"]
@@ -117,6 +118,7 @@ metadata:
 spec:
   backoffLimit: 12
   template:
+    metadata: { labels: { home-platform.hehmde.dev/mysql-client: "true" } }
     spec:
       serviceAccountName: {{ $g.provisionerServiceAccountName }}
       {{- with .Values.platform.imagePullSecrets }}
@@ -125,6 +127,7 @@ spec:
       restartPolicy: OnFailure
       initContainers:
         - name: credentials
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [NET_RAW] } }
           image: {{ if hasPrefix "sha256:" .Values.tooling.kubectlImage.tag }}{{ printf "%s@%s" .Values.tooling.kubectlImage.repository .Values.tooling.kubectlImage.tag | quote }}{{ else }}{{ printf "%s:%s" .Values.tooling.kubectlImage.repository .Values.tooling.kubectlImage.tag | quote }}{{ end }}
           imagePullPolicy: {{ .Values.tooling.kubectlImage.pullPolicy | default "IfNotPresent" }}
           command: ["/bin/sh", "-ec"]
@@ -136,6 +139,7 @@ spec:
           volumeMounts: [{ name: credentials, mountPath: /credentials }]
       containers:
         - name: provision
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [NET_RAW] } }
           image: "{{ .Values.mysql.image.repository }}:{{ .Values.mysql.image.tag }}"
           command: ["/bin/sh", "-ec"]
           args:
@@ -171,6 +175,7 @@ metadata:
 spec:
   backoffLimit: 12
   template:
+    metadata: { labels: { home-platform.hehmde.dev/silo-client: "true" } }
     spec:
       serviceAccountName: {{ $g.provisionerServiceAccountName }}
       {{- with .Values.platform.imagePullSecrets }}
@@ -179,6 +184,7 @@ spec:
       restartPolicy: OnFailure
       initContainers:
         - name: credentials
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [NET_RAW] } }
           image: {{ if hasPrefix "sha256:" .Values.tooling.kubectlImage.tag }}{{ printf "%s@%s" .Values.tooling.kubectlImage.repository .Values.tooling.kubectlImage.tag | quote }}{{ else }}{{ printf "%s:%s" .Values.tooling.kubectlImage.repository .Values.tooling.kubectlImage.tag | quote }}{{ end }}
           imagePullPolicy: {{ .Values.tooling.kubectlImage.pullPolicy | default "IfNotPresent" }}
           command: ["/bin/sh", "-ec"]
@@ -189,6 +195,7 @@ spec:
           volumeMounts: [{ name: credentials, mountPath: /credentials }]
       containers:
         - name: provision
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [NET_RAW] } }
           image: {{ if hasPrefix "sha256:" .Values.silo.clientImage.tag }}{{ printf "%s@%s" .Values.silo.clientImage.repository .Values.silo.clientImage.tag | quote }}{{ else }}{{ printf "%s:%s" .Values.silo.clientImage.repository .Values.silo.clientImage.tag | quote }}{{ end }}
           imagePullPolicy: {{ .Values.silo.clientImage.pullPolicy | default "IfNotPresent" }}
           command: ["/bin/sh", "-ec"]

@@ -100,3 +100,88 @@ networkPolicy:
   mysqlClientNamespaces: []
   siloClientNamespaces: []
   siloIngressNamespaces: [kube-system, traefik]
+  siloIngressPodSelector: { app.kubernetes.io/name: traefik }
+
+# Experimental authentik workloads. This alone does not enable any gateway route.
+identity:
+  authentik:
+    enabled: false
+    # Do not route through an unconfigured identity provider.
+    policyConfigured: false
+    baseUrl: ""
+    smtp:
+      host: ""
+      port: 465
+      username: ""
+      sender: ""
+      useSsl: true
+    directory:
+      enabled: false
+      tlsSecret: platform-authentik-directory-tls
+      image: ghcr.io/nginx/nginx-unprivileged:1.30.9-alpine@sha256:5522544106fa8f4de73e2a62cf0f8cbce40abf2e9e227227f6994702ac384c7f
+    # ARM64 image manifests, verified against the upstream registries.
+    image: ghcr.io/goauthentik/server:2026.8.5@sha256:c0ce79a3fc4533045bfd203254d0c2f71a871d8607a3412f181da247b542e3a1
+    postgresImage: postgres:17.11@sha256:f998bd5067cabb2b023800c6fbf04f24bd22fbb7f8430cfd8c8503a6c3834777
+    credentialsSecret: platform-authentik
+    storage:
+      path: /var/lib/platform/authentik-postgres
+      size: 10Gi
+
+# Shared identity gateway. Explicitly opt in after preparing its security prerequisites.
+authorization:
+  enabled: false
+  # Supply names and existing Secrets through an operator-owned values file.
+  # Do not put credentials in values.
+  domain: ""
+  authHost: ""
+  tlsSecretName: ""
+  smtp:
+    address: ""
+    sender: ""
+    username: ""
+    port: 465
+  applicationNamespace: gugum
+  frontendService: gugum-frontend
+  frontendPort: 80
+  backendService: gugum-backend
+  backendPort: 80
+  # Members of these Kubernetes groups may manage protected routing resources.
+  gatewayAdminGroups: [system:masters]
+  # Only administrators may manage workloads in these namespaces via Kubernetes RBAC.
+  trustedSystemNamespaces: [kube-system, tailscale, local-path-storage]
+  # Names must match the controller identities in the pinned K3s installation.
+  # They are already trusted to create application pods and jobs via Kubernetes RBAC.
+  workloadControllerUsers:
+    - system:kube-controller-manager
+    - system:serviceaccount:kube-system:replicaset-controller
+    - system:serviceaccount:kube-system:job-controller
+    - system:serviceaccount:kube-system:cronjob-controller
+    - system:serviceaccount:kube-system:statefulset-controller
+    - system:serviceaccount:kube-system:daemon-set-controller
+    - system:serviceaccount:kube-system:replication-controller
+  credentialProvisionerUsers:
+    - system:serviceaccount:platform:gugum-provisioner
+  tailscale:
+    enabled: false
+    hostname: platform-gateway
+    tags: tag:k8s
+    traefikNamespace: kube-system
+    traefikSelector: { app.kubernetes.io/name: traefik }
+    targetPort: 8443
+    # Experimental HTTPS termination by Tailscale; configure entrypoint isolation first.
+    httpsIngress: false
+    isolationAcknowledged: false
+    traefikService: traefik
+    traefikWebPort: 80
+  authelia:
+    image: authelia/authelia:4.39.28
+    secretsName: platform-authelia
+    usersSecretName: platform-authelia-users
+  redis:
+    image: redis:7.4.12-alpine
+    configSecretName: platform-redis
+  apiErrors:
+    image: ghcr.io/nginx/nginx-unprivileged:1.30.9-alpine
+  mysql:
+    image: mysql:8.0.46
+    adminSecretName: platform-mysql-admin

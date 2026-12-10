@@ -32,11 +32,17 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
+      automountServiceAccountToken: false
       {{- with $root.Values.imagePullSecrets }}
       imagePullSecrets: {{- toYaml . | nindent 8 }}
       {{- end }}
       containers:
         - name: {{ $name | quote }}
+          {{- with $component.securityContext }}
+          securityContext: {{- toYaml . | nindent 12 }}
+          {{- else }}
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [NET_RAW] }, seccompProfile: { type: RuntimeDefault } }
+          {{- end }}
           {{- $repository := required "image.repository is required" $component.image.repository }}
           {{- if $component.image.digest }}
           {{- if not (regexMatch "^sha256:[a-f0-9]{64}$" $component.image.digest) }}{{ fail (printf "invalid image digest for %s" $name) }}{{ end }}

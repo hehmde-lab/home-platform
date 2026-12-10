@@ -6,12 +6,14 @@ umask 077
 
 [[ $EUID -eq 0 ]] || { echo 'Run as root (sudo bash scripts/setup-home-platform.sh).' >&2; exit 1; }
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+. "$SCRIPT_DIR/k3s-encryption-check.sh"
 CHART_DIR=$(cd -- "$SCRIPT_DIR/../helm/home-platform" && pwd)
 export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 [[ -r $KUBECONFIG ]] || { echo 'K3s kubeconfig missing; initialize the server first.' >&2; exit 1; }
-for executable in helm kubectl openssl python3; do
+for executable in helm kubectl k3s openssl python3; do
   command -v "$executable" >/dev/null || { echo "Missing $executable; initialize the server first." >&2; exit 1; }
 done
+require_k3s_secretbox
 kubectl get nodes >/dev/null
 
 verify_platform() {

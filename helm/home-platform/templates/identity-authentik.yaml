@@ -1,0 +1,164 @@
+{{- if .Values.identity.authentik.enabled }}
+{{- $id := .Values.identity.authentik }}
+{{- $baseUrl := required "identity.authentik.baseUrl must be the HTTPS gateway origin" $id.baseUrl }}
+{{- if not (regexMatch `^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?$` $baseUrl) }}{{ fail "identity.authentik.baseUrl must be an HTTPS origin without a path" }}{{ end }}
+{{- if and $id.smtp.host (not $id.smtp.useSsl) }}{{ fail "identity.authentik.smtp requires implicit TLS" }}{{ end }}
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: platform-authentik-postgres
+spec:
+  capacity: { storage: {{ $id.storage.size }} }
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: {{ .Values.storage.class.name }}
+  local: { path: {{ $id.storage.path | quote }} }
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: home-platform/storage
+              operator: In
+              values: ["true"]
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: platform-authentik-postgres, namespace: {{ .Release.Namespace }} }
+spec:
+  accessModes: [ReadWriteOnce]
+  volumeName: platform-authentik-postgres
+  storageClassName: {{ .Values.storage.class.name }}
+  resources: { requests: { storage: {{ $id.storage.size }} } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: platform-authentik-postgres, namespace: {{ .Release.Namespace }} }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: platform-authentik-postgres } }
+  template:
+    metadata: { labels: { app: platform-authentik-postgres } }
+    spec:
+      automountServiceAccountToken: false
+      securityContext: { fsGroup: 999 }
+      containers:
+        - name: postgres
+          image: {{ $id.postgresImage | quote }}
+          env:
+            - { name: POSTGRES_DB, value: authentik }
+            - { name: POSTGRES_USER, value: authentik }
+            - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
+            - name: POSTGRES_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ $id.credentialsSecret }}, key: postgres-password } }
+          ports: [{ name: postgres, containerPort: 5432 }]
+          volumeMounts: [{ name: data, mountPath: /var/lib/postgresql/data }]
+          readinessProbe: { exec: { command: [pg_isready, -U, authentik, -d, authentik] }, periodSeconds: 10 }
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+            seccompProfile: { type: RuntimeDefault }
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 1Gi }
+      volumes: [{ name: data, persistentVolumeClaim: { claimName: platform-authentik-postgres } }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: platform-authentik-postgres, namespace: {{ .Release.Namespace }} }
+spec:
+  selector: { app: platform-authentik-postgres }
+  ports: [{ name: postgres, port: 5432, targetPort: postgres }]
+---
+{{- range $component := list "server" "worker" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: platform-authentik-{{ $component }}, namespace: {{ $.Release.Namespace }} }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: platform-authentik-{{ $component }} } }
+  template:
+    metadata: { labels: { app: platform-authentik-{{ $component }} } }
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: authentik
+          image: {{ $id.image | quote }}
+          args: [{{ $component }}]
+          env:
+            - { name: AUTHENTIK_POSTGRESQL__HOST, value: platform-authentik-postgres }
+            - { name: AUTHENTIK_POSTGRESQL__NAME, value: authentik }
+            - { name: AUTHENTIK_POSTGRESQL__USER, value: authentik }
+            - { name: AUTHENTIK_WEB__BASE_URL, value: {{ $baseUrl | quote }} }
+            - name: AUTHENTIK_POSTGRESQL__PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ $id.credentialsSecret }}, key: postgres-password } }
+            - name: AUTHENTIK_SECRET_KEY
+              valueFrom: { secretKeyRef: { name: {{ $id.credentialsSecret }}, key: secret-key } }
+            {{- if $id.smtp.host }}
+            - { name: AUTHENTIK_EMAIL__HOST, value: {{ $id.smtp.host | quote }} }
+            - { name: AUTHENTIK_EMAIL__PORT, value: {{ $id.smtp.port | quote }} }
+            - { name: AUTHENTIK_EMAIL__USERNAME, value: {{ $id.smtp.username | quote }} }
+            - { name: AUTHENTIK_EMAIL__FROM, value: {{ $id.smtp.sender | quote }} }
+            - { name: AUTHENTIK_EMAIL__USE_SSL, value: {{ $id.smtp.useSsl | quote }} }
+            - name: AUTHENTIK_EMAIL__PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ $id.credentialsSecret }}, key: smtp-password } }
+            {{- end }}
+          {{- if eq $component "server" }}
+          ports: [{ name: http, containerPort: 9000 }]
+          readinessProbe: { httpGet: { path: /-/health/ready/, port: http }, periodSeconds: 10 }
+          livenessProbe: { httpGet: { path: /-/health/live/, port: http }, periodSeconds: 20 }
+          {{- else }}
+          readinessProbe: { exec: { command: [ak, healthcheck] }, periodSeconds: 20 }
+          volumeMounts:
+            - { name: blueprint, mountPath: /blueprints/custom, readOnly: true }
+          {{- end }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+            seccompProfile: { type: RuntimeDefault }
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 1Gi }
+        {{- if and (eq $component "server") $id.directory.enabled }}
+        - name: directory-proxy
+          image: {{ $id.directory.image | quote }}
+          ports: [{ name: directory, containerPort: 8443 }]
+          readinessProbe: { tcpSocket: { port: directory }, periodSeconds: 10 }
+          volumeMounts:
+            - { name: directory-config, mountPath: /etc/nginx/nginx.conf, subPath: nginx.conf, readOnly: true }
+            - { name: directory-tls, mountPath: /tls, readOnly: true }
+            - { name: directory-tmp, mountPath: /tmp }
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 101
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+            seccompProfile: { type: RuntimeDefault }
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 128Mi }
+      volumes:
+        - name: directory-config
+          configMap: { name: platform-authentik-directory }
+        - name: directory-tls
+          secret: { secretName: {{ $id.directory.tlsSecret }} }
+        - { name: directory-tmp, emptyDir: {} }
+        {{- else if eq $component "worker" }}
+      volumes:
+        - name: blueprint
+          configMap: { name: platform-authentik-blueprint }
+        {{- end }}
+---
+{{- end }}
+apiVersion: v1
+kind: Service
+metadata: { name: platform-authentik, namespace: {{ .Release.Namespace }} }
+spec:
+  selector: { app: platform-authentik-server }
+  ports: [{ name: http, port: 9000, targetPort: http }]
+{{- end }}

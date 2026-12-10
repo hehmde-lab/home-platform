@@ -1,0 +1,138 @@
+{{- if .Values.authorization.enabled }}
+{{- $context := dict "Values" .Values.authorization "Release" .Release "Chart" .Chart "Capabilities" .Capabilities }}
+{{- with $context }}
+{{- include "authorization.validate" . }}
+{{- if not .Values.gatewayAdminGroups }}{{ fail "at least one gatewayAdminGroups entry is required" }}{{ end }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: { name: platform-protect-routing }
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [networking.k8s.io]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [ingresses]
+      - apiGroups: [traefik.io]
+        apiVersions: [v1alpha1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [middlewares, ingressroutes, ingressroutetcps, ingressrouteudps, traefikservices, tlsoptions, tlsstores, serverstransports, serverstransporttcps]
+  validations:
+    - expression: {{ printf "request.userInfo.groups.exists(g, g in %s)" (toJson .Values.gatewayAdminGroups) | quote }}
+      message: Only platform administrators may change protected routing and networking resources
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: { name: platform-protect-routing }
+spec:
+  policyName: platform-protect-routing
+  validationActions: [Deny]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: { name: platform-protect-network }
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [networking.k8s.io]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [networkpolicies]
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [services]
+  matchConditions:
+    - name: protected-namespace
+      expression: {{ printf "request.namespace in [%q, %q]" .Release.Namespace .Values.applicationNamespace | quote }}
+  validations:
+    - expression: {{ printf "request.userInfo.groups.exists(g, g in %s)" (toJson .Values.gatewayAdminGroups) | quote }}
+      message: Only platform administrators may change protected networking resources
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: { name: platform-protect-network }
+spec:
+  policyName: platform-protect-network
+  validationActions: [Deny]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: { name: platform-protect-workloads }
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [apps]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [deployments, statefulsets, daemonsets]
+      - apiGroups: [batch]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [cronjobs]
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [configmaps]
+  matchConditions:
+    - name: protected-namespace
+      expression: {{ printf "request.namespace in [%q, %q]" .Release.Namespace .Values.applicationNamespace | quote }}
+  validations:
+    - expression: {{ printf "request.userInfo.groups.exists(g, g in %s)" (toJson .Values.gatewayAdminGroups) | quote }}
+      message: Only platform administrators may change protected workloads and configuration
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: { name: platform-protect-workloads }
+spec:
+  policyName: platform-protect-workloads
+  validationActions: [Deny]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: { name: platform-deny-privileged-pods }
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods, pods/ephemeralcontainers]
+  matchConditions:
+    - name: protected-namespace
+      expression: {{ printf "!(request.namespace in %s)" (toJson .Values.trustedSystemNamespaces) | quote }}
+  validations:
+    - expression: >-
+        (!has(object.spec.hostNetwork) || !object.spec.hostNetwork) &&
+        (!has(object.spec.hostPID) || !object.spec.hostPID) &&
+        (!has(object.spec.hostIPC) || !object.spec.hostIPC) &&
+        (!has(object.spec.volumes) || object.spec.volumes.all(v, !has(v.hostPath))) &&
+        object.spec.containers.all(c,
+          (!has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged) &&
+          has(c.securityContext) && has(c.securityContext.allowPrivilegeEscalation) && !c.securityContext.allowPrivilegeEscalation && has(c.securityContext.capabilities) && has(c.securityContext.capabilities.drop) && ('ALL' in c.securityContext.capabilities.drop || 'NET_RAW' in c.securityContext.capabilities.drop) &&
+          (!has(c.securityContext) || !has(c.securityContext.capabilities) || !has(c.securityContext.capabilities.add) || size(c.securityContext.capabilities.add) == 0) &&
+          (!has(c.ports) || c.ports.all(p, !has(p.hostPort) || p.hostPort == 0))) &&
+        (!has(object.spec.initContainers) || object.spec.initContainers.all(c,
+          (!has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged) &&
+          has(c.securityContext) && has(c.securityContext.allowPrivilegeEscalation) && !c.securityContext.allowPrivilegeEscalation && has(c.securityContext.capabilities) && has(c.securityContext.capabilities.drop) && ('ALL' in c.securityContext.capabilities.drop || 'NET_RAW' in c.securityContext.capabilities.drop) &&
+          (!has(c.securityContext) || !has(c.securityContext.capabilities) || !has(c.securityContext.capabilities.add) || size(c.securityContext.capabilities.add) == 0) &&
+          (!has(c.ports) || c.ports.all(p, !has(p.hostPort) || p.hostPort == 0)))) &&
+        (!has(object.spec.ephemeralContainers) || object.spec.ephemeralContainers.all(c,
+          (!has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged) &&
+          has(c.securityContext) && has(c.securityContext.allowPrivilegeEscalation) && !c.securityContext.allowPrivilegeEscalation && has(c.securityContext.capabilities) && has(c.securityContext.capabilities.drop) && ('ALL' in c.securityContext.capabilities.drop || 'NET_RAW' in c.securityContext.capabilities.drop) &&
+          (!has(c.securityContext) || !has(c.securityContext.capabilities) || !has(c.securityContext.capabilities.add) || size(c.securityContext.capabilities.add) == 0)))
+      message: Host namespaces, hostPath, host ports, added capabilities and privileged containers are forbidden; drop NET_RAW or ALL
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: { name: platform-deny-privileged-pods }
+spec:
+  policyName: platform-deny-privileged-pods
+  validationActions: [Deny]
+
+{{- end }}
+{{- end }}

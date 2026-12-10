@@ -17,6 +17,7 @@ spec:
         {{- include "home-platform.labels" . | nindent 8 }}
         app.kubernetes.io/name: {{ .Values.mysql.name }}
     spec:
+      automountServiceAccountToken: false
       {{- with .Values.platform.imagePullSecrets }}
       imagePullSecrets: {{- toYaml . | nindent 8 }}
       {{- end }}
@@ -26,6 +27,7 @@ spec:
       affinity: {{- toYaml .Values.mysql.affinity | nindent 8 }}
       containers:
         - name: mysql
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [NET_RAW] } }
           image: {{ printf "%s:%s" .Values.mysql.image.repository .Values.mysql.image.tag | quote }}
           imagePullPolicy: {{ .Values.mysql.image.pullPolicy }}
           args: {{- toYaml .Values.mysql.serverArgs | nindent 12 }}

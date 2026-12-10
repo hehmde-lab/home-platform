@@ -1,0 +1,90 @@
+{{- if .Values.authorization.enabled }}
+{{- $context := dict "Values" .Values.authorization "Release" .Release "Chart" .Chart "Capabilities" .Capabilities }}
+{{- with $context }}
+{{- include "authorization.validate" . }}
+{{- if not .Values.gatewayAdminGroups }}{{ fail "at least one gatewayAdminGroups entry is required" }}{{ end }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: { name: platform-protect-pod-creation }
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods, pods/ephemeralcontainers]
+      - apiGroups: [apps]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [replicasets]
+      - apiGroups: [batch]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [jobs]
+  matchConditions:
+    - name: protected-namespace
+      expression: {{ printf "request.namespace in [%q, %q]" .Release.Namespace .Values.applicationNamespace | quote }}
+  validations:
+    - expression: {{ printf "request.userInfo.groups.exists(g, g in %s) || request.userInfo.username in %s" (toJson .Values.gatewayAdminGroups) (toJson .Values.workloadControllerUsers) | quote }}
+      message: Only platform administrators and explicitly trusted workload controllers may create or update pods, replica sets and jobs
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: { name: platform-protect-pod-creation }
+spec:
+  policyName: platform-protect-pod-creation
+  validationActions: [Deny]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: { name: platform-protect-pod-connect }
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CONNECT]
+        resources: [pods/exec, pods/attach, pods/portforward, pods/proxy, services/proxy]
+  matchConditions:
+    - name: protected-namespace
+      expression: {{ printf "request.namespace in [%q, %q]" .Release.Namespace .Values.applicationNamespace | quote }}
+  validations:
+    - expression: {{ printf "request.userInfo.groups.exists(g, g in %s)" (toJson .Values.gatewayAdminGroups) | quote }}
+      message: Only platform administrators may connect to protected workloads
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: { name: platform-protect-pod-connect }
+spec:
+  policyName: platform-protect-pod-connect
+  validationActions: [Deny]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: { name: platform-protect-credentials }
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [secrets]
+  matchConditions:
+    - name: protected-namespace
+      expression: {{ printf "request.namespace in [%q, %q]" .Release.Namespace .Values.applicationNamespace | quote }}
+  validations:
+    - expression: {{ printf "request.userInfo.groups.exists(g, g in %s) || (request.namespace == %q && request.name == 'gugum-platform-secret' && request.operation != 'DELETE' && request.userInfo.username in %s)" (toJson .Values.gatewayAdminGroups) .Values.applicationNamespace (toJson .Values.credentialProvisionerUsers) | quote }}
+      message: Only platform administrators or the dedicated provisioning identity may change protected credentials
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: { name: platform-protect-credentials }
+spec:
+  policyName: platform-protect-credentials
+  validationActions: [Deny]
+
+{{- end }}
+{{- end }}

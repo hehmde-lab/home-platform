@@ -2,9 +2,6 @@
 platform:
   imagePullSecrets:
     - name: ghcr-pull
-networkPolicy:
-  mysqlClientNamespaces: [gugum]
-  siloClientNamespaces: [gugum]
 silo:
   image:
     repository: docker.io/pgsty/silo

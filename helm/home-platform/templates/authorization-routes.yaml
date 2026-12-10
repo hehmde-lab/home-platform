@@ -1,0 +1,149 @@
+{{- if .Values.authorization.enabled }}
+{{- include "authorization.validatePlatform" . }}
+{{- $context := dict "Values" .Values.authorization "Release" .Release "Chart" .Chart "Capabilities" .Capabilities }}
+{{- with $context }}
+{{- $authValues := .Values }}
+{{- include "authorization.validate" . }}
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata: { name: platform-clear-identity, namespace: {{ .Values.applicationNamespace }} }
+spec:
+  headers:
+    customRequestHeaders:
+      Remote-User: ""
+      Remote-Groups: ""
+      Remote-Email: ""
+      Remote-Name: ""
+      X-authentik-uid: ""
+      X-authentik-groups: ""
+      X-authentik-email: ""
+      X-authentik-name: ""
+      {{- if .Values.tailscale.httpsIngress }}
+      X-Forwarded-Proto: https
+      X-Forwarded-Host: {{ .Values.domain | quote }}
+      X-Forwarded-Port: "443"
+      Forwarded: ""
+      {{- end }}
+---
+{{- if .Values.tailscale.httpsIngress }}
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata: { name: platform-external-https, namespace: {{ .Release.Namespace }} }
+spec:
+  headers:
+    customRequestHeaders:
+      X-Forwarded-Proto: https
+      X-Forwarded-Host: {{ .Values.domain | quote }}
+      X-Forwarded-Port: "443"
+      Forwarded: ""
+---
+{{- end }}
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata: { name: platform-api-errors, namespace: {{ .Values.applicationNamespace }} }
+spec:
+  errors:
+    status: ["401", "403"]
+    query: /error
+    service: { name: platform-api-errors, port: 8080 }
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata: { name: platform-api-request, namespace: {{ .Values.applicationNamespace }} }
+spec:
+  headers:
+    customRequestHeaders:
+      X-Requested-With: XMLHttpRequest
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata: { name: platform-forward-auth, namespace: {{ .Values.applicationNamespace }} }
+spec:
+  forwardAuth:
+    address: {{ if $.Values.identity.authentik.enabled }}{{ printf "http://platform-authentik.%s.svc.cluster.local:9000/outpost.goauthentik.io/auth/traefik" .Release.Namespace | quote }}{{ else }}{{ printf "http://platform-authelia.%s.svc.cluster.local:9091/api/authz/forward-auth" .Release.Namespace | quote }}{{ end }}
+    trustForwardHeader: true
+    maxResponseBodySize: 8192
+    authResponseHeaders: {{ if $.Values.identity.authentik.enabled }}[X-authentik-uid, X-authentik-groups, X-authentik-email, X-authentik-name]{{ else }}[Remote-User]{{ end }}
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata: { name: platform-strip-gugum, namespace: {{ .Values.applicationNamespace }} }
+spec:
+  stripPrefix: { prefixes: [/gugum] }
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata: { name: platform-strip-media, namespace: {{ .Release.Namespace }} }
+spec:
+  stripPrefix: { prefixes: [/media] }
+---
+{{- range $name, $service := dict "gugum-ui" (dict "path" "/gugum" "service" .Values.frontendService "port" .Values.frontendPort) "gugum-api" (dict "path" "/gugum/api" "service" .Values.backendService "port" .Values.backendPort) }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $name }}
+  namespace: {{ $authValues.applicationNamespace }}
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: {{ if $authValues.tailscale.httpsIngress }}web{{ else }}websecure{{ end }}
+    traefik.ingress.kubernetes.io/router.middlewares: {{ if eq $name "gugum-api" }}{{ printf "%s-platform-api-errors@kubernetescrd,%s-platform-clear-identity@kubernetescrd,%s-platform-api-request@kubernetescrd,%s-platform-forward-auth@kubernetescrd,%s-platform-strip-gugum@kubernetescrd" $authValues.applicationNamespace $authValues.applicationNamespace $authValues.applicationNamespace $authValues.applicationNamespace $authValues.applicationNamespace | quote }}{{ else }}{{ printf "%s-platform-clear-identity@kubernetescrd,%s-platform-forward-auth@kubernetescrd,%s-platform-strip-gugum@kubernetescrd" $authValues.applicationNamespace $authValues.applicationNamespace $authValues.applicationNamespace | quote }}{{ end }}
+spec:
+  ingressClassName: traefik
+  {{- if not $authValues.tailscale.httpsIngress }}
+  tls: [{ hosts: [{{ $authValues.domain | quote }}], secretName: {{ $authValues.tlsSecretName }} }]
+  {{- end }}
+  rules:
+    - host: {{ $authValues.domain | quote }}
+      http:
+        paths:
+          - path: {{ $service.path }}
+            pathType: Prefix
+            backend:
+              service: { name: {{ $service.service }}, port: { number: {{ $service.port }} } }
+---
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ if $.Values.identity.authentik.enabled }}platform-authentik-portal{{ else }}platform-authelia-portal{{ end }}
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: {{ if $authValues.tailscale.httpsIngress }}web{{ else }}websecure{{ end }}
+    {{- if .Values.tailscale.httpsIngress }}
+    traefik.ingress.kubernetes.io/router.middlewares: {{ printf "%s-platform-external-https@kubernetescrd" .Release.Namespace | quote }}
+    {{- end }}
+spec:
+  ingressClassName: traefik
+  {{- if not .Values.tailscale.httpsIngress }}
+  tls: [{ hosts: [{{ .Values.authHost | quote }}], secretName: {{ .Values.tlsSecretName }} }]
+  {{- end }}
+  rules:
+    - host: {{ .Values.authHost | quote }}
+      http:
+        paths:
+          - path: {{ if $.Values.identity.authentik.enabled }}/{{ else if .Values.tailscale.httpsIngress }}/authelia{{ else }}/{{ end }}
+            pathType: Prefix
+            backend: { service: { name: {{ if $.Values.identity.authentik.enabled }}platform-authentik, port: { number: 9000 }{{ else }}platform-authelia, port: { number: 9091 }{{ end }} } }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: platform-signed-media
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: {{ if $authValues.tailscale.httpsIngress }}web{{ else }}websecure{{ end }}
+    traefik.ingress.kubernetes.io/router.middlewares: {{ if .Values.tailscale.httpsIngress }}{{ printf "%s-platform-external-https@kubernetescrd,%s-platform-strip-media@kubernetescrd" .Release.Namespace .Release.Namespace | quote }}{{ else }}{{ printf "%s-platform-strip-media@kubernetescrd" .Release.Namespace | quote }}{{ end }}
+spec:
+  ingressClassName: traefik
+  {{- if not .Values.tailscale.httpsIngress }}
+  tls: [{ hosts: [{{ .Values.domain | quote }}], secretName: {{ .Values.tlsSecretName }} }]
+  {{- end }}
+  rules:
+    - host: {{ .Values.domain | quote }}
+      http:
+        paths:
+          - path: /media
+            pathType: Prefix
+            backend: { service: { name: silo, port: { number: 9000 } } }
+
+{{- end }}
+{{- end }}
