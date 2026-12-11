@@ -57,7 +57,11 @@ export GIT_TERMINAL_PROMPT=0
 export GIT_SSH_COMMAND="ssh -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=$known_hosts -i $key"
 remote='git@github.com:hehmde-lab/home-platform.git'
 if [[ ! -e $checkout ]]; then
-  git clone -- "$remote" "$checkout"
+  if ! git clone -- "$remote" "$checkout"; then
+    echo 'Cannot clone the repository. Verify GitHub connectivity and register this public key as a read-only deploy key:' >&2
+    cat "$key.pub" >&2
+    exit 1
+  fi
 elif [[ ! -d $checkout/.git || -L $checkout/.git ]]; then
   echo 'Checkout path already exists and is not a Git checkout; refusing to replace it.' >&2; exit 1
 fi
@@ -70,7 +74,11 @@ status=$(git -C "$checkout" status --porcelain --untracked-files=all) || {
 if [[ -n $status ]]; then
   echo 'Checkout has local changes; refusing to overwrite them.' >&2; exit 1
 fi
-git -C "$checkout" fetch --no-tags origin main
+if ! git -C "$checkout" fetch --no-tags origin main; then
+  echo 'Cannot fetch the repository. Verify GitHub connectivity and this read-only deploy key:' >&2
+  cat "$key.pub" >&2
+  exit 1
+fi
 git -C "$checkout" cat-file -e "$2^{commit}"
 git -C "$checkout" merge-base --is-ancestor "$2" refs/remotes/origin/main || {
   echo 'Requested commit is not on the fetched main branch.' >&2; exit 1;

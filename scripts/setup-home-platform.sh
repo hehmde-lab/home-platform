@@ -6,6 +6,49 @@ umask 077
 
 [[ $EUID -eq 0 ]] || { echo 'Run as root (sudo bash scripts/setup-home-platform.sh).' >&2; exit 1; }
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+[[ -n ${SUDO_USER:-} && $SUDO_USER != root ]] || {
+  echo 'Run through sudo as the Pi administrator so its repository key stays in its home directory.' >&2; exit 1;
+}
+repo_home=$(getent passwd "$SUDO_USER" | cut -d: -f6)
+[[ $repo_home == /* && -d $repo_home ]] || { echo 'Cannot identify the Pi administrator home directory.' >&2; exit 1; }
+repo_path="$repo_home/home-platform"
+case "${1:-}" in
+  --repository-commit) [[ $# == 2 && $2 =~ ^[0-9a-f]{40}$ ]] || {
+    echo 'Supply the full, lowercase 40-character repository commit ID.' >&2; exit 1;
+  }; repo_commit=$2 ;;
+  '')
+    [[ $# == 0 && $(cd -- "$SCRIPT_DIR/.." && pwd -P) == "$repo_path" ]] || {
+      echo 'First setup requires --repository-commit <full-commit-id>.' >&2; exit 1;
+    }
+    repo_commit=$(sudo -H -u "$SUDO_USER" git -C "$repo_path" rev-parse --verify 'HEAD^{commit}') ;;
+  *) echo 'Usage: sudo bash scripts/setup-home-platform.sh [--repository-commit <full-commit-id>]' >&2; exit 1 ;;
+esac
+[[ -r "$SCRIPT_DIR/setup-repository.sh" ]] || { echo 'Repository bootstrap script missing.' >&2; exit 1; }
+current_dir=$(cd -- "$SCRIPT_DIR/.." && pwd -P)
+repo_ready=false
+if [[ $current_dir == "$repo_path" && ! -L $repo_path/.git && -d $repo_path/.git ]]; then
+  if current_head=$(sudo -H -u "$SUDO_USER" git -C "$repo_path" rev-parse --verify 'HEAD^{commit}') &&
+     current_origin=$(sudo -H -u "$SUDO_USER" git -C "$repo_path" remote get-url origin) &&
+     current_status=$(sudo -H -u "$SUDO_USER" git -C "$repo_path" status --porcelain --untracked-files=all) &&
+     [[ $current_head == "$repo_commit" && $current_origin == 'git@github.com:hehmde-lab/home-platform.git' && -z $current_status ]] &&
+     sudo -H -u "$SUDO_USER" git -C "$repo_path" merge-base --is-ancestor "$repo_commit" refs/remotes/origin/main; then
+    repo_ready=true
+  fi
+fi
+if ! $repo_ready; then
+  # Keep both executing scripts stable while Git switches the checkout to another commit.
+  exec bash -c '
+    set -Eeuo pipefail
+    helper=$(mktemp)
+    trap '\''rm -f -- "$helper"'\'' EXIT
+    cp -- "$2" "$helper"
+    chmod 644 "$helper"
+    sudo -H -u "$1" bash "$helper" --checkout "$3"
+    rm -f -- "$helper"
+    trap - EXIT
+    exec bash "$4/scripts/setup-home-platform.sh" --repository-commit "$3"
+  ' _ "$SUDO_USER" "$SCRIPT_DIR/setup-repository.sh" "$repo_commit" "$repo_path"
+fi
 . "$SCRIPT_DIR/k3s-encryption-check.sh"
 CHART_DIR=$(cd -- "$SCRIPT_DIR/../helm/home-platform" && pwd)
 [[ -r "$SCRIPT_DIR/tailscale-bootstrap.py" ]] || { echo 'Tailscale bootstrap script missing.' >&2; exit 1; }
