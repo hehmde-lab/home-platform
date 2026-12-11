@@ -1,0 +1,118 @@
+"""Exercise private OCI chart setup with stubbed Helm and Kubernetes commands."""
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+BASH = r'C:\Program Files\Git\bin\bash.exe' if os.name == 'nt' else shutil.which('bash')
+SHA = 'a' * 40
+
+
+class SetupOciTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / 'bin').mkdir()
+        (self.root / 'scripts').mkdir()
+        (self.root / 'data/mysql').mkdir(parents=True)
+        (self.root / 'data/silo').mkdir(parents=True)
+        self.kubeconfig = self.root / 'kubeconfig'
+        self.kubeconfig.touch()
+        self.trace = self.root / 'trace'
+        self.auth = self.root / 'auth'
+        self.stub('helm', '''echo "helm $*" >> "$TRACE"
+        case "$1 $2" in
+          'show chart')
+            [[ -f $AUTH_FILE ]] || exit 1
+            echo 'appVersion: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+            if [[ ${TEST_BAD_CHART:-} ]]; then echo 'version: invalid'; else echo 'version: 0.1.1'; fi ;;
+          'registry login')
+            if env | grep -q test-token; then exit 10; fi
+            read -r -N 10 password
+            [[ $password == test-token && ! ${TEST_LOGIN_FAIL:-} ]] || exit 1
+            printf '{}\\n' > "$HELM_REGISTRY_CONFIG"
+            touch "$AUTH_FILE" ;;
+          'status home-platform')
+            [[ ${TEST_EXISTING:-} ]] || exit 1
+            echo '{"info":{"status":"deployed"}}' ;;
+        esac''')
+        self.stub('kubectl', '''echo "kubectl $*" >> "$TRACE"
+        if [[ $* == *'get configmap home-platform-fresh-install'* ]]; then
+          [[ ${TEST_EXISTING:-} ]] && echo configmap/home-platform-fresh-install
+        fi
+        if [[ $* == *'get deployment operator'* ]]; then echo deployment/operator; fi
+        exit 0''')
+        self.stub('python3', '''if [[ $1 == -c ]]; then exit 0; fi
+        echo 'tailscale bootstrap' >> "$TRACE"''')
+        self.stub('openssl', 'printf abcdef0123456789')
+        self.stub('k3s', 'exit 0')
+        self.stub('install', 'mkdir -p "${@: -1}"')
+        (self.root / 'scripts/k3s-encryption-check.sh').write_text('require_k3s_secretbox() { :; }\n')
+        (self.root / 'scripts/tailscale-bootstrap.py').touch()
+        source = (ROOT / 'scripts/setup-home-platform.sh').read_text(encoding='utf8')
+        source = source.replace('[[ $EUID -eq 0 ]]', 'true').replace('[[ -t 0 ]]', 'true')
+        source = source.replace('/etc/rancher/k3s/k3s.yaml', self.kubeconfig.as_posix())
+        source = source.replace('/root/.config', (self.root / 'config').as_posix())
+        source = source.replace('/root/home-platform-credentials', (self.root / 'credentials').as_posix())
+        source = source.replace('/var/lib/platform', (self.root / 'data').as_posix())
+        self.script = self.root / 'scripts/setup-home-platform.sh'
+        self.script.write_text(source, encoding='utf8')
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def stub(self, name, body):
+        path = self.root / 'bin' / name
+        path.write_text('#!/usr/bin/env bash\n' + body + '\n', encoding='utf8')
+        path.chmod(0o755)
+
+    def run_setup(self, **extra):
+        env = dict(os.environ, TEST_BIN=(self.root / 'bin').as_posix(), TRACE=self.trace.as_posix(),
+                   AUTH_FILE=self.auth.as_posix(), **extra)
+        prefix = 'TEST_BIN=$(cygpath -u "$TEST_BIN"); ' if os.name == 'nt' else ''
+        result = subprocess.run([BASH, '-c', prefix + 'export PATH="$TEST_BIN:$PATH"; bash "$1"',
+                                 '_', self.script.as_posix()], input=b'tester\ntest-token\n',
+                                capture_output=True, env=env)
+        result.stdout = result.stdout.decode()
+        result.stderr = result.stderr.decode()
+        return result, self.trace.read_text() if self.trace.exists() else ''
+
+    def test_fresh_setup_logs_in_and_installs_resolved_oci_chart(self):
+        result, trace = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('helm registry login ghcr.io --username tester --password-stdin', trace)
+        self.assertIn('helm upgrade --install home-platform oci://ghcr.io/hehmde-lab/home-platform/charts/home-platform --version 0.1.1', trace)
+        self.assertIn('tailscale bootstrap', trace)
+        self.assertNotIn('test-token', trace + result.stdout + result.stderr)
+        self.assertTrue((self.root / 'config/helm/registry/config.json').is_file())
+
+    def test_existing_release_reuses_credentials_and_never_upgrades(self):
+        self.auth.touch()
+        result, trace = self.run_setup(TEST_EXISTING='1')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn('helm registry login', trace)
+        self.assertNotIn('helm upgrade', trace)
+        self.assertNotIn('kubectl create', trace)
+        self.assertNotIn('tailscale bootstrap', trace)
+
+    def test_failed_login_stops_before_creating_platform_state(self):
+        result, trace = self.run_setup(TEST_LOGIN_FAIL='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('kubectl create', trace)
+        self.assertNotIn('helm upgrade', trace)
+        self.assertNotIn('test-token', trace + result.stdout + result.stderr)
+
+    def test_invalid_chart_version_stops_before_creating_platform_state(self):
+        self.auth.touch()
+        result, trace = self.run_setup(TEST_BAD_CHART='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('invalid workflow version', result.stderr)
+        self.assertNotIn('kubectl create', trace)
+        self.assertNotIn('helm upgrade', trace)
+
+
+if __name__ == '__main__':
+    unittest.main()

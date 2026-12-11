@@ -1,67 +1,57 @@
 #!/usr/bin/env bash
-# Required variable: TAILSCALE_API_TOKEN (prompted securely at runtime).
-# Run as root from a checkout on the initialized Debian server.
+# GitHub Packages and Tailscale tokens are prompted securely when needed.
+# Run as root from a trusted copy on the initialized Debian server.
 set -Eeuo pipefail
+set +x
 umask 077
 
 [[ $EUID -eq 0 ]] || { echo 'Run as root (sudo bash scripts/setup-home-platform.sh).' >&2; exit 1; }
+[[ $# == 0 ]] || { echo 'Usage: sudo bash scripts/setup-home-platform.sh' >&2; exit 1; }
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-[[ -n ${SUDO_USER:-} && $SUDO_USER != root ]] || {
-  echo 'Run through sudo as the Pi administrator so its checkout stays in its home directory.' >&2; exit 1;
-}
-repo_home=$(getent passwd "$SUDO_USER" | cut -d: -f6)
-[[ $repo_home == /* && -d $repo_home ]] || { echo 'Cannot identify the Pi administrator home directory.' >&2; exit 1; }
-repo_path="$repo_home/home-platform"
-case "${1:-}" in
-  --verified-commit) [[ $# == 2 && $2 =~ ^[0-9a-f]{40}$ ]] || {
-    echo 'Invalid verified repository commit.' >&2; exit 1;
-  }; repo_commit=$2 ;;
-  '') [[ $# == 0 ]] || { echo 'Unexpected arguments.' >&2; exit 1; } ;;
-  *) echo 'Usage: sudo bash scripts/setup-home-platform.sh' >&2; exit 1 ;;
-esac
-[[ -r "$SCRIPT_DIR/setup-repository.sh" ]] || { echo 'Repository bootstrap script missing.' >&2; exit 1; }
-[[ -r "$SCRIPT_DIR/github-auth-git.py" ]] || { echo 'GitHub authentication helper missing.' >&2; exit 1; }
-current_dir=$(cd -- "$SCRIPT_DIR/.." && pwd -P)
-if [[ ${1:-} == --verified-commit ]]; then
-  repo_ready=false
-  if [[ $current_dir == "$repo_path" && ! -L $repo_path/.git && -d $repo_path/.git ]]; then
-    if current_head=$(sudo -H -u "$SUDO_USER" git -C "$repo_path" rev-parse --verify 'HEAD^{commit}') &&
-       current_origin=$(sudo -H -u "$SUDO_USER" git -C "$repo_path" remote get-url origin) &&
-       current_status=$(sudo -H -u "$SUDO_USER" git -C "$repo_path" status --porcelain --untracked-files=all) &&
-       current_main=$(sudo -H -u "$SUDO_USER" git -C "$repo_path" rev-parse --verify 'refs/remotes/origin/main^{commit}') &&
-       [[ $current_head == "$repo_commit" && $current_main == "$repo_commit" && $current_origin == 'https://github.com/hehmde-lab/home-platform.git' && -z $current_status ]]; then
-      repo_ready=true
-    fi
-  fi
-  $repo_ready || { echo 'Fetched checkout changed before setup; refusing to continue.' >&2; exit 1; }
-else
-  # Keep both executing scripts stable while Git switches the checkout to another commit.
-  exec bash -c '
-    set -Eeuo pipefail
-    helper_dir=$(mktemp -d)
-    trap '\''rm -f -- "$helper_dir/setup-repository.sh" "$helper_dir/github-auth-git.py"; rmdir -- "$helper_dir"'\'' EXIT
-    cp -- "$2" "$helper_dir/setup-repository.sh"
-    cp -- "$4" "$helper_dir/github-auth-git.py"
-    chmod 755 "$helper_dir"
-    chmod 644 "$helper_dir/setup-repository.sh" "$helper_dir/github-auth-git.py"
-    sudo -H -u "$1" bash "$helper_dir/setup-repository.sh" --checkout
-    resolved=$(sudo -H -u "$1" git -C "$3" rev-parse --verify '\''HEAD^{commit}'\'')
-    rm -f -- "$helper_dir/setup-repository.sh" "$helper_dir/github-auth-git.py"
-    rmdir -- "$helper_dir"
-    trap - EXIT
-    exec bash "$3/scripts/setup-home-platform.sh" --verified-commit "$resolved"
-  ' _ "$SUDO_USER" "$SCRIPT_DIR/setup-repository.sh" "$repo_path" "$SCRIPT_DIR/github-auth-git.py"
-fi
 . "$SCRIPT_DIR/k3s-encryption-check.sh"
-CHART_DIR=$(cd -- "$SCRIPT_DIR/../helm/home-platform" && pwd)
 [[ -r "$SCRIPT_DIR/tailscale-bootstrap.py" ]] || { echo 'Tailscale bootstrap script missing.' >&2; exit 1; }
 export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+export HELM_REGISTRY_CONFIG=/root/.config/helm/registry/config.json
+PLATFORM_CHART='oci://ghcr.io/hehmde-lab/home-platform/charts/home-platform'
 [[ -r $KUBECONFIG ]] || { echo 'K3s kubeconfig missing; initialize the server first.' >&2; exit 1; }
 for executable in helm kubectl k3s openssl python3; do
   command -v "$executable" >/dev/null || { echo "Missing $executable; initialize the server first." >&2; exit 1; }
 done
 require_k3s_secretbox
 kubectl get nodes >/dev/null
+
+for path in /root/.config /root/.config/helm /root/.config/helm/registry "$HELM_REGISTRY_CONFIG"; do
+  [[ ! -L $path ]] || { echo "Refusing symlinked Helm config path: $path" >&2; exit 1; }
+done
+if ! chart_metadata=$(helm show chart "$PLATFORM_CHART" 2>/dev/null); then
+  [[ -t 0 ]] || { echo 'A terminal is required for GitHub Packages login.' >&2; exit 1; }
+  echo 'Helm stores the GitHub classic read:packages token base64-encoded, not encrypted, in root-only config.'
+  read -r -p 'GitHub username: ' username
+  unset token
+  read -r -s -p 'GitHub classic read:packages token (input hidden): ' token
+  echo
+  [[ -n $username && -n $token && ${#token} -le 2048 ]] || { echo 'A GitHub username and token are required.' >&2; exit 1; }
+  mkdir -p /root/.config/helm/registry
+  chmod 700 /root/.config/helm/registry
+  if ! printf '%s' "$token" | helm registry login ghcr.io --username "$username" --password-stdin; then
+    unset token
+    echo 'GitHub Packages login failed.' >&2; exit 1
+  fi
+  unset token
+  [[ -f $HELM_REGISTRY_CONFIG && ! -L $HELM_REGISTRY_CONFIG ]] || { echo 'Helm registry config missing.' >&2; exit 1; }
+  chmod 600 "$HELM_REGISTRY_CONFIG"
+  chart_metadata=$(helm show chart "$PLATFORM_CHART") || {
+    echo 'Cannot access the private platform chart; check package permission and publication.' >&2; exit 1;
+  }
+fi
+if [[ -f $HELM_REGISTRY_CONFIG ]]; then chmod 600 "$HELM_REGISTRY_CONFIG"; fi
+chart_version=$(awk '/^version:/ {gsub(/"/, "", $2); print $2; exit}' <<<"$chart_metadata")
+chart_source=$(awk '/^appVersion:/ {gsub(/"/, "", $2); print $2; exit}' <<<"$chart_metadata")
+[[ $chart_version =~ ^0\.[1-9][0-9]*\.[1-9][0-9]*$ ]] || {
+  echo 'Published platform chart has an invalid workflow version.' >&2; exit 1;
+}
+[[ $chart_source =~ ^[0-9a-f]{40}$ ]] || { echo 'Published platform chart has an invalid source commit.' >&2; exit 1; }
+echo "Using platform chart version $chart_version from commit $chart_source."
 
 verify_platform() {
   kubectl -n platform rollout status deployment/mysql --timeout=5m
@@ -124,7 +114,7 @@ ensure_secret platform-silo-admin /var/lib/platform/silo MINIO_ROOT_USER MINIO_R
 
 python3 "$SCRIPT_DIR/tailscale-bootstrap.py"
 
-helm upgrade --install home-platform "$CHART_DIR" --namespace platform \
+helm upgrade --install home-platform "$PLATFORM_CHART" --version "$chart_version" --namespace platform \
   --set tailscaleOperator.enabled=true --wait --timeout 10m
 verify_platform
 echo 'Platform and Tailscale operator deployments rolled out; verify the operator node in the Tailscale console.'

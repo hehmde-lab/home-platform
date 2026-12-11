@@ -14,11 +14,20 @@ Application repositories own their platform-consumption manifests and integratio
 services over Kubernetes networking, must not duplicate the shared database/object-store workloads, and never mount
 the platform data directories.
 
-For initial setup, obtain a trusted copy of this repository and run
-`sudo bash scripts/setup-home-platform.sh` as the Pi administrator.
-Each run prompts without echo for a GitHub fine-grained token with read-only
-Contents access to `hehmde-lab/home-platform`. The token is held only for that invocation; an organization owner
-may need to approve it. Setup fetches the latest `main`, reports and verifies the exact fetched commit, and
-continues from a checkout at `~/home-platform`. Each subsequent run fetches `main` again; local changes are never
-overwritten. The GitHub token is separate
-from the Tailscale token used by platform setup.
+For initial setup, obtain trusted copies of the scripts and run `sudo bash scripts/setup-home-platform.sh` on the
+initialized server. Setup installs the latest published private Home Platform chart. If Helm cannot already access
+the chart, it prompts for a GitHub username and a classic personal access token with `read:packages`; the token is
+stored base64-encoded, not encrypted, in root-only Helm registry configuration. Organization policy or SSO may also
+require authorization. The GitHub token is separate from the Tailscale token used by platform setup.
+
+To upgrade an existing platform release to the latest published chart without rerunning setup:
+
+```bash
+sudo env KUBECONFIG=/etc/rancher/k3s/k3s.yaml HELM_REGISTRY_CONFIG=/root/.config/helm/registry/config.json \
+  helm upgrade home-platform oci://ghcr.io/hehmde-lab/home-platform/charts/home-platform \
+  --namespace platform --reuse-values --wait --timeout 10m
+```
+
+This selects the latest successfully published chart, which can lag behind `main` if its publication is pending or
+fails. Helm does not encrypt its stored registry credential; protect the server account and rotate the token when
+needed. The upgrade is an explicit operator action and reuses the release's existing values.
