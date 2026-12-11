@@ -24,13 +24,14 @@ case "${1:-}" in
   *) echo 'Usage: sudo bash scripts/setup-home-platform.sh [--repository-commit <full-commit-id>]' >&2; exit 1 ;;
 esac
 [[ -r "$SCRIPT_DIR/setup-repository.sh" ]] || { echo 'Repository bootstrap script missing.' >&2; exit 1; }
+[[ -r "$SCRIPT_DIR/github-auth-git.py" ]] || { echo 'GitHub authentication helper missing.' >&2; exit 1; }
 current_dir=$(cd -- "$SCRIPT_DIR/.." && pwd -P)
 repo_ready=false
 if [[ $current_dir == "$repo_path" && ! -L $repo_path/.git && -d $repo_path/.git ]]; then
   if current_head=$(sudo -H -u "$SUDO_USER" git -C "$repo_path" rev-parse --verify 'HEAD^{commit}') &&
      current_origin=$(sudo -H -u "$SUDO_USER" git -C "$repo_path" remote get-url origin) &&
      current_status=$(sudo -H -u "$SUDO_USER" git -C "$repo_path" status --porcelain --untracked-files=all) &&
-     [[ $current_head == "$repo_commit" && $current_origin == 'git@github.com:hehmde-lab/home-platform.git' && -z $current_status ]] &&
+     [[ $current_head == "$repo_commit" && $current_origin == 'https://github.com/hehmde-lab/home-platform.git' && -z $current_status ]] &&
      sudo -H -u "$SUDO_USER" git -C "$repo_path" merge-base --is-ancestor "$repo_commit" refs/remotes/origin/main; then
     repo_ready=true
   fi
@@ -39,15 +40,18 @@ if ! $repo_ready; then
   # Keep both executing scripts stable while Git switches the checkout to another commit.
   exec bash -c '
     set -Eeuo pipefail
-    helper=$(mktemp)
-    trap '\''rm -f -- "$helper"'\'' EXIT
-    cp -- "$2" "$helper"
-    chmod 644 "$helper"
-    sudo -H -u "$1" bash "$helper" --checkout "$3"
-    rm -f -- "$helper"
+    helper_dir=$(mktemp -d)
+    trap '\''rm -f -- "$helper_dir/setup-repository.sh" "$helper_dir/github-auth-git.py"; rmdir -- "$helper_dir"'\'' EXIT
+    cp -- "$2" "$helper_dir/setup-repository.sh"
+    cp -- "$5" "$helper_dir/github-auth-git.py"
+    chmod 755 "$helper_dir"
+    chmod 644 "$helper_dir/setup-repository.sh" "$helper_dir/github-auth-git.py"
+    sudo -H -u "$1" bash "$helper_dir/setup-repository.sh" --checkout "$3"
+    rm -f -- "$helper_dir/setup-repository.sh" "$helper_dir/github-auth-git.py"
+    rmdir -- "$helper_dir"
     trap - EXIT
     exec bash "$4/scripts/setup-home-platform.sh" --repository-commit "$3"
-  ' _ "$SUDO_USER" "$SCRIPT_DIR/setup-repository.sh" "$repo_commit" "$repo_path"
+  ' _ "$SUDO_USER" "$SCRIPT_DIR/setup-repository.sh" "$repo_commit" "$repo_path" "$SCRIPT_DIR/github-auth-git.py"
 fi
 . "$SCRIPT_DIR/k3s-encryption-check.sh"
 CHART_DIR=$(cd -- "$SCRIPT_DIR/../helm/home-platform" && pwd)

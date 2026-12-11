@@ -24,7 +24,7 @@ class PlatformRepositoryTests(unittest.TestCase):
         self.stub('sudo', 'shift 3; "$@"')
         self.stub('git', '''case $3 in
           rev-parse) echo ''' + COMMIT + ''' ;;
-          remote) echo 'git@github.com:hehmde-lab/home-platform.git' ;;
+          remote) echo 'https://github.com/hehmde-lab/home-platform.git' ;;
           status|merge-base) true ;;
           *) exit 1 ;;
         esac''')
@@ -34,6 +34,7 @@ class PlatformRepositoryTests(unittest.TestCase):
         self.script.write_text(source, encoding='utf8')
         (self.root / 'staged/scripts/setup-repository.sh').write_text(
             'echo "helper $*"\n[[ ! ${TEST_FAIL:-} ]]\n', encoding='utf8')
+        (self.root / 'staged/scripts/github-auth-git.py').touch()
         (self.home / 'home-platform/scripts/setup-home-platform.sh').write_text(
             'echo "continued $*"\n', encoding='utf8')
 
@@ -75,6 +76,7 @@ class PlatformRepositoryTests(unittest.TestCase):
         (self.home / 'home-platform/.git').mkdir()
         shutil.copy(self.script, checkout_scripts / 'setup-home-platform.sh')
         (checkout_scripts / 'setup-repository.sh').write_text('echo "helper $*"\n', encoding='utf8')
+        (checkout_scripts / 'github-auth-git.py').touch()
         (checkout_scripts / 'k3s-encryption-check.sh').write_text('echo reached-cluster-check\nexit 42\n', encoding='utf8')
         self.script = checkout_scripts / 'setup-home-platform.sh'
         result = self.run_setup()

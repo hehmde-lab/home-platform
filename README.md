@@ -16,9 +16,9 @@ the platform data directories.
 
 For initial setup, obtain a trusted copy of this repository and run
 `sudo bash scripts/setup-home-platform.sh --repository-commit <full-commit-id>` as the Pi administrator.
-The script creates a dedicated GitHub deploy key if needed. If it cannot access the repository, register the
-displayed public key as a **read-only deploy key** in GitHub and rerun the same command; the private key stays in
-the Pi user's `.ssh` directory. Setup pins GitHub's SSH host key, verifies the requested commit is on `main`,
-and continues from a checkout at `~/home-platform`. Subsequent runs from that checkout can omit the commit to
-reuse its pinned version, or specify a reviewed commit to update it. Local changes are never overwritten.
-The GitHub key is separate from the Tailscale token used by platform setup.
+When a checkout or update is needed, setup prompts without echo for a GitHub fine-grained token with read-only
+Contents access to `hehmde-lab/home-platform`. The token is held only for that invocation; an organization owner
+may need to approve it. Setup verifies the requested commit is on `main` and continues from a checkout at
+`~/home-platform`. Subsequent runs from that clean checkout can omit the commit to reuse its pinned version,
+or specify a reviewed commit to update it. Local changes are never overwritten. The GitHub token is separate
+from the Tailscale token used by platform setup.
