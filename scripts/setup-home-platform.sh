@@ -7,51 +7,50 @@ umask 077
 [[ $EUID -eq 0 ]] || { echo 'Run as root (sudo bash scripts/setup-home-platform.sh).' >&2; exit 1; }
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 [[ -n ${SUDO_USER:-} && $SUDO_USER != root ]] || {
-  echo 'Run through sudo as the Pi administrator so its repository key stays in its home directory.' >&2; exit 1;
+  echo 'Run through sudo as the Pi administrator so its checkout stays in its home directory.' >&2; exit 1;
 }
 repo_home=$(getent passwd "$SUDO_USER" | cut -d: -f6)
 [[ $repo_home == /* && -d $repo_home ]] || { echo 'Cannot identify the Pi administrator home directory.' >&2; exit 1; }
 repo_path="$repo_home/home-platform"
 case "${1:-}" in
-  --repository-commit) [[ $# == 2 && $2 =~ ^[0-9a-f]{40}$ ]] || {
-    echo 'Supply the full, lowercase 40-character repository commit ID.' >&2; exit 1;
+  --verified-commit) [[ $# == 2 && $2 =~ ^[0-9a-f]{40}$ ]] || {
+    echo 'Invalid verified repository commit.' >&2; exit 1;
   }; repo_commit=$2 ;;
-  '')
-    [[ $# == 0 && $(cd -- "$SCRIPT_DIR/.." && pwd -P) == "$repo_path" ]] || {
-      echo 'First setup requires --repository-commit <full-commit-id>.' >&2; exit 1;
-    }
-    repo_commit=$(sudo -H -u "$SUDO_USER" git -C "$repo_path" rev-parse --verify 'HEAD^{commit}') ;;
-  *) echo 'Usage: sudo bash scripts/setup-home-platform.sh [--repository-commit <full-commit-id>]' >&2; exit 1 ;;
+  '') [[ $# == 0 ]] || { echo 'Unexpected arguments.' >&2; exit 1; } ;;
+  *) echo 'Usage: sudo bash scripts/setup-home-platform.sh' >&2; exit 1 ;;
 esac
 [[ -r "$SCRIPT_DIR/setup-repository.sh" ]] || { echo 'Repository bootstrap script missing.' >&2; exit 1; }
 [[ -r "$SCRIPT_DIR/github-auth-git.py" ]] || { echo 'GitHub authentication helper missing.' >&2; exit 1; }
 current_dir=$(cd -- "$SCRIPT_DIR/.." && pwd -P)
-repo_ready=false
-if [[ $current_dir == "$repo_path" && ! -L $repo_path/.git && -d $repo_path/.git ]]; then
-  if current_head=$(sudo -H -u "$SUDO_USER" git -C "$repo_path" rev-parse --verify 'HEAD^{commit}') &&
-     current_origin=$(sudo -H -u "$SUDO_USER" git -C "$repo_path" remote get-url origin) &&
-     current_status=$(sudo -H -u "$SUDO_USER" git -C "$repo_path" status --porcelain --untracked-files=all) &&
-     [[ $current_head == "$repo_commit" && $current_origin == 'https://github.com/hehmde-lab/home-platform.git' && -z $current_status ]] &&
-     sudo -H -u "$SUDO_USER" git -C "$repo_path" merge-base --is-ancestor "$repo_commit" refs/remotes/origin/main; then
-    repo_ready=true
+if [[ ${1:-} == --verified-commit ]]; then
+  repo_ready=false
+  if [[ $current_dir == "$repo_path" && ! -L $repo_path/.git && -d $repo_path/.git ]]; then
+    if current_head=$(sudo -H -u "$SUDO_USER" git -C "$repo_path" rev-parse --verify 'HEAD^{commit}') &&
+       current_origin=$(sudo -H -u "$SUDO_USER" git -C "$repo_path" remote get-url origin) &&
+       current_status=$(sudo -H -u "$SUDO_USER" git -C "$repo_path" status --porcelain --untracked-files=all) &&
+       current_main=$(sudo -H -u "$SUDO_USER" git -C "$repo_path" rev-parse --verify 'refs/remotes/origin/main^{commit}') &&
+       [[ $current_head == "$repo_commit" && $current_main == "$repo_commit" && $current_origin == 'https://github.com/hehmde-lab/home-platform.git' && -z $current_status ]]; then
+      repo_ready=true
+    fi
   fi
-fi
-if ! $repo_ready; then
+  $repo_ready || { echo 'Fetched checkout changed before setup; refusing to continue.' >&2; exit 1; }
+else
   # Keep both executing scripts stable while Git switches the checkout to another commit.
   exec bash -c '
     set -Eeuo pipefail
     helper_dir=$(mktemp -d)
     trap '\''rm -f -- "$helper_dir/setup-repository.sh" "$helper_dir/github-auth-git.py"; rmdir -- "$helper_dir"'\'' EXIT
     cp -- "$2" "$helper_dir/setup-repository.sh"
-    cp -- "$5" "$helper_dir/github-auth-git.py"
+    cp -- "$4" "$helper_dir/github-auth-git.py"
     chmod 755 "$helper_dir"
     chmod 644 "$helper_dir/setup-repository.sh" "$helper_dir/github-auth-git.py"
-    sudo -H -u "$1" bash "$helper_dir/setup-repository.sh" --checkout "$3"
+    sudo -H -u "$1" bash "$helper_dir/setup-repository.sh" --checkout
+    resolved=$(sudo -H -u "$1" git -C "$3" rev-parse --verify '\''HEAD^{commit}'\'')
     rm -f -- "$helper_dir/setup-repository.sh" "$helper_dir/github-auth-git.py"
     rmdir -- "$helper_dir"
     trap - EXIT
-    exec bash "$4/scripts/setup-home-platform.sh" --repository-commit "$3"
-  ' _ "$SUDO_USER" "$SCRIPT_DIR/setup-repository.sh" "$repo_commit" "$repo_path" "$SCRIPT_DIR/github-auth-git.py"
+    exec bash "$3/scripts/setup-home-platform.sh" --verified-commit "$resolved"
+  ' _ "$SUDO_USER" "$SCRIPT_DIR/setup-repository.sh" "$repo_path" "$SCRIPT_DIR/github-auth-git.py"
 fi
 . "$SCRIPT_DIR/k3s-encryption-check.sh"
 CHART_DIR=$(cd -- "$SCRIPT_DIR/../helm/home-platform" && pwd)

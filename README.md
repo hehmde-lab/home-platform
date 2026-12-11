@@ -15,10 +15,10 @@ services over Kubernetes networking, must not duplicate the shared database/obje
 the platform data directories.
 
 For initial setup, obtain a trusted copy of this repository and run
-`sudo bash scripts/setup-home-platform.sh --repository-commit <full-commit-id>` as the Pi administrator.
-When a checkout or update is needed, setup prompts without echo for a GitHub fine-grained token with read-only
+`sudo bash scripts/setup-home-platform.sh` as the Pi administrator.
+Each run prompts without echo for a GitHub fine-grained token with read-only
 Contents access to `hehmde-lab/home-platform`. The token is held only for that invocation; an organization owner
-may need to approve it. Setup verifies the requested commit is on `main` and continues from a checkout at
-`~/home-platform`. Subsequent runs from that clean checkout can omit the commit to reuse its pinned version,
-or specify a reviewed commit to update it. Local changes are never overwritten. The GitHub token is separate
+may need to approve it. Setup fetches the latest `main`, reports and verifies the exact fetched commit, and
+continues from a checkout at `~/home-platform`. Each subsequent run fetches `main` again; local changes are never
+overwritten. The GitHub token is separate
 from the Tailscale token used by platform setup.

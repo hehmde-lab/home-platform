@@ -1,4 +1,4 @@
-"""Verify that platform setup bootstraps the pinned repository before cluster changes."""
+"""Verify that setup fetches main once and executes only the fetched checkout."""
 import os
 import shutil
 import subprocess
@@ -23,7 +23,7 @@ class PlatformRepositoryTests(unittest.TestCase):
         self.stub('getent', 'echo "hehmde:x:1000:1000::$TEST_HOME:/bin/bash"')
         self.stub('sudo', 'shift 3; "$@"')
         self.stub('git', '''case $3 in
-          rev-parse) echo ''' + COMMIT + ''' ;;
+          rev-parse) if [[ ${TEST_MISMATCH:-} && $5 == refs/remotes/* ]]; then printf '%040d\\n' 0; else echo ''' + COMMIT + '''; fi ;;
           remote) echo 'https://github.com/hehmde-lab/home-platform.git' ;;
           status|merge-base) true ;;
           *) exit 1 ;;
@@ -54,24 +54,24 @@ class PlatformRepositoryTests(unittest.TestCase):
         return subprocess.run([BASH, '-c', prefix + 'export TEST_HOME PATH="$TEST_BIN:$PATH"; bash "$@"',
                                '_', self.script.as_posix(), *args], env=env, capture_output=True, text=True)
 
-    def test_first_setup_requires_explicit_pin(self):
-        result = self.run_setup()
+    def test_old_pin_argument_is_rejected(self):
+        result = self.run_setup('--repository-commit', COMMIT)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('First setup requires --repository-commit', result.stderr)
+        self.assertIn('Usage:', result.stderr)
         self.assertNotIn('helper ', result.stdout)
 
-    def test_bootstraps_then_continues_from_pinned_checkout(self):
-        result = self.run_setup('--repository-commit', COMMIT)
+    def test_bootstraps_then_continues_from_fetched_checkout(self):
+        result = self.run_setup()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('helper --checkout ' + COMMIT, result.stdout)
-        self.assertIn('continued --repository-commit ' + COMMIT, result.stdout)
+        self.assertIn('helper --checkout', result.stdout)
+        self.assertIn('continued --verified-commit ' + COMMIT, result.stdout)
 
     def test_bootstrap_failure_stops_before_platform_setup(self):
-        result = self.run_setup('--repository-commit', COMMIT, TEST_FAIL='1')
+        result = self.run_setup(TEST_FAIL='1')
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn('continued ', result.stdout)
 
-    def test_resume_uses_current_pin_without_recursing(self):
+    def test_normal_rerun_fetches_once_and_does_not_recurse(self):
         checkout_scripts = self.home / 'home-platform/scripts'
         (self.home / 'home-platform/.git').mkdir()
         shutil.copy(self.script, checkout_scripts / 'setup-home-platform.sh')
@@ -81,8 +81,20 @@ class PlatformRepositoryTests(unittest.TestCase):
         self.script = checkout_scripts / 'setup-home-platform.sh'
         result = self.run_setup()
         self.assertEqual(result.returncode, 42, result.stderr)
-        self.assertNotIn('helper --checkout', result.stdout)
+        self.assertEqual(result.stdout.count('helper --checkout'), 1)
         self.assertIn('reached-cluster-check', result.stdout)
+
+    def test_internal_guard_rejects_changed_main_ref(self):
+        checkout_scripts = self.home / 'home-platform/scripts'
+        (self.home / 'home-platform/.git').mkdir()
+        shutil.copy(self.script, checkout_scripts / 'setup-home-platform.sh')
+        (checkout_scripts / 'setup-repository.sh').write_text('echo should-not-run\n', encoding='utf8')
+        (checkout_scripts / 'github-auth-git.py').touch()
+        self.script = checkout_scripts / 'setup-home-platform.sh'
+        result = self.run_setup('--verified-commit', COMMIT, TEST_MISMATCH='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Fetched checkout changed', result.stderr)
+        self.assertNotIn('should-not-run', result.stdout)
 
 
 if __name__ == '__main__':

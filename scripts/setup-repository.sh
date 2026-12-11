@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Create or update a commit-pinned checkout with an ephemeral read-only GitHub token.
+# Update the checkout to the fetched main commit using an ephemeral read-only token.
 set -Eeuo pipefail
 set +x
 umask 077
 
 [[ $EUID -ne 0 ]] || { echo 'Run as the Pi administrator, without sudo.' >&2; exit 1; }
 [[ ${HOME:-} == /* ]] || { echo 'A valid home directory is required.' >&2; exit 1; }
-[[ ${1:-} == --checkout && $# == 2 && $2 =~ ^[0-9a-f]{40}$ ]] || {
-  echo 'Usage: bash scripts/setup-repository.sh --checkout <full-commit-id>' >&2; exit 1;
+[[ ${1:-} == --checkout && $# == 1 ]] || {
+  echo 'Usage: bash scripts/setup-repository.sh --checkout' >&2; exit 1;
 }
 for tool in git python3; do
   command -v "$tool" >/dev/null || { echo "Missing prerequisite: $tool" >&2; exit 1; }
@@ -28,11 +28,6 @@ if [[ -e $checkout ]]; then
     echo 'Cannot inspect checkout status; refusing to proceed.' >&2; exit 1;
   }
   [[ -z $status ]] || { echo 'Checkout has local changes; refusing to overwrite them.' >&2; exit 1; }
-  if [[ $(git -C "$checkout" rev-parse HEAD) == "$2" ]] &&
-     git -C "$checkout" merge-base --is-ancestor "$2" refs/remotes/origin/main; then
-    echo "Home Platform checkout already matches commit $2."
-    exit 0
-  fi
 fi
 
 [[ -t 0 ]] || { echo 'A terminal is required for the GitHub read-only token.' >&2; exit 1; }
@@ -49,14 +44,12 @@ if [[ ! -e $checkout ]]; then
     echo 'Cannot clone the repository. Check the token, its repository permission, and organization approval.' >&2; exit 1;
   }
 fi
-run_authenticated_git -C "$checkout" fetch --no-tags origin main || {
+run_authenticated_git -C "$checkout" fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main' || {
   echo 'Cannot fetch the repository. Check the token, its repository permission, and organization approval.' >&2; exit 1;
 }
 unset token
-git -C "$checkout" cat-file -e "$2^{commit}"
-git -C "$checkout" merge-base --is-ancestor "$2" refs/remotes/origin/main || {
-  echo 'Requested commit is not on the fetched main branch.' >&2; exit 1;
-}
-git -C "$checkout" switch --detach "$2"
-[[ $(git -C "$checkout" rev-parse HEAD) == "$2" ]] || { echo 'Checkout verification failed.' >&2; exit 1; }
-echo "Home Platform checkout is ready at $checkout, commit $2."
+latest=$(git -C "$checkout" rev-parse --verify 'refs/remotes/origin/main^{commit}')
+[[ $latest =~ ^[0-9a-f]{40}$ ]] || { echo 'Fetched main commit is invalid.' >&2; exit 1; }
+git -C "$checkout" switch --detach "$latest"
+[[ $(git -C "$checkout" rev-parse HEAD) == "$latest" ]] || { echo 'Checkout verification failed.' >&2; exit 1; }
+echo "Home Platform checkout is ready at $checkout, commit $latest."

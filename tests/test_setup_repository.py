@@ -1,4 +1,4 @@
-"""Test pinned checkout and ephemeral Git credentials without network access."""
+"""Test latest-main checkout and ephemeral Git credentials without network access."""
 import os
 import base64
 import http.server
@@ -35,7 +35,7 @@ class RepositorySetupTests(unittest.TestCase):
           remote) echo 'https://github.com/hehmde-lab/home-platform.git' ;;
           status) [[ ${TEST_DIRTY:-} ]] && echo '?? file'; true ;;
           merge-base) [[ ! ${TEST_NOT_ANCESTOR:-} ]] ;;
-          rev-parse) printf '%s\\n' "$TEST_COMMIT" ;;
+          rev-parse) if [[ ${TEST_INVALID_REF:-} ]]; then echo invalid; else printf '%s\\n' "$TEST_COMMIT"; fi ;;
         esac''')
         self.script = Path(self.tmp.name) / 'setup-repository.sh'
         (Path(self.tmp.name) / 'github-auth-git.py').touch()
@@ -63,33 +63,68 @@ class RepositorySetupTests(unittest.TestCase):
         result.stderr = result.stderr.decode()
         return result
 
-    def test_invalid_pin_does_not_prompt_or_call_git(self):
-        self.assertNotEqual(self.run_script('--checkout', 'main').returncode, 0)
+    def test_extra_argument_does_not_prompt_or_call_git(self):
+        self.assertNotEqual(self.run_script('--checkout', COMMIT).returncode, 0)
         self.assertFalse(self.trace.exists())
 
     def test_checkout_token_stays_out_of_output_environment_and_arguments(self):
-        result = self.run_script('--checkout', COMMIT)
+        result = self.run_script('--checkout')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         trace = self.trace.read_text()
         self.assertIn('switch --detach ' + COMMIT, trace)
         self.assertNotIn('test-token', trace + result.stdout + result.stderr)
 
-    def test_clean_existing_checkout_needs_no_token_and_dirty_checkout_stops(self):
-        self.assertEqual(self.run_script('--checkout', COMMIT).returncode, 0)
+    def test_existing_checkout_fetches_again_and_dirty_checkout_stops(self):
+        self.assertEqual(self.run_script('--checkout').returncode, 0)
         self.trace.unlink()
-        self.assertEqual(self.run_script('--checkout', COMMIT).returncode, 0)
-        self.assertNotIn('fetch', self.trace.read_text())
+        self.assertEqual(self.run_script('--checkout').returncode, 0)
+        self.assertIn('fetch', self.trace.read_text())
         self.trace.unlink()
-        result = self.run_script('--checkout', COMMIT, TEST_DIRTY='1')
+        result = self.run_script('--checkout', TEST_DIRTY='1')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('local changes', result.stderr)
         self.assertNotIn('fetch', self.trace.read_text())
 
-    def test_commit_outside_main_is_rejected(self):
-        result = self.run_script('--checkout', COMMIT, TEST_NOT_ANCESTOR='1')
+    def test_invalid_fetched_main_is_rejected(self):
+        result = self.run_script('--checkout', TEST_INVALID_REF='1')
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('not on the fetched main branch', result.stderr)
+        self.assertIn('Fetched main commit is invalid', result.stderr)
         self.assertNotIn('switch --detach', self.trace.read_text())
+
+    @unittest.skipIf(os.name == 'nt', 'Runs against a local Linux Git remote')
+    def test_real_git_updates_to_new_main_and_preserves_dirty_checkout(self):
+        (self.bin / 'git').unlink()
+        source = Path(self.tmp.name) / 'source'
+        bare = Path(self.tmp.name) / 'origin.git'
+        source.mkdir()
+        def git(*args, cwd=None):
+            return subprocess.run(['git', *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+        git('init', '-b', 'main', cwd=source)
+        git('config', 'user.name', 'Test', cwd=source)
+        git('config', 'user.email', 'test@example.invalid', cwd=source)
+        (source / 'file').write_text('one')
+        git('add', 'file', cwd=source)
+        git('commit', '-m', 'one', cwd=source)
+        git('clone', '--bare', str(source), str(bare))
+        script = self.script.read_text(encoding='utf8').replace(
+            'https://github.com/hehmde-lab/home-platform.git', str(bare))
+        self.script.write_text(script, encoding='utf8')
+        first = git('rev-parse', 'HEAD', cwd=source)
+        result = self.run_script('--checkout')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        checkout = self.home / 'home-platform'
+        self.assertEqual(git('rev-parse', 'HEAD', cwd=checkout), first)
+        (source / 'file').write_text('two')
+        git('commit', '-am', 'two', cwd=source)
+        git('push', str(bare), 'main', cwd=source)
+        second = git('rev-parse', 'HEAD', cwd=source)
+        result = self.run_script('--checkout')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(git('rev-parse', 'HEAD', cwd=checkout), second)
+        (checkout / 'file').write_text('local edit')
+        result = self.run_script('--checkout')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((checkout / 'file').read_text(), 'local edit')
 
     def test_real_git_askpass_receives_inherited_fd(self):
         if not hasattr(os, 'memfd_create'):
