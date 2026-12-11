@@ -4,11 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - 'helm/**'
-      - 'tests/fixtures/application-publish-values.yaml'
-      - '.github/scripts/publish-chart.sh'
-      - '.github/scripts/chart-package-privacy.py'
-      - '.github/workflows/publish-application-chart.yml'
+      - 'helm/application/**'
   workflow_dispatch:
 
 permissions:

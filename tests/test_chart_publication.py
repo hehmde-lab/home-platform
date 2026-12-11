@@ -32,11 +32,11 @@ class ChartPublicationTests(unittest.TestCase):
                 self.assertEqual(metadata['appVersion'], 'a' * 40)
                 self.assertEqual(metadata['sources'][0], 'https://github.com/hehmde-lab/home-platform')
 
-    def test_separate_main_workflows_watch_every_helm_change(self):
+    def test_separate_main_workflows_watch_only_their_chart(self):
         for chart in ('home-platform', 'application'):
             filename = 'publish-platform-chart.yml' if chart == 'home-platform' else 'publish-application-chart.yml'
             workflow = yaml.safe_load((ROOT / '.github/workflows' / filename).read_text(encoding='utf8'))
-            self.assertIn('helm/**', workflow[True]['push']['paths'])
+            self.assertEqual(workflow[True]['push']['paths'], [f'helm/{chart}/**'])
             self.assertEqual(workflow[True]['push']['branches'], ['main'])
             self.assertIn('workflow_dispatch', workflow[True])
             self.assertEqual(workflow['permissions'], {'contents': 'read', 'packages': 'write'})
