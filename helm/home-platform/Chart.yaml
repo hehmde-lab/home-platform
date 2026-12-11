@@ -1,6 +1,7 @@
 apiVersion: v2
 name: home-platform
 description: Shared MySQL, Silo, retained local storage, network policy, and ingress for family services
+sources: [https://github.com/hehmde-lab/home-platform]
 type: application
 version: 0.1.0
 appVersion: "2026.07.18"

@@ -1,0 +1,7 @@
+infrastructure:
+  name: demo
+  namespace: demo
+  credentialsSecretName: demo-secret
+  provisionerServiceAccountName: demo-provisioner
+  database: { enabled: true, name: demo, username: demo, collation: utf8mb4_0900_ai_ci, clientPodSelectors: [{ app: backend }] }
+  media: { enabled: true, bucket: demo-media, policyName: demo-media, quota: 1GiB, clientPodSelectors: [{ app: backend }, { app: frontend }] }

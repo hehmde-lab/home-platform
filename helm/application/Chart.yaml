@@ -1,5 +1,6 @@
 apiVersion: v2
 name: application
 description: Generic application workloads, configuration and routes
+sources: [https://github.com/hehmde-lab/home-platform]
 type: application
 version: 0.1.0

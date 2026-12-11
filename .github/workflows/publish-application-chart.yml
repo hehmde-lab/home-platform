@@ -1,0 +1,43 @@
+name: Publish application Helm chart
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'helm/**'
+      - 'tests/fixtures/application-publish-values.yaml'
+      - '.github/scripts/publish-chart.sh'
+      - '.github/scripts/chart-package-privacy.py'
+      - '.github/workflows/publish-application-chart.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install pinned Helm
+        env:
+          HELM_SHA256: d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/helm.tar.gz"
+          curl -fsSL https://get.helm.sh/helm-v4.3.2-linux-amd64.tar.gz -o "$archive"
+          printf '%s  %s\n' "$HELM_SHA256" "$archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP" linux-amd64/helm
+          echo "$RUNNER_TEMP/linux-amd64" >> "$GITHUB_PATH"
+      - name: Validate application chart
+        run: |
+          set -euo pipefail
+          helm lint helm/application
+          helm template demo helm/application --namespace demo -f tests/fixtures/application-publish-values.yaml > /dev/null
+      - name: Publish private application chart
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHART_NAME: application
+        run: bash .github/scripts/publish-chart.sh
