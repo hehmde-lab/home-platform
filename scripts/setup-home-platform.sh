@@ -6,9 +6,7 @@ set +x
 umask 077
 
 [[ $EUID -eq 0 ]] || { echo 'Run as root (sudo bash scripts/setup-home-platform.sh).' >&2; exit 1; }
-[[ $# == 0 || ( $# == 1 && $1 == --configure-platform-administrator ) ]] || {
-  echo 'Usage: sudo bash scripts/setup-home-platform.sh [--configure-platform-administrator]' >&2; exit 1;
-}
+[[ $# == 0 ]] || { echo 'Usage: sudo bash scripts/setup-home-platform.sh' >&2; exit 1; }
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 . "$SCRIPT_DIR/k3s-encryption-check.sh"
 [[ -r "$SCRIPT_DIR/tailscale-bootstrap.py" ]] || { echo 'Tailscale bootstrap script missing.' >&2; exit 1; }
@@ -21,41 +19,6 @@ for executable in helm kubectl k3s openssl python3; do
 done
 require_k3s_secretbox
 kubectl get nodes >/dev/null
-
-if [[ ${1:-} == --configure-platform-administrator ]]; then
-  kubectl -n platform get deployment platform-authentik-server >/dev/null || {
-    echo 'Initialize authentik and verify the administrator UID first.' >&2; exit 1;
-  }
-  kubectl -n platform rollout status deployment/platform-authentik-server --timeout=30s >/dev/null || {
-    echo 'Authentik is not ready; complete its initialization first.' >&2; exit 1;
-  }
-  policy_failure=$(kubectl get validatingadmissionpolicy platform-protect-bootstrap -o jsonpath='{.spec.failurePolicy}') || {
-    echo 'Platform bootstrap admission policy is missing; update the platform chart first.' >&2; exit 1;
-  }
-  binding_rule=$(kubectl get validatingadmissionpolicybinding platform-protect-bootstrap -o jsonpath='{.spec.policyName}{" "}{.spec.validationActions[*]}') || {
-    echo 'Platform bootstrap admission binding is missing; update the platform chart first.' >&2; exit 1;
-  }
-  [[ $policy_failure == Fail && " $binding_rule " == *' platform-protect-bootstrap '* && " $binding_rule " == *' Deny '* ]] || {
-    echo 'Platform bootstrap admission must fail closed and deny violations.' >&2; exit 1;
-  }
-  bootstrap_config=$(kubectl -n platform get configmap platform-bootstrap --ignore-not-found -o json) || {
-    echo 'Cannot inspect existing platform administrator configuration.' >&2; exit 1;
-  }
-  if [[ -n $bootstrap_config ]]; then
-    administrator_uid=$(python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("data", {}).get("administratorSubject", "") if d.get("immutable") is True else "")' <<<"$bootstrap_config") || exit 1
-    [[ $administrator_uid =~ ^[0-9a-f]{64}$ ]] || { echo 'Existing platform bootstrap configuration is invalid or mutable; recover it explicitly.' >&2; exit 1; }
-    echo 'Platform administrator identity is already configured; existing identity was preserved.'
-    exit 0
-  fi
-  [[ -t 0 ]] || { echo 'A terminal is required to configure the platform administrator.' >&2; exit 1; }
-  echo 'Enter the verified authentik UID of the platform administrator.'
-  read -r -p 'Authentik UID (64 lowercase hexadecimal characters): ' administrator_uid
-  [[ $administrator_uid =~ ^[0-9a-f]{64}$ ]] || { echo 'Invalid authentik UID.' >&2; exit 1; }
-  printf '{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"platform-bootstrap","namespace":"platform"},"immutable":true,"data":{"administratorSubject":"%s"}}' "$administrator_uid" | kubectl create -f - >/dev/null
-  echo 'Platform administrator identity configured.'
-
-  exit 0
-fi
 
 for path in /root/.config /root/.config/helm /root/.config/helm/registry "$HELM_REGISTRY_CONFIG"; do
   [[ ! -L $path ]] || { echo "Refusing symlinked Helm config path: $path" >&2; exit 1; }

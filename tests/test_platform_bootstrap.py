@@ -20,11 +20,12 @@ class FakeApi(http.server.BaseHTTPRequestHandler):
         path = urllib.parse.urlsplit(self.path).path
         def resource(name, kind):
             return {'name': name, 'singularName': '', 'namespaced': True, 'kind': kind, 'verbs': ['get', 'list']}
-        resources = [resource('configmaps', 'ConfigMap'), resource('serviceaccounts', 'ServiceAccount'), resource('services', 'Service')]
-        groups = ['apps', 'batch', 'rbac.authorization.k8s.io', 'networking.k8s.io', 'admissionregistration.k8s.io']
+        resources = [resource('configmaps', 'ConfigMap'), resource('serviceaccounts', 'ServiceAccount'), resource('services', 'Service'), resource('persistentvolumeclaims', 'PersistentVolumeClaim'), dict(resource('persistentvolumes', 'PersistentVolume'), namespaced=False)]
+        groups = ['apps', 'batch', 'rbac.authorization.k8s.io', 'networking.k8s.io', 'admissionregistration.k8s.io', 'storage.k8s.io']
         kinds = {'apps': [resource('deployments', 'Deployment')], 'batch': [resource('jobs', 'Job')],
                  'rbac.authorization.k8s.io': [resource('roles', 'Role'), resource('rolebindings', 'RoleBinding')],
                  'networking.k8s.io': [resource('networkpolicies', 'NetworkPolicy')],
+                 'storage.k8s.io': [dict(resource('storageclasses', 'StorageClass'), namespaced=False)],
                  'admissionregistration.k8s.io': [dict(resource('validatingadmissionpolicies', 'ValidatingAdmissionPolicy'), namespaced=False), dict(resource('validatingadmissionpolicybindings', 'ValidatingAdmissionPolicyBinding'), namespaced=False)]}
         docs = {'/version': {'major': '1', 'minor': '36', 'gitVersion': 'v1.36.1'},
                 '/api': {'kind': 'APIVersions', 'versions': ['v1']},
@@ -32,8 +33,8 @@ class FakeApi(http.server.BaseHTTPRequestHandler):
                 '/api/v1': {'kind': 'APIResourceList', 'apiVersion': 'v1', 'groupVersion': 'v1', 'resources': resources},
                 '/api/v1/namespaces/platform/configmaps/platform-bootstrap': self.bootstrap}
         docs.update({f'/apis/{g}/v1': {'kind': 'APIResourceList', 'apiVersion': 'v1', 'groupVersion': g + '/v1', 'resources': kinds[g]} for g in groups})
-        docs['/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicies/platform-protect-bootstrap'] = {'apiVersion': 'admissionregistration.k8s.io/v1', 'kind': 'ValidatingAdmissionPolicy', 'metadata': {'name': 'platform-protect-bootstrap'}, 'spec': {'failurePolicy': 'Fail'}}
-        docs['/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/platform-protect-bootstrap'] = {'apiVersion': 'admissionregistration.k8s.io/v1', 'kind': 'ValidatingAdmissionPolicyBinding', 'metadata': {'name': 'platform-protect-bootstrap'}, 'spec': {'policyName': 'platform-protect-bootstrap', 'validationActions': ['Deny']}}
+        docs['/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicies/platform-protect-bootstrap'] = {'apiVersion': 'admissionregistration.k8s.io/v1', 'kind': 'ValidatingAdmissionPolicy', 'metadata': {'name': 'platform-protect-bootstrap', 'labels': {'app.kubernetes.io/managed-by': 'Helm'}, 'annotations': {'meta.helm.sh/release-name': 'home-platform', 'meta.helm.sh/release-namespace': 'platform'}}, 'spec': {'failurePolicy': 'Fail'}}
+        docs['/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/platform-protect-bootstrap'] = {'apiVersion': 'admissionregistration.k8s.io/v1', 'kind': 'ValidatingAdmissionPolicyBinding', 'metadata': {'name': 'platform-protect-bootstrap', 'labels': {'app.kubernetes.io/managed-by': 'Helm'}, 'annotations': {'meta.helm.sh/release-name': 'home-platform', 'meta.helm.sh/release-namespace': 'platform'}}, 'spec': {'policyName': 'platform-protect-bootstrap', 'validationActions': ['Deny']}}
         if not self.binding_enabled:
             docs.pop('/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/platform-protect-bootstrap', None)
         body = docs.get(path)

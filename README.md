@@ -20,12 +20,25 @@ the chart, it prompts for a GitHub username and a classic personal access token 
 stored base64-encoded, not encrypted, in root-only Helm registry configuration. Organization policy or SSO may also
 require authorization. The GitHub token is separate from the Tailscale token used by platform setup.
 
-After the experimental authentik service has been initialized, run
-`sudo bash scripts/setup-home-platform.sh --configure-platform-administrator` to record the verified platform
-administrator's authentik UID (64 lowercase hexadecimal characters). The script validates the format but does not
-verify the identity. It creates an immutable `platform/platform-bootstrap` ConfigMap and preserves a valid existing
-configuration on rerun. The experimental gateway must meet the security and integration requirements in
-`helm/home-platform/AUTHORIZATION.md` before exposure.
+After the experimental authentik service has been initialized, obtain and verify the platform administrator's
+64-character lowercase authentik UID. Set the non-secret `platformBootstrap.administratorSubject` Helm value in
+an operator-controlled values file and upgrade the platform release. The chart creates the immutable
+`platform/platform-bootstrap` ConfigMap. An empty value leaves bootstrap unconfigured, so applications opting in
+cannot deploy until the UID is set. The chart validates format, not the selected identity or its group membership.
+Existing standalone `platform-bootstrap` ConfigMaps created by older setup scripts are not adopted automatically;
+retain them and rehearse an explicit Helm ownership migration before upgrading. Do not use Helm's chart-wide
+`--take-ownership` for this migration: it can adopt other conflicting resources.
+
+With the platform chart and its admission policy already installed, configure the UID interactively:
+
+```bash
+read -r -p 'Verified authentik administrator UID: ' platform_administrator_uid
+sudo env KUBECONFIG=/etc/rancher/k3s/k3s.yaml HELM_REGISTRY_CONFIG=/root/.config/helm/registry/config.json \
+  helm upgrade home-platform oci://ghcr.io/hehmde-lab/home-platform/charts/home-platform \
+  --namespace platform --reuse-values --set-string "platformBootstrap.administratorSubject=$platform_administrator_uid" \
+  --wait --timeout 10m
+unset platform_administrator_uid
+```
 
 An application opts in by setting `platformBootstrap.enabled: true` in the generic application chart and
 reading `platform-bootstrap` / `administratorSubject` from its own namespace. An administrator must install or
@@ -37,10 +50,11 @@ Kubernetes workload creation, modification and exec must also be restricted wher
 identity, because a user who can alter its workload can bypass its environment configuration. Verify all controls
 on the actual cluster before relying on the boundary.
 
-The setup phase never changes an existing valid administrator identity. Changing or recovering an identity is an
-explicit administrator operation: protect the existing state, delete and recreate the immutable source and each
-replica with the verified UID, then restart or upgrade dependent workloads. Plan for temporary unavailability;
-identity changes do not migrate existing application data or grants automatically.
+The chart rejects changing or removing an existing administrator UID and marks the source ConfigMap for retention.
+Changing or recovering an identity requires an administrator-led, tested recovery procedure for the immutable source,
+application replicas and dependent workloads. Plan for temporary unavailability; identity changes do not migrate
+existing application data or grants automatically. Protect the retained identity and verify recovery before uninstall,
+rollback or replacement.
 
 To upgrade an existing platform release to the latest published chart without rerunning setup:
 

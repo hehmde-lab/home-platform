@@ -6,6 +6,10 @@ tailscaleOperator:
   enabled: false
   version: 1.106.4
 
+# Non-secret authentik UID; configure after the administrator account exists.
+platformBootstrap:
+  administratorSubject: ""
+
 nameOverride: ""
 fullnameOverride: ""
 platform:
