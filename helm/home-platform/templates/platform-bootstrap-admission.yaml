@@ -1,0 +1,26 @@
+{{- if not .Values.authorization.gatewayAdminGroups }}{{ fail "platform administrator groups are required" }}{{ end }}
+{{- range .Values.authorization.gatewayAdminGroups }}{{- if not . }}{{ fail "platform administrator group must not be empty" }}{{ end }}{{- end }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: { name: platform-protect-bootstrap }
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [configmaps]
+  matchConditions:
+    - name: reserved-name
+      expression: "(request.operation == 'DELETE' ? oldObject.metadata.name : object.metadata.name) == 'platform-bootstrap'"
+  validations:
+    - expression: {{ printf "request.userInfo.groups.exists(g, g in %s)" (toJson .Values.authorization.gatewayAdminGroups) | quote }}
+      message: Only platform administrators may change platform bootstrap identity
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: { name: platform-protect-bootstrap }
+spec:
+  policyName: platform-protect-bootstrap
+  validationActions: [Deny]

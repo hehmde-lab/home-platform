@@ -1,0 +1,24 @@
+{{- if hasKey .Values.configMaps "platform-bootstrap" }}{{ fail "platform-bootstrap is reserved for the platform" }}{{ end }}
+{{- if hasKey .Values.platformBootstrap "administratorSubject" }}{{ fail "platform administrator subject must come from platform configuration" }}{{ end }}
+{{- if .Values.platformBootstrap.enabled }}
+{{- if ne .Values.platform.namespace "platform" }}{{ fail "platformBootstrap requires the platform namespace" }}{{ end }}
+{{- if eq .Release.Namespace "platform" }}{{ fail "application bootstrap must use an application namespace" }}{{ end }}
+{{- $policy := lookup "admissionregistration.k8s.io/v1" "ValidatingAdmissionPolicy" "" "platform-protect-bootstrap" }}
+{{- $binding := lookup "admissionregistration.k8s.io/v1" "ValidatingAdmissionPolicyBinding" "" "platform-protect-bootstrap" }}
+{{- if or (not $policy) (not $binding) }}{{ fail "platform bootstrap admission protection is unavailable" }}{{ end }}
+{{- if ne ($policy.spec.failurePolicy | default "") "Fail" }}{{ fail "platform bootstrap admission policy must fail closed" }}{{ end }}
+{{- if or (ne ($binding.spec.policyName | default "") "platform-protect-bootstrap") (not (has "Deny" ($binding.spec.validationActions | default list))) }}{{ fail "platform bootstrap admission binding must deny violations" }}{{ end }}
+{{- $bootstrap := lookup "v1" "ConfigMap" "platform" "platform-bootstrap" }}
+{{- if not $bootstrap }}{{ fail "platform administrator configuration is unavailable; install using a platform administrator connection" }}{{ end }}
+{{- if not $bootstrap.immutable }}{{ fail "platform administrator configuration must be immutable" }}{{ end }}
+{{- $subject := required "platform administrator subject is required" (index $bootstrap.data "administratorSubject") }}
+{{- if not (regexMatch "^[0-9a-f]{64}$" $subject) }}{{ fail "invalid platform administrator subject" }}{{ end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: platform-bootstrap
+  namespace: {{ .Release.Namespace }}
+immutable: true
+data:
+  administratorSubject: {{ $subject | quote }}
+{{- end }}

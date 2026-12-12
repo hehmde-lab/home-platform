@@ -167,7 +167,7 @@ class GatewayChartTest(unittest.TestCase):
                                 check=True, capture_output=True, text=True).stdout
         resources = [r for r in yaml.safe_load_all(output) if r]
         self.assertFalse(any(r['metadata']['name'] == 'platform-authelia' for r in resources))
-        self.assertFalse(any(r['kind'] == 'ValidatingAdmissionPolicy' for r in resources))
+        self.assertEqual([r['metadata']['name'] for r in resources if r['kind'] == 'ValidatingAdmissionPolicy'], ['platform-protect-bootstrap'])
 
     def test_mismatched_platform_contract_fails_closed(self):
         for override in ('platform.namespace.name=other', 'mysql.name=other',

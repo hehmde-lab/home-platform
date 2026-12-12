@@ -40,8 +40,10 @@ class SetupOciTests(unittest.TestCase):
             echo '{"info":{"status":"deployed"}}' ;;
         esac''')
         self.stub('kubectl', '''echo "kubectl $*" >> "$TRACE"
-        if [[ $* == *'get namespace gugum'* && ${TEST_OWNER_NAMESPACE:-} ]]; then echo namespace/gugum; fi
-        if [[ $* == *'get configmap gugum-bootstrap-owner'* && ${TEST_OWNER_EXISTING:-} ]]; then echo '{"data":{"subject":"'"$TEST_OWNER_EXISTING"'"}}'; fi
+        if [[ $* == *'get validatingadmissionpolicy platform-protect-bootstrap'* ]]; then [[ ${TEST_NO_GUARD:-} ]] && exit 1; echo Fail; fi
+        if [[ $* == *'get validatingadmissionpolicybinding platform-protect-bootstrap'* ]]; then echo 'platform-protect-bootstrap Deny'; fi
+        if [[ $* == *'get configmap platform-bootstrap'* && ${TEST_OWNER_EXISTING:-} ]]; then echo '{"immutable":true,"data":{"administratorSubject":"'"$TEST_OWNER_EXISTING"'"}}'; fi
+        if [[ $* == 'create -f -' ]]; then cat > "$OWNER_JSON"; fi
         if [[ $* == *'get deployment platform-authentik-server'* && ${TEST_AUTHENTIK_MISSING:-} ]]; then exit 1; fi
         if [[ $* == *'rollout status deployment/platform-authentik-server'* && ${TEST_AUTHENTIK_UNREADY:-} ]]; then exit 1; fi
         if [[ $* == *'get configmap home-platform-fresh-install'* ]]; then
@@ -49,7 +51,7 @@ class SetupOciTests(unittest.TestCase):
         fi
         if [[ $* == *'get deployment operator'* ]]; then echo deployment/operator; fi
         exit 0''')
-        self.stub('python3', '''if [[ $1 == -c ]]; then [[ ${TEST_OWNER_EXISTING:-} ]] && echo "$TEST_OWNER_EXISTING"; exit 0; fi
+        self.stub('python3', '''if [[ $1 == -c ]]; then [[ ${TEST_OWNER_EXISTING:-} && ! ${TEST_OWNER_MUTABLE:-} ]] && echo "$TEST_OWNER_EXISTING"; exit 0; fi
         echo 'tailscale bootstrap' >> "$TRACE"''')
         self.stub('openssl', 'printf abcdef0123456789')
         self.stub('k3s', 'exit 0')
@@ -75,7 +77,7 @@ class SetupOciTests(unittest.TestCase):
 
     def run_setup(self, args=(), input_text="tester\ntest-token\n", **extra):
         env = dict(os.environ, TEST_BIN=(self.root / 'bin').as_posix(), TRACE=self.trace.as_posix(),
-                   AUTH_FILE=self.auth.as_posix(), **extra)
+                   AUTH_FILE=self.auth.as_posix(), OWNER_JSON=(self.root / "owner.json").as_posix(), **extra)
         prefix = 'TEST_BIN=$(cygpath -u "$TEST_BIN"); ' if os.name == 'nt' else ''
         result = subprocess.run([BASH, '-c', prefix + 'export PATH="$TEST_BIN:$PATH"; script=$1; shift; bash "$script" "$@"',
                                  '_', self.script.as_posix(), *args], input=input_text.encode(),
@@ -84,33 +86,43 @@ class SetupOciTests(unittest.TestCase):
         result.stderr = result.stderr.decode()
         return result, self.trace.read_text() if self.trace.exists() else ''
 
-    def test_owner_configuration_creates_namespace_and_uid_config(self):
+    def test_administrator_configuration_creates_immutable_platform_config(self):
         uid = 'a' * 64
-        result, trace = self.run_setup(args=('--configure-gugum-owner',), input_text=uid + '\n')
+        result, trace = self.run_setup(args=('--configure-platform-administrator',), input_text=uid + '\n')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('kubectl create namespace gugum', trace)
-        self.assertIn('kubectl -n gugum create configmap gugum-bootstrap-owner --from-literal=subject=' + uid, trace)
+        self.assertIn('kubectl create -f -', trace)
+        self.assertNotIn('gugum', trace)
+        self.assertIn('\"immutable\":true', (self.root / 'owner.json').read_text())
+        self.assertIn('\"administratorSubject\":\"' + uid + '\"', (self.root / 'owner.json').read_text())
         self.assertNotIn('helm ', trace)
 
     def test_owner_configuration_rejects_invalid_uid_before_mutation(self):
-        result, trace = self.run_setup(args=('--configure-gugum-owner',), input_text='not-a-uid\n')
+        result, trace = self.run_setup(args=('--configure-platform-administrator',), input_text='not-a-uid\n')
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn('kubectl create', trace)
-        self.assertNotIn('create configmap', trace)
 
     def test_owner_configuration_preserves_existing_uid(self):
-        result, trace = self.run_setup(args=('--configure-gugum-owner',), TEST_OWNER_NAMESPACE='1', TEST_OWNER_EXISTING='a'*64)
+        result, trace = self.run_setup(args=('--configure-platform-administrator',), TEST_OWNER_EXISTING='a'*64)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn('create configmap', trace)
-        self.assertNotIn('kubectl create namespace', trace)
+        self.assertNotIn('kubectl create', trace)
+
+    def test_administrator_configuration_rejects_missing_guard(self):
+        result, trace = self.run_setup(args=('--configure-platform-administrator',), TEST_NO_GUARD='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('kubectl create', trace)
+
+    def test_administrator_configuration_rejects_mutable_source(self):
+        result, trace = self.run_setup(args=('--configure-platform-administrator',), TEST_OWNER_EXISTING='a'*64, TEST_OWNER_MUTABLE='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('kubectl create', trace)
 
     def test_owner_configuration_rejects_unready_authentik(self):
-        result, trace = self.run_setup(args=('--configure-gugum-owner',), TEST_AUTHENTIK_UNREADY='1')
+        result, trace = self.run_setup(args=('--configure-platform-administrator',), TEST_AUTHENTIK_UNREADY='1')
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn('kubectl create', trace)
 
     def test_owner_configuration_rejects_missing_authentik(self):
-        result, trace = self.run_setup(args=('--configure-gugum-owner',), TEST_AUTHENTIK_MISSING='1')
+        result, trace = self.run_setup(args=('--configure-platform-administrator',), TEST_AUTHENTIK_MISSING='1')
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn('kubectl create', trace)
 

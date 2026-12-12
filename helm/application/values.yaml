@@ -3,6 +3,8 @@ nameOverride: ""
 imagePullSecrets: []
 components: {}
 configMaps: {}
+# Only a platform administrator may opt an application into the platform identity.
+platformBootstrap: { enabled: false }
 routes: []
 tailscaleIngress: { enabled: false }
 

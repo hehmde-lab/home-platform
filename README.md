@@ -20,12 +20,27 @@ the chart, it prompts for a GitHub username and a classic personal access token 
 stored base64-encoded, not encrypted, in root-only Helm registry configuration. Organization policy or SSO may also
 require authorization. The GitHub token is separate from the Tailscale token used by platform setup.
 
-After the experimental authentik service has been initialized, configure the initial Gugum owner through
-`sudo bash scripts/setup-home-platform.sh --configure-gugum-owner`. The prompt requires the owner's exact,
-verified authentik UID (64 lowercase hexadecimal characters), not an email address. Confirm the chosen account
-belongs to `gugum-users`; the script validates the UID format but does not check authentik membership. It creates
-`gugum/gugum-bootstrap-owner` and preserves an existing valid identity on rerun. The experimental gateway must
-still meet the security and integration requirements in `helm/home-platform/AUTHORIZATION.md` before exposure.
+After the experimental authentik service has been initialized, run
+`sudo bash scripts/setup-home-platform.sh --configure-platform-administrator` to record the verified platform
+administrator's authentik UID (64 lowercase hexadecimal characters). The script validates the format but does not
+verify the identity. It creates an immutable `platform/platform-bootstrap` ConfigMap and preserves a valid existing
+configuration on rerun. The experimental gateway must meet the security and integration requirements in
+`helm/home-platform/AUTHORIZATION.md` before exposure.
+
+An application opts in by setting `platformBootstrap.enabled: true` in the generic application chart and
+reading `platform-bootstrap` / `administratorSubject` from its own namespace. An administrator must install or
+upgrade the application using live Kubernetes access: Helm reads the immutable source ConfigMap in `platform` and
+creates an immutable namespace-local copy. Offline rendering cannot perform this lookup and fails closed. The
+platform chart's admission policy reserves that ConfigMap name cluster-wide for configured platform administrator
+groups; namespace owners must not be able to change admission policies, bindings, RBAC or impersonate those groups.
+Kubernetes workload creation, modification and exec must also be restricted where an application relies on this
+identity, because a user who can alter its workload can bypass its environment configuration. Verify all controls
+on the actual cluster before relying on the boundary.
+
+The setup phase never changes an existing valid administrator identity. Changing or recovering an identity is an
+explicit administrator operation: protect the existing state, delete and recreate the immutable source and each
+replica with the verified UID, then restart or upgrade dependent workloads. Plan for temporary unavailability;
+identity changes do not migrate existing application data or grants automatically.
 
 To upgrade an existing platform release to the latest published chart without rerunning setup:
 
