@@ -23,12 +23,6 @@ spec:
           podSelector:
             matchLabels: {{- toYaml .Values.authorization.tailscale.traefikSelector | nindent 14 }}
       ports: [{ protocol: TCP, port: 9000 }]
-    {{- if .Values.identity.authentik.directory.enabled }}
-    - from:
-        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.authorization.applicationNamespace }} } }
-          podSelector: { matchLabels: { app.kubernetes.io/name: gugum, app.kubernetes.io/component: backend } }
-      ports: [{ protocol: TCP, port: 8443 }]
-    {{- end }}
   egress:
     - to: [{ podSelector: { matchLabels: { app: platform-authentik-postgres } } }]
       ports: [{ protocol: TCP, port: 5432 }]

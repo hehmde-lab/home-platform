@@ -115,10 +115,6 @@ identity:
       username: ""
       sender: ""
       useSsl: true
-    directory:
-      enabled: false
-      tlsSecret: platform-authentik-directory-tls
-      image: ghcr.io/nginx/nginx-unprivileged:1.30.9-alpine@sha256:5522544106fa8f4de73e2a62cf0f8cbce40abf2e9e227227f6994702ac384c7f
     # ARM64 image manifests, verified against the upstream registries.
     image: ghcr.io/goauthentik/server:2026.8.5@sha256:c0ce79a3fc4533045bfd203254d0c2f71a871d8607a3412f181da247b542e3a1
     postgresImage: postgres:17.11@sha256:f998bd5067cabb2b023800c6fbf04f24bd22fbb7f8430cfd8c8503a6c3834777

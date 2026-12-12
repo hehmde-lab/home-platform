@@ -12,8 +12,7 @@ class AuthentikWorkloadTest(unittest.TestCase):
     def test_optional_workloads_use_retained_storage_and_restricted_credentials(self):
         result = subprocess.run(['helm', 'template', 'platform', str(CHART), '--namespace', 'platform',
                                  '--set', 'identity.authentik.enabled=true',
-                                 '--set', 'identity.authentik.baseUrl=https://platform-gateway.tail1234.ts.net',
-                                 '--set', 'identity.authentik.directory.enabled=true'],
+                                 '--set', 'identity.authentik.baseUrl=https://platform-gateway.tail1234.ts.net'],
                                 check=True, capture_output=True, text=True)
         resources = [item for item in yaml.safe_load_all(result.stdout) if item]
         resource = lambda kind, name: next(r for r in resources if r['kind'] == kind and r['metadata']['name'] == name)
@@ -26,22 +25,12 @@ class AuthentikWorkloadTest(unittest.TestCase):
         self.assertEqual(policy['policyTypes'], ['Ingress', 'Egress'])
         self.assertEqual(policy['egress'], [])
         self.assertFalse(any(r['kind'] == 'Ingress' and 'authentik' in r['metadata']['name'] for r in resources))
-        config = resource('ConfigMap', 'platform-authentik-directory')['data']['nginx.conf']
-        self.assertIn('location = /api/v3/core/users/', config)
-        self.assertIn('limit_except GET', config)
-        self.assertIn('access_log off;', config)
-        self.assertIn('proxy_pass http://127.0.0.1:9000;', config)
-        service = resource('Service', 'platform-authentik-directory')
-        self.assertEqual(service['spec']['ports'][0]['port'], 443)
-        self.assertEqual(service['spec']['selector']['app'], 'platform-authentik-server')
         server_pod = resource('Deployment', 'platform-authentik-server')['spec']['template']['spec']
-        self.assertEqual({container['name'] for container in server_pod['containers']}, {'authentik', 'directory-proxy'})
-        egress = resource('NetworkPolicy', 'platform-directory-client')['spec']
-        self.assertEqual(egress['egress'][0]['ports'][0]['port'], 8443)
-        self.assertEqual(egress['egress'][0]['to'][0]['podSelector']['matchLabels']['app'], 'platform-authentik-server')
+        self.assertEqual([container['name'] for container in server_pod['containers']], ['authentik'])
+        self.assertFalse(any(r['metadata']['name'] in ('platform-authentik-directory', 'platform-directory-client')
+                             for r in resources))
         server = resource('NetworkPolicy', 'platform-authentik-server')['spec']
-        self.assertTrue(any(peer.get('podSelector', {}).get('matchLabels', {}).get('app.kubernetes.io/component') == 'backend'
-                            for rule in server['ingress'] for peer in rule['from']))
+        self.assertFalse(any(port.get('port') == 8443 for rule in server['ingress'] for port in rule['ports']))
         blueprint = resource('ConfigMap', 'platform-authentik-blueprint')['data']['gugum.yaml']
         for value in ('authentik_policies.policybinding', 'group: !KeyOf gugum-users', 'gugum-forward-auth',
                       'not_configured_action: configure', 'default-authenticator-totp-setup'):

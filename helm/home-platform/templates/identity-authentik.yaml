@@ -123,32 +123,7 @@ spec:
           resources:
             requests: { cpu: 100m, memory: 256Mi }
             limits: { memory: 1Gi }
-        {{- if and (eq $component "server") $id.directory.enabled }}
-        - name: directory-proxy
-          image: {{ $id.directory.image | quote }}
-          ports: [{ name: directory, containerPort: 8443 }]
-          readinessProbe: { tcpSocket: { port: directory }, periodSeconds: 10 }
-          volumeMounts:
-            - { name: directory-config, mountPath: /etc/nginx/nginx.conf, subPath: nginx.conf, readOnly: true }
-            - { name: directory-tls, mountPath: /tls, readOnly: true }
-            - { name: directory-tmp, mountPath: /tmp }
-          securityContext:
-            runAsNonRoot: true
-            runAsUser: 101
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities: { drop: [ALL] }
-            seccompProfile: { type: RuntimeDefault }
-          resources:
-            requests: { cpu: 10m, memory: 32Mi }
-            limits: { memory: 128Mi }
-      volumes:
-        - name: directory-config
-          configMap: { name: platform-authentik-directory }
-        - name: directory-tls
-          secret: { secretName: {{ $id.directory.tlsSecret }} }
-        - { name: directory-tmp, emptyDir: {} }
-        {{- else if eq $component "worker" }}
+        {{- if eq $component "worker" }}
       volumes:
         - name: blueprint
           configMap: { name: platform-authentik-blueprint }
