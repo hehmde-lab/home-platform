@@ -91,6 +91,12 @@ verify_platform() {
   kubectl -n tailscale rollout status deployment/operator --timeout=10m
 }
 
+# Compare canonical decimal version components without shell integer overflow.
+decimal_less() {
+  local left=$1 right=$2 LC_ALL=C
+  (( ${#left} < ${#right} )) || { (( ${#left} == ${#right} )) && [[ $left < $right ]]; }
+}
+
 # An existing release must be owned by this setup flow. Never guess whether a
 # missing or failed release is safe to adopt or upgrade.
 marker=$(kubectl -n platform get configmap home-platform-fresh-install --ignore-not-found -o name)
@@ -116,11 +122,11 @@ else
   installed_chart=$(helm list --namespace platform --filter '^home-platform$' -o json | python3 -c 'import json,sys; a=[x["chart"] for x in json.load(sys.stdin) if x["name"] == "home-platform"]; sys.exit(1) if len(a)!=1 else print(a[0])') || {
     echo 'Cannot determine the installed chart version.' >&2; exit 1;
   }
-  [[ $installed_chart =~ ^home-platform-(0\.[1-9][0-9]*\.[1-9][0-9]*)$ ]] || { echo 'Unrecognized installed chart version.' >&2; exit 1; }
+  [[ $installed_chart =~ ^home-platform-(0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$ ]] || { echo 'Unrecognized installed chart version.' >&2; exit 1; }
   installed_version=${BASH_REMATCH[1]}
   IFS=. read -r _ installed_major installed_minor <<<"$installed_version"
   IFS=. read -r _ target_major target_minor <<<"$chart_version"
-  if (( 10#$target_major < 10#$installed_major || (10#$target_major == 10#$installed_major && 10#$target_minor < 10#$installed_minor) )); then
+  if decimal_less "$target_major" "$installed_major" || { [[ $target_major == "$installed_major" ]] && decimal_less "$target_minor" "$installed_minor"; }; then
     echo 'Published chart is older than the installed release; refusing downgrade.' >&2; exit 1
   fi
   # MySQL migration and recovery of Silo are not implicit upgrades.

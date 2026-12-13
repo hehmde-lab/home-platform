@@ -32,7 +32,7 @@ class SetupOciTests(unittest.TestCase):
           'show chart')
             [[ -f $AUTH_FILE ]] || exit 1
             echo 'appVersion: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
-            if [[ ${TEST_BAD_CHART:-} ]]; then echo 'version: invalid'; else echo 'version: 0.1.1'; fi ;;
+            if [[ ${TEST_BAD_CHART:-} ]]; then echo 'version: invalid'; else echo "version: ${TEST_TARGET_VERSION:-0.1.1}"; fi ;;
           'registry login')
             if env | grep -q test-token; then exit 10; fi
             read -r -N 10 password
@@ -309,10 +309,46 @@ class SetupOciTests(unittest.TestCase):
 
     def test_existing_release_refuses_downgrade(self):
         self.auth.touch()
-        result, trace = self.run_setup(TEST_EXISTING='1', TEST_INSTALLED_VERSION='0.2.1')
+        for version in ('0.2.1', '0.1.2'):
+            with self.subTest(version=version):
+                self.trace.unlink(missing_ok=True)
+                result, trace = self.run_setup(TEST_EXISTING='1', TEST_INSTALLED_VERSION=version)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('refusing downgrade', result.stderr)
+                self.assertNotIn('helm upgrade', trace)
+
+    def test_existing_zero_patch_upgrades_without_reinitializing_identity(self):
+        self.auth.touch()
+        result, trace = self.run_setup(TEST_EXISTING='1', TEST_INSTALLED_VERSION='0.1.0',
+                                       TEST_IDENTITY_ENABLED='true', TEST_IDENTITY_ORIGIN='https://platform.example.ts.net')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('helm upgrade --install home-platform', trace)
+        self.assertIn('--reset-then-reuse-values', trace)
+        self.assertNotIn('--set identity.authentik.bootstrap.automated=true', trace)
+        self.assertNotIn('kubectl create -f -', trace)
+
+    def test_refuses_downgrade_with_large_version_components(self):
+        self.auth.touch()
+        result, trace = self.run_setup(TEST_EXISTING='1', TEST_INSTALLED_VERSION='0.999999999999999999999.0')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('refusing downgrade', result.stderr)
         self.assertNotIn('helm upgrade', trace)
+
+    def test_large_target_version_compares_numerically(self):
+        self.auth.touch()
+        result, trace = self.run_setup(TEST_EXISTING='1', TEST_INSTALLED_VERSION='0.999999999999999999999.99',
+                                       TEST_TARGET_VERSION='0.1000000000000000000000.1', TEST_IDENTITY_ENABLED='true',
+                                       TEST_IDENTITY_ORIGIN='https://platform.example.ts.net')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('helm upgrade --install home-platform', trace)
+
+    def test_rejects_noncanonical_installed_and_nonworkflow_target_versions(self):
+        for options in ({'TEST_INSTALLED_VERSION': '0.01.0'}, {'TEST_TARGET_VERSION': '0.1.0'}):
+            with self.subTest(options=options):
+                self.auth.touch()
+                result, trace = self.run_setup(TEST_EXISTING='1', **options)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn('helm upgrade', trace)
 
     def test_existing_release_refuses_failed_status(self):
         self.auth.touch()
