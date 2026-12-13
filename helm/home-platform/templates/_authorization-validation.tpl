@@ -13,12 +13,14 @@
 {{- fail "domain must be a lowercase DNS hostname" -}}
 {{- end -}}
 {{- if and (not .Values.tailscale.httpsIngress) (not .Values.tlsSecretName) -}}{{- fail "tlsSecretName is required in both platform and application namespaces" -}}{{- end -}}
-{{- if not .Values.smtp.address -}}{{- fail "smtp.address is required for secure enrollment notifications" -}}{{- end -}}
-{{- if not .Values.smtp.sender -}}{{- fail "smtp.sender is required for enrollment notifications" -}}{{- end -}}
-{{- if not .Values.smtp.username -}}{{- fail "smtp.username is required for enrollment notifications" -}}{{- end -}}
 {{- end -}}
 
 {{- define "authorization.validatePlatform" -}}
+{{- if not .Values.identity.authentik.enabled -}}
+{{- if not .Values.authorization.smtp.address -}}{{- fail "smtp.address is required for secure enrollment notifications" -}}{{- end -}}
+{{- if not .Values.authorization.smtp.sender -}}{{- fail "smtp.sender is required for enrollment notifications" -}}{{- end -}}
+{{- if not .Values.authorization.smtp.username -}}{{- fail "smtp.username is required for enrollment notifications" -}}{{- end -}}
+{{- end -}}
 {{- if and .Values.identity.authentik.enabled (not .Values.identity.authentik.policyConfigured) -}}{{- fail "authentik gateway requires explicit policyConfigured acknowledgement after creating the application, provider, group binding and MFA policy" -}}{{- end -}}
 {{- if and .Values.identity.authentik.enabled (ne .Values.identity.authentik.baseUrl (printf "https://%s" .Values.authorization.authHost)) -}}{{- fail "identity.authentik.baseUrl must match the authorization authHost" -}}{{- end -}}
 {{- if ne .Release.Namespace (include "home-platform.namespace" .) -}}{{- fail "authorization requires the Helm release namespace to match platform.namespace.name" -}}{{- end -}}

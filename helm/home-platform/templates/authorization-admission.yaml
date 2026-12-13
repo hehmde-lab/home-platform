@@ -1,3 +1,4 @@
+{{- $auto := and .Values.identity.authentik.enabled (index (.Values.identity.authentik.bootstrap | default dict) "automated" | default false) }}
 {{- if .Values.authorization.enabled }}
 {{- $context := dict "Values" .Values.authorization "Release" .Release "Chart" .Chart "Capabilities" .Capabilities }}
 {{- with $context }}
@@ -19,7 +20,13 @@ spec:
         operations: [CREATE, UPDATE, DELETE]
         resources: [middlewares, ingressroutes, ingressroutetcps, ingressrouteudps, traefikservices, tlsoptions, tlsstores, serverstransports, serverstransporttcps]
   validations:
+    {{- if and .Values.tailscale.enabled .Values.tailscale.httpsIngress }}
+    # Tailscale's HA ingress reconciler must add/remove its finalizer. It must
+    # not gain authority to change routes or any other gateway metadata.
+    - expression: {{ printf "request.userInfo.groups.exists(g, g in %s) || (request.operation == 'UPDATE' && request.resource.resource == 'ingresses' && request.namespace == %q && request.name == 'platform-tailscale-gateway' && request.userInfo.username == 'system:serviceaccount:tailscale:operator' && object.spec == oldObject.spec && has(object.metadata.labels) == has(oldObject.metadata.labels) && (!has(object.metadata.labels) || object.metadata.labels == oldObject.metadata.labels) && has(object.metadata.annotations) == has(oldObject.metadata.annotations) && (!has(object.metadata.annotations) || object.metadata.annotations == oldObject.metadata.annotations) && has(object.metadata.ownerReferences) == has(oldObject.metadata.ownerReferences) && (!has(object.metadata.ownerReferences) || object.metadata.ownerReferences == oldObject.metadata.ownerReferences) && (has(object.metadata.finalizers) ? object.metadata.finalizers.filter(f, f != 'tailscale.com/ingress-pg-finalizer') : []) == (has(oldObject.metadata.finalizers) ? oldObject.metadata.finalizers.filter(f, f != 'tailscale.com/ingress-pg-finalizer') : []) && (!has(object.metadata.finalizers) || size(object.metadata.finalizers.filter(f, f == 'tailscale.com/ingress-pg-finalizer')) <= 1))" (toJson .Values.gatewayAdminGroups) .Values.tailscale.traefikNamespace | quote }}
+    {{- else }}
     - expression: {{ printf "request.userInfo.groups.exists(g, g in %s)" (toJson .Values.gatewayAdminGroups) | quote }}
+    {{- end }}
       message: Only platform administrators may change protected routing and networking resources
 ---
 apiVersion: admissionregistration.k8s.io/v1
@@ -80,8 +87,18 @@ spec:
   matchConditions:
     - name: protected-namespace
       expression: {{ printf "request.namespace in [%q, %q]" .Release.Namespace .Values.applicationNamespace | quote }}
+    {{- if $auto }}
+    # Permit only the exact dry-run probe to reach the independent identity guard.
+    - name: bootstrap-identity-dry-run-probe
+      expression: "!(request.operation == 'CREATE' && request.namespace == 'platform' && request.userInfo.username == 'system:serviceaccount:platform:platform-authentik-bootstrap' && has(request.dryRun) && request.dryRun == true && request.resource.resource == 'configmaps' && object.metadata.name == 'platform-bootstrap' && has(object.data) && 'administratorSubject' in object.data && object.data.administratorSubject == 'invalid')"
+    {{- end }}
   validations:
+    {{- if $auto }}
+    # Mirror the independent immutable identity guard for first bootstrap.
+    - expression: {{ printf "request.userInfo.groups.exists(g, g in %s) || (request.userInfo.username == 'system:serviceaccount:platform:platform-authentik-bootstrap' && request.namespace == 'platform' && request.resource.resource == 'configmaps' && request.operation == 'CREATE' && object.metadata.name == 'platform-bootstrap' && has(object.immutable) && object.immutable && has(object.data) && size(object.data) == 1 && 'administratorSubject' in object.data && object.data.administratorSubject.matches('^[0-9a-f]{64}$') && has(object.metadata.labels) && object.metadata.labels['app.kubernetes.io/managed-by'] == 'Helm' && has(object.metadata.annotations) && object.metadata.annotations['meta.helm.sh/release-name'] == %q && object.metadata.annotations['meta.helm.sh/release-namespace'] == 'platform' && object.metadata.annotations['helm.sh/resource-policy'] == 'keep')" (toJson .Values.gatewayAdminGroups) .Release.Name | quote }}
+    {{- else }}
     - expression: {{ printf "request.userInfo.groups.exists(g, g in %s)" (toJson .Values.gatewayAdminGroups) | quote }}
+    {{- end }}
       message: Only platform administrators may change protected workloads and configuration
 ---
 apiVersion: admissionregistration.k8s.io/v1

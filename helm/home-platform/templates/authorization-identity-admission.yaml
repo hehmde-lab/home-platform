@@ -27,7 +27,7 @@ spec:
     - name: protected-namespace
       expression: {{ printf "request.namespace in [%q, %q]" .Release.Namespace .Values.applicationNamespace | quote }}
   validations:
-    - expression: {{ printf "request.userInfo.groups.exists(g, g in %s) || request.userInfo.username in %s" (toJson .Values.gatewayAdminGroups) (toJson .Values.workloadControllerUsers) | quote }}
+    - expression: {{ printf "request.userInfo.groups.exists(g, g in %s) || request.userInfo.username in %s || (request.resource.resource == 'replicasets' && request.userInfo.username == 'system:serviceaccount:kube-system:deployment-controller')" (toJson .Values.gatewayAdminGroups) (toJson .Values.workloadControllerUsers) | quote }}
       message: Only platform administrators and explicitly trusted workload controllers may create or update pods, replica sets and jobs
 ---
 apiVersion: admissionregistration.k8s.io/v1
@@ -76,6 +76,11 @@ spec:
   matchConditions:
     - name: protected-namespace
       expression: {{ printf "request.namespace in [%q, %q]" .Release.Namespace .Values.applicationNamespace | quote }}
+    {{- if $auto }}
+    # Permit only the exact dry-run probe to reach the independent secret guard.
+    - name: bootstrap-secret-dry-run-probe
+      expression: "!(request.operation == 'CREATE' && request.namespace == 'platform' && request.userInfo.username == 'system:serviceaccount:platform:platform-authentik-bootstrap' && has(request.dryRun) && request.dryRun == true && request.resource.resource == 'secrets' && object.metadata.name == 'bootstrap-denied-probe')"
+    {{- end }}
   validations:
     {{- if $auto }}
     - expression: {{ printf "request.userInfo.groups.exists(g, g in %s) || (request.namespace == %q && request.name == 'gugum-platform-secret' && request.operation != 'DELETE' && request.userInfo.username in %s) || (request.namespace == 'platform' && request.operation == 'CREATE' && object.metadata.name == 'platform-authentik' && request.userInfo.username == 'system:serviceaccount:platform:platform-authentik-bootstrap')" (toJson .Values.gatewayAdminGroups) .Values.applicationNamespace (toJson .Values.credentialProvisionerUsers) | quote }}

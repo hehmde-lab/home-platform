@@ -1,5 +1,6 @@
 """Safety properties of the opt-in authentik bootstrap Job."""
 import base64
+import contextlib
 import hashlib
 import io
 import json
@@ -7,6 +8,7 @@ import importlib.util
 import os
 from pathlib import Path
 import tempfile
+import types
 import unittest
 import urllib.error
 from unittest.mock import patch
@@ -87,6 +89,102 @@ class AuthentikBootstrapSafetyTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'denied'):
                 bootstrap.main()
             credentials.assert_not_called()
+
+    def test_rerun_uses_retained_uid_after_administrator_rename(self):
+        uid = 'a' * 64
+        existing = {'immutable': True, 'metadata': {'labels': {'app.kubernetes.io/managed-by': 'Helm'},
+                    'annotations': {'meta.helm.sh/release-name': 'home-platform', 'meta.helm.sh/release-namespace': 'platform'}},
+                    'data': {'administratorSubject': uid}}
+        with patch.dict(os.environ, {'HELM_RELEASE': 'home-platform'}), \
+             patch.object(bootstrap, 'verify_guards'), patch.object(bootstrap, 'credentials', return_value=('db', 'key')), \
+             patch.object(bootstrap, 'request', return_value=existing), \
+             patch.object(bootstrap, 'authentik_uid', return_value=uid) as lookup, \
+             patch.object(bootstrap, 'configure_subject') as configure:
+            bootstrap.main()
+        lookup.assert_called_once_with('db', 'key', uid)
+        configure.assert_called_once_with(uid, 'home-platform')
+
+    def test_rerun_rejects_untrusted_or_changed_retained_identity(self):
+        existing = {'immutable': False, 'metadata': {}, 'data': {'administratorSubject': 'a' * 64}}
+        with patch.dict(os.environ, {'HELM_RELEASE': 'home-platform'}), \
+             patch.object(bootstrap, 'verify_guards'), patch.object(bootstrap, 'credentials', return_value=('db', 'key')), \
+             patch.object(bootstrap, 'request', return_value=existing), \
+             patch.object(bootstrap, 'authentik_uid') as lookup:
+            with self.assertRaisesRegex(RuntimeError, 'differs'):
+                bootstrap.main()
+            lookup.assert_not_called()
+
+    def test_retained_uid_must_resolve_to_the_same_active_identity(self):
+        uid = 'a' * 64
+        existing = {'immutable': True, 'metadata': {'labels': {'app.kubernetes.io/managed-by': 'Helm'},
+                    'annotations': {'meta.helm.sh/release-name': 'home-platform', 'meta.helm.sh/release-namespace': 'platform'}},
+                    'data': {'administratorSubject': uid}}
+        with patch.dict(os.environ, {'HELM_RELEASE': 'home-platform'}), \
+             patch.object(bootstrap, 'verify_guards'), patch.object(bootstrap, 'credentials', return_value=('db', 'key')), \
+             patch.object(bootstrap, 'request', return_value=existing), \
+             patch.object(bootstrap, 'authentik_uid', return_value='b' * 64), \
+             patch.object(bootstrap, 'configure_subject') as configure:
+            with self.assertRaisesRegex(RuntimeError, 'identity differs'):
+                bootstrap.main()
+            configure.assert_not_called()
+
+    def test_initial_outpost_host_preserves_other_fields_and_rejects_conflicts(self):
+        origin = 'https://gateway.tail123.ts.net'
+        for current, expected_saves, rejected in [('', 1, False), (origin, 0, False),
+                                                   ('https://other.example', 0, True)]:
+            with self.subTest(current=current):
+                config = types.SimpleNamespace(authentik_host=current, other_setting='preserve-me')
+                outpost = types.SimpleNamespace(config=config, save=unittest.mock.Mock())
+                fake_model = types.SimpleNamespace(Outpost=types.SimpleNamespace(
+                    objects=types.SimpleNamespace(get=lambda **kwargs: outpost)))
+                def execute(command, *, env, **kwargs):
+                    output = io.StringIO()
+                    with patch.dict('sys.modules', {'authentik': types.ModuleType('authentik'),
+                                                  'authentik.outposts': types.ModuleType('authentik.outposts'),
+                                                  'authentik.outposts.models': fake_model}), \
+                         patch.dict(os.environ, {'PLATFORM_BOOTSTRAP_ORIGIN': env['PLATFORM_BOOTSTRAP_ORIGIN']}), \
+                         contextlib.redirect_stdout(output):
+                        try:
+                            exec(command[-1], {})
+                            return types.SimpleNamespace(returncode=0, stdout=output.getvalue())
+                        except SystemExit as exc:
+                            return types.SimpleNamespace(returncode=exc.code, stdout=output.getvalue())
+                with patch.object(bootstrap.subprocess, 'run', side_effect=execute):
+                    if rejected:
+                        with self.assertRaisesRegex(RuntimeError, 'host differs'):
+                            bootstrap.ensure_initial_outpost_host('db', 'key', origin)
+                    else:
+                        bootstrap.ensure_initial_outpost_host('db', 'key', origin)
+                self.assertEqual(outpost.save.call_count, expected_saves)
+                self.assertEqual(outpost.config.other_setting, 'preserve-me')
+                self.assertEqual(outpost.config.authentik_host, current if rejected else origin)
+
+    def test_existing_identity_rerun_never_reconfigures_outpost(self):
+        uid = 'a' * 64
+        existing = {'immutable': True, 'metadata': {'labels': {'app.kubernetes.io/managed-by': 'Helm'},
+                    'annotations': {'meta.helm.sh/release-name': 'home-platform', 'meta.helm.sh/release-namespace': 'platform'}},
+                    'data': {'administratorSubject': uid}}
+        with patch.dict(os.environ, {'HELM_RELEASE': 'home-platform'}), \
+             patch.object(bootstrap, 'verify_guards'), patch.object(bootstrap, 'credentials', return_value=('db', 'key')), \
+             patch.object(bootstrap, 'request', return_value=existing), \
+             patch.object(bootstrap, 'authentik_uid', return_value=uid), \
+             patch.object(bootstrap, 'ensure_initial_outpost_host') as host, \
+             patch.object(bootstrap, 'configure_subject'):
+            bootstrap.main()
+            host.assert_not_called()
+
+    def test_first_bootstrap_sets_outpost_host_before_recording_identity(self):
+        uid = 'a' * 64
+        with patch.dict(os.environ, {'HELM_RELEASE': 'home-platform',
+                                     'AUTHENTIK_WEB__BASE_URL': 'https://gateway.tail123.ts.net'}), \
+             patch.object(bootstrap, 'verify_guards'), patch.object(bootstrap, 'credentials', return_value=('db', 'key')), \
+             patch.object(bootstrap, 'request', return_value=None), \
+             patch.object(bootstrap, 'authentik_uid', return_value=uid), \
+             patch.object(bootstrap, 'ensure_initial_outpost_host') as host, \
+             patch.object(bootstrap, 'configure_subject') as configure:
+            bootstrap.main()
+            host.assert_called_once_with('db', 'key', 'https://gateway.tail123.ts.net')
+            configure.assert_called_once_with(uid, 'home-platform')
 
 if __name__ == '__main__':
     unittest.main()

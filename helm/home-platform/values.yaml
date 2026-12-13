@@ -165,6 +165,10 @@ authorization:
     # Experimental HTTPS termination by Tailscale; configure entrypoint isolation first.
     httpsIngress: false
     isolationAcknowledged: false
+    # Opt in separately before enabling the gateway; retain these protections on uninstall.
+    isolationManaged: false
+    # Turn off while testing the gateway internally without advertising ingress.
+    publishIngress: true
     traefikService: traefik
     traefikWebPort: 80
   authelia:

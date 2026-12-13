@@ -1,0 +1,53 @@
+{{- if .Values.authorization.tailscale.isolationManaged }}
+{{- $ts := .Values.authorization.tailscale }}
+{{- if or (not $ts.enabled) (not $ts.httpsIngress) }}{{ fail "managed gateway isolation requires Tailscale HTTPS ingress" }}{{ end }}
+{{- if or (ne $ts.traefikNamespace "kube-system") (ne $ts.traefikService "traefik") }}{{ fail "managed gateway isolation requires the K3s Traefik release in kube-system" }}{{ end }}
+# These resources remain on uninstall: removing them can reopen direct LAN access.
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+  annotations: { helm.sh/resource-policy: keep }
+spec:
+  valuesContent: |-
+    service:
+      type: ClusterIP
+---
+apiVersion: tailscale.com/v1alpha1
+kind: ProxyClass
+metadata:
+  name: platform-gateway-isolated
+  annotations: { helm.sh/resource-policy: keep }
+spec:
+  statefulSet:
+    pod:
+      labels:
+        home-platform.hehmde.dev/gateway-proxy: platform-gateway
+---
+apiVersion: tailscale.com/v1alpha1
+kind: ProxyGroup
+metadata:
+  name: platform-gateway
+spec:
+  type: ingress
+  replicas: 1
+  proxyClass: platform-gateway-isolated
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: platform-traefik-gateway-only
+  namespace: kube-system
+  annotations: { helm.sh/resource-policy: keep }
+spec:
+  podSelector:
+    matchLabels: {{- toYaml $ts.traefikSelector | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: tailscale } }
+          podSelector:
+            matchLabels: { home-platform.hehmde.dev/gateway-proxy: platform-gateway }
+      ports: [{ protocol: TCP, port: web }]
+{{- end }}

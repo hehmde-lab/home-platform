@@ -113,12 +113,20 @@ def credentials(data_path):
     decode(secret, 'bootstrap-password-hash')
     return decode(secret, 'postgres-password'), decode(secret, 'secret-key')
 
-def authentik_uid(db_password, secret_key):
+def authentik_uid(db_password, secret_key, existing_uid=None):
     env = os.environ.copy()
     env.update({'AUTHENTIK_POSTGRESQL__HOST': 'postgres',
                 'AUTHENTIK_POSTGRESQL__NAME': 'authentik', 'AUTHENTIK_POSTGRESQL__USER': 'authentik',
                 'AUTHENTIK_POSTGRESQL__PASSWORD': db_password, 'AUTHENTIK_SECRET_KEY': secret_key})
-    query = 'from authentik.core.models import User; print(User.objects.get(username="akadmin").uid)'
+    if existing_uid is not None:
+        if not re.fullmatch('[0-9a-f]{64}', existing_uid):
+            raise RuntimeError('Existing platform administrator identity is invalid')
+        # UID is stable across a username change. Do not discover a replacement
+        # administrator or silently accept a missing/disabled identity.
+        query = ('from authentik.core.models import User; '
+                 f'print("\\n".join(u.uid for u in User.objects.filter(is_active=True) if u.uid == "{existing_uid}"))')
+    else:
+        query = 'from authentik.core.models import User; print(User.objects.get(username="akadmin").uid)'
     for _ in range(120):
         try:
             result = subprocess.run(['ak', 'shell', '-c', query], env=env, capture_output=True, text=True, timeout=20)
@@ -129,6 +137,40 @@ def authentik_uid(db_password, secret_key):
             pass
         time.sleep(5)
     raise RuntimeError('Authentik administrator did not become available')
+
+def ensure_initial_outpost_host(db_password, secret_key, origin):
+    if not re.fullmatch(r'https://[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?', origin) or '..' in origin:
+        raise RuntimeError('Authentik origin is invalid')
+    env = os.environ.copy()
+    env.update({'AUTHENTIK_POSTGRESQL__HOST': 'postgres',
+                'AUTHENTIK_POSTGRESQL__NAME': 'authentik', 'AUTHENTIK_POSTGRESQL__USER': 'authentik',
+                'AUTHENTIK_POSTGRESQL__PASSWORD': db_password, 'AUTHENTIK_SECRET_KEY': secret_key,
+                'PLATFORM_BOOTSTRAP_ORIGIN': origin})
+    # Preserve every existing outpost setting and refuse a conflicting host.
+    query = '''import os, sys
+from authentik.outposts.models import Outpost
+o = Outpost.objects.get(name="authentik Embedded Outpost")
+c = o.config
+expected = os.environ["PLATFORM_BOOTSTRAP_ORIGIN"]
+if c.authentik_host not in ("", expected):
+    sys.exit(42)
+if not c.authentik_host:
+    c.authentik_host = expected
+    o.config = c
+    o.save(update_fields=["_config"])
+print("PLATFORM_OUTPOST_HOST_READY")
+'''
+    for _ in range(120):
+        try:
+            result = subprocess.run(['ak', 'shell', '-c', query], env=env, capture_output=True, text=True, timeout=20)
+            if result.returncode == 42:
+                raise RuntimeError('Existing embedded outpost host differs; review the identity configuration')
+            if result.returncode == 0 and 'PLATFORM_OUTPOST_HOST_READY' in result.stdout.splitlines():
+                return
+        except subprocess.TimeoutExpired:
+            pass
+        time.sleep(5)
+    raise RuntimeError('Authentik embedded outpost did not become available')
 
 def subject_matches(current, uid, release):
     metadata = current.get('metadata', {})
@@ -159,8 +201,19 @@ def configure_subject(uid, release):
 def main():
     verify_guards()
     db_password, secret_key = credentials(None)
-    uid = authentik_uid(db_password, secret_key)
-    configure_subject(uid, os.environ['HELM_RELEASE'])
+    release = os.environ['HELM_RELEASE']
+    current = request('GET', CONFIG_PATH)
+    existing_uid = None
+    if current is not None:
+        existing_uid = current.get('data', {}).get('administratorSubject', '')
+        if not re.fullmatch('[0-9a-f]{64}', existing_uid) or not subject_matches(current, existing_uid, release):
+            raise RuntimeError('Existing platform administrator configuration differs; use recovery procedure')
+    uid = authentik_uid(db_password, secret_key, existing_uid)
+    if existing_uid is not None and uid != existing_uid:
+        raise RuntimeError('Existing platform administrator identity differs; use recovery procedure')
+    if existing_uid is None:
+        ensure_initial_outpost_host(db_password, secret_key, os.environ.get('AUTHENTIK_WEB__BASE_URL', ''))
+    configure_subject(uid, release)
     print('Authentik administrator bootstrap complete')
 
 if __name__ == '__main__':

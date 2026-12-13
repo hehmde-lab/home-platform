@@ -43,7 +43,10 @@ kind: Middleware
 metadata: { name: platform-api-errors, namespace: {{ .Values.applicationNamespace }} }
 spec:
   errors:
-    status: ["401", "403"]
+    # Authentik ForwardAuth redirects anonymous browser requests even when
+    # X-Requested-With is present. API callers need an authentication error.
+    status: ["302", "401", "403"]
+    statusRewrites: { "302": 401 }
     query: /error
     service: { name: platform-api-errors, port: 8080 }
 ---

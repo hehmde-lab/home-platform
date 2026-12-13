@@ -117,15 +117,20 @@ class AuthentikWorkloadTest(unittest.TestCase):
                 '--set', 'authorization.tailscale.enabled=true',
                 '--set', 'authorization.tailscale.httpsIngress=true',
                 '--set', 'authorization.tailscale.isolationAcknowledged=true',
-                '--set', 'authorization.smtp.address=submissions://smtp.example.com:465',
-                '--set', 'authorization.smtp.sender=auth@example.com',
-                '--set', 'authorization.smtp.username=auth@example.com']
+                '--set', 'authorization.tailscale.isolationManaged=true']
         denied = subprocess.run(args, capture_output=True, text=True)
         self.assertNotEqual(denied.returncode, 0)
         self.assertIn('policyConfigured', denied.stderr)
         rendered = subprocess.run(args + ['--set', 'identity.authentik.policyConfigured=true'],
                                   check=True, capture_output=True, text=True)
         resources = [r for r in yaml.safe_load_all(rendered.stdout) if r]
+        self.assertEqual(len([r for r in resources if r['kind'] == 'ProxyGroup' and r['metadata']['name'] == 'platform-gateway']), 1)
+        staged = subprocess.run(args + ['--set', 'identity.authentik.policyConfigured=true',
+                                        '--set', 'authorization.tailscale.publishIngress=false'],
+                                check=True, capture_output=True, text=True)
+        staged_resources = [r for r in yaml.safe_load_all(staged.stdout) if r]
+        self.assertFalse(any(r['metadata']['name'] == 'platform-tailscale-gateway' for r in staged_resources))
+        self.assertTrue(any(r['metadata']['name'] == 'platform-authentik-portal' for r in staged_resources))
         resource = lambda kind, name: next(r for r in resources if r['kind'] == kind and r['metadata']['name'] == name)
         forward = resource('Middleware', 'platform-forward-auth')['spec']['forwardAuth']
         self.assertIn('/outpost.goauthentik.io/auth/traefik', forward['address'])
@@ -133,6 +138,39 @@ class AuthentikWorkloadTest(unittest.TestCase):
         cleared = resource('Middleware', 'platform-clear-identity')['spec']['headers']['customRequestHeaders']
         for header in forward['authResponseHeaders']:
             self.assertEqual(cleared[header], '')
+
+    def test_bootstrap_guard_probe_exceptions_apply_only_to_exact_dry_runs(self):
+        args = ['helm', 'template', 'home-platform', str(CHART), '--namespace', 'platform',
+                '--set', 'identity.authentik.enabled=true', '--set', 'identity.authentik.bootstrap.automated=true',
+                '--set', 'identity.authentik.bootstrap.apiEndpoints[0].address=10.43.0.1',
+                '--set', 'identity.authentik.bootstrap.apiEndpoints[0].port=443',
+                '--set', 'identity.authentik.baseUrl=https://platform-gateway.tail1234.ts.net',
+                '--set', 'identity.authentik.policyConfigured=true', '--set', 'authorization.enabled=true',
+                '--set', 'authorization.domain=platform-gateway.tail1234.ts.net',
+                '--set', 'authorization.authHost=platform-gateway.tail1234.ts.net',
+                '--set', 'authorization.tailscale.enabled=true', '--set', 'authorization.tailscale.httpsIngress=true',
+                '--set', 'authorization.tailscale.isolationAcknowledged=true']
+        result = subprocess.run(args, check=True, capture_output=True, text=True)
+        resources = [r for r in yaml.safe_load_all(result.stdout) if r]
+        for policy, probe, resource, name in [
+                ('platform-protect-credentials', 'bootstrap-secret-dry-run-probe', 'secrets', 'bootstrap-denied-probe'),
+                ('platform-protect-workloads', 'bootstrap-identity-dry-run-probe', 'configmaps', 'platform-bootstrap')]:
+            obj = next(r for r in resources if r['kind'] == 'ValidatingAdmissionPolicy' and r['metadata']['name'] == policy)
+            expr = next(x['expression'] for x in obj['spec']['matchConditions'] if x['name'] == probe)
+            for term in ('request.operation == \'CREATE\'', "request.namespace == 'platform'",
+                         "request.userInfo.username == 'system:serviceaccount:platform:platform-authentik-bootstrap'",
+                         'has(request.dryRun)', 'request.dryRun == true',
+                         f"request.resource.resource == '{resource}'", f"object.metadata.name == '{name}'"):
+                self.assertIn(term, expr)
+        workload = next(r for r in resources if r['kind'] == 'ValidatingAdmissionPolicy'
+                        and r['metadata']['name'] == 'platform-protect-workloads')
+        identity = next(r for r in resources if r['kind'] == 'ValidatingAdmissionPolicy'
+                        and r['metadata']['name'] == 'platform-protect-bootstrap')
+        # Real bootstrap identity creation is no broader than the independent
+        # immutable identity guard, and is restricted to ConfigMaps.
+        allowed = workload['spec']['validations'][0]['expression'].split(' || ', 1)[1]
+        self.assertEqual(allowed.replace(" && request.resource.resource == 'configmaps'", ''),
+                         identity['spec']['validations'][0]['expression'].split(' || ', 1)[1])
         self.assertFalse(any(r['kind'] == 'Deployment' and r['metadata']['name'] == 'platform-authelia' for r in resources))
 
 

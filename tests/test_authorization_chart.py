@@ -68,7 +68,15 @@ class GatewayChartTest(unittest.TestCase):
         self.assertEqual(config['session']['cookies'][0]['domain'], 'platform-gateway.tail1234.ts.net')
         self.assertEqual(resource('Middleware', 'platform-clear-identity')['spec']['headers']['customRequestHeaders']['X-Forwarded-Proto'], 'https')
         admission = resource('ValidatingAdmissionPolicy', 'platform-protect-routing')
-        self.assertIn('request.userInfo.groups', admission['spec']['validations'][0]['expression'])
+        expression = admission['spec']['validations'][0]['expression']
+        for part in ('request.userInfo.groups', "request.operation == 'UPDATE'", "request.resource.resource == 'ingresses'",
+                     "request.namespace == \"kube-system\"", "request.name == 'platform-tailscale-gateway'",
+                     "request.userInfo.username == 'system:serviceaccount:tailscale:operator'", 'object.spec == oldObject.spec',
+                     'object.metadata.labels == oldObject.metadata.labels',
+                     'object.metadata.annotations == oldObject.metadata.annotations',
+                     'object.metadata.ownerReferences == oldObject.metadata.ownerReferences',
+                     "f != 'tailscale.com/ingress-pg-finalizer'"):
+            self.assertIn(part, expression)
         wrong = subprocess.run(['helm', 'template', 'gateway', str(CHART), *args,
                                 '--set', 'authorization.tailscale.isolationAcknowledged=true',
                                 '--set', 'authorization.authHost=auth.tail1234.ts.net'], capture_output=True, text=True)
@@ -89,8 +97,16 @@ class GatewayChartTest(unittest.TestCase):
         self.assertLess(chain.index('platform-api-errors'), chain.index('platform-forward-auth'))
         self.assertLess(chain.index('platform-api-request'), chain.index('platform-forward-auth'))
         errors = self.resource('Middleware', 'platform-api-errors')['spec']['errors']
-        self.assertEqual(errors['status'], ['401', '403'])
+        self.assertEqual(errors['status'], ['302', '401', '403'])
+        self.assertEqual(errors['statusRewrites'], {'302': 401})
         self.assertEqual(errors['service']['name'], 'platform-api-errors')
+
+    def test_k3s_deployment_controller_can_create_replicasets(self):
+        policy = self.resource('ValidatingAdmissionPolicy', 'platform-protect-pod-creation')
+        expression = policy['spec']['validations'][0]['expression']
+        self.assertIn('system:serviceaccount:kube-system:deployment-controller', expression)
+        self.assertIn("request.resource.resource == 'replicasets'", expression)
+        self.assertNotIn('system:serviceaccounts:kube-system', expression)
 
     def test_identity_and_capability_are_isolated(self):
         config = self.resource('ConfigMap', 'platform-authelia-config')['data']['configuration.yml']
