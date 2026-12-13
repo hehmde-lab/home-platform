@@ -2,6 +2,10 @@
 nameOverride: ""
 imagePullSecrets: []
 components: {}
+# Optional explicit defaults merged into each component; component values win.
+componentDefaults: {}
+# Optional shared container security context; components may override it.
+containerSecurityContext: {}
 configMaps: {}
 # Only a platform administrator may opt an application into the platform identity.
 platformBootstrap: { enabled: false }
@@ -25,5 +29,7 @@ silo:
 infrastructure:
   # Existing installations may transfer ownership without rerunning provisioning.
   runProvisionJobs: true
+  # Opt in only when existing resource names match the documented conventions.
+  useNameConventions: false
   database: { enabled: false }
   media: { enabled: false }

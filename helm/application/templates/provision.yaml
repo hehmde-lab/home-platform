@@ -1,4 +1,4 @@
-{{- $g := .Values.infrastructure }}
+{{- $g := include "application.infrastructure" . | fromYaml }}
 {{- if or $g.database.enabled $g.media.enabled }}
 {{- range $key := list "name" "namespace" "credentialsSecretName" "provisionerServiceAccountName" }}
 {{- $value := required (printf "service.%s is required" $key) (index $g $key) }}

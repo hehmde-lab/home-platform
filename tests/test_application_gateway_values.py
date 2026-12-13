@@ -50,6 +50,25 @@ class GatewayValuesTest(unittest.TestCase):
         rendered = subprocess.run(args, input=yaml.safe_dump(result), text=True, capture_output=True)
         self.assertEqual(rendered.returncode, 0, rendered.stderr)
 
+    def test_conventions_and_merged_component_defaults(self):
+        infra = self.values["infrastructure"]
+        infra.clear(); infra["useNameConventions"] = True
+        self.values["componentDefaults"] = {"service": {"port": 80, "targetPort": 8080}}
+        self.values["components"]["backend"]["service"] = {"port": 81}
+        self.values["components"]["frontend"].pop("service")
+        result = gateway.transform(self.values, "https://gateway.example.com", "release", namespace="example")
+        auth = result["authorization"]
+        self.assertEqual(auth["applicationNamespace"], "example")
+        self.assertEqual(auth["applicationCredentialsSecret"], "example-platform-secret")
+        self.assertEqual(auth["credentialProvisionerUsers"], ["system:serviceaccount:platform:example-provisioner"])
+        self.assertEqual((auth["frontendPort"], auth["backendPort"]), (80, 81))
+        infra.update({"namespace": "example", "credentialsSecretName": "old-secret", "provisionerServiceAccountName": "old-provisioner"})
+        auth = gateway.transform(self.values, "https://gateway.example.com", "release", namespace="example")["authorization"]
+        self.assertEqual(auth["applicationCredentialsSecret"], "old-secret")
+        self.assertEqual(auth["credentialProvisionerUsers"], ["system:serviceaccount:platform:old-provisioner"])
+        with self.assertRaisesRegex(ValueError, "must match application namespace"):
+            gateway.transform(self.values, "https://gateway.example.com", "release", namespace="other")
+
     def test_invalid_values_fail_closed(self):
         cases = []
         for field in ("nameOverride",):

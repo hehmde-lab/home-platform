@@ -1,6 +1,7 @@
 {{- $root := . }}
 {{- $app := default .Release.Name .Values.nameOverride }}
-{{- range $name, $component := .Values.components }}
+{{- range $name, $componentValues := .Values.components }}
+{{- $component := mustMergeOverwrite (deepCopy $root.Values.componentDefaults) (deepCopy $componentValues) }}
 {{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $name) }}{{ fail (printf "invalid component name %s" $name) }}{{ end }}
 ---
 apiVersion: apps/v1
@@ -38,7 +39,7 @@ spec:
       {{- end }}
       containers:
         - name: {{ $name | quote }}
-          {{- with $component.securityContext }}
+          {{- with ($component.securityContext | default $root.Values.containerSecurityContext) }}
           securityContext: {{- toYaml . | nindent 12 }}
           {{- else }}
           securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [NET_RAW] }, seccompProfile: { type: RuntimeDefault } }
@@ -58,7 +59,16 @@ spec:
           envFrom: {{- toYaml . | nindent 12 }}
           {{- end }}
           {{- with $component.env }}
-          env: {{- toYaml . | nindent 12 }}
+          {{- $env := deepCopy . }}
+          {{- if $root.Values.infrastructure.useNameConventions }}
+          {{- $infra := include "application.infrastructure" $root | fromYaml }}
+          {{- range $item := $env }}
+          {{- if and $item.valueFrom $item.valueFrom.secretKeyRef (not (hasKey $item.valueFrom.secretKeyRef "name")) }}
+          {{- $_ := set $item.valueFrom.secretKeyRef "name" $infra.credentialsSecretName }}
+          {{- end }}
+          {{- end }}
+          {{- end }}
+          env: {{- toYaml $env | nindent 12 }}
           {{- end }}
           {{- with $component.readinessProbe }}
           readinessProbe: {{- toYaml . | nindent 12 }}

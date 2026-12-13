@@ -9,7 +9,8 @@ For applications using the convention-based gateway declaration, run
 to generate scoped platform values. It derives component service names and ports,
 application paths, the signed-media endpoint, credential references and a blueprint;
 it does not enable identity or authorization or acknowledge policy setup. It emits no
-application image-pull configuration. Use the exact Helm release and platform namespace,
+application image-pull configuration. Use the exact Helm release and platform namespace, and pass `--namespace` when the
+application namespace differs from its release name,
 and review generated routes and the blueprint before applying. The generated provider origin is checked against the gateway domain, and the
 Authentik base URL is checked against its authentication host when enabled. It never manages the embedded outpost provider list.
 Remove a previous external blueprint ConfigMap setting before using generated inline

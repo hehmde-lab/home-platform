@@ -49,7 +49,7 @@ def path(value, name):
     return value
 
 
-def transform(source, origin, release, platform_namespace="platform", auth_origin=None):
+def transform(source, origin, release, platform_namespace="platform", auth_origin=None, namespace=None):
     release = dns(release, "application release")
     platform_namespace = dns(platform_namespace, "platform namespace")
     source = mapping(source, "application values")
@@ -64,9 +64,19 @@ def transform(source, origin, release, platform_namespace="platform", auth_origi
     check_origin(auth_origin)
     name = dns(source.get("nameOverride"), "nameOverride")
     infra = mapping(source.get("infrastructure"), "infrastructure")
-    namespace = dns(infra.get("namespace"), "infrastructure.namespace")
-    secret = dns(infra.get("credentialsSecretName"), "infrastructure.credentialsSecretName")
-    provisioner = dns(infra.get("provisionerServiceAccountName"), "infrastructure.provisionerServiceAccountName")
+    if infra.get("useNameConventions") is True:
+        namespace = dns(namespace or infra.get("namespace") or release, "application namespace")
+        if infra.get("namespace") and infra["namespace"] != namespace:
+            raise ValueError("infrastructure.namespace must match application namespace")
+        secret = dns(infra.get("credentialsSecretName") or f"{name}-platform-secret", "infrastructure.credentialsSecretName")
+        provisioner = dns(infra.get("provisionerServiceAccountName") or f"{name}-provisioner", "infrastructure.provisionerServiceAccountName")
+    else:
+        declared_namespace = dns(infra.get("namespace"), "infrastructure.namespace")
+        if namespace and namespace != declared_namespace:
+            raise ValueError("infrastructure.namespace must match application namespace")
+        namespace = declared_namespace
+        secret = dns(infra.get("credentialsSecretName"), "infrastructure.credentialsSecretName")
+        provisioner = dns(infra.get("provisionerServiceAccountName"), "infrastructure.provisionerServiceAccountName")
     gateway = mapping(source.get("gateway"), "gateway")
     if set(gateway) != {"routes", "media"}:
         raise ValueError("gateway must contain only routes and media")
@@ -81,7 +91,10 @@ def transform(source, origin, release, platform_namespace="platform", auth_origi
             raise ValueError(f"gateway.routes.{role} requires only component and path")
         component = dns(route["component"], f"{role} component")
         spec = mapping(components.get(component), f"component {component}")
-        service = mapping(spec.get("service"), f"component {component} service")
+        defaults = mapping(source.get("componentDefaults", {}), "componentDefaults")
+        default_service = mapping(defaults.get("service", {}), "componentDefaults.service")
+        component_service = mapping(spec.get("service", {}), f"component {component} service")
+        service = {**default_service, **component_service}
         targets[role] = (component, path(route["path"], f"{role} path"),
                          port(service.get("port"), f"{role} service port"),
                          port(service.get("targetPort"), f"{role} target port"))
@@ -152,10 +165,11 @@ def main():
     parser.add_argument("--auth-origin", help="HTTPS Authentik origin when distinct from the application origin")
     parser.add_argument("--release", required=True, help="application Helm release name")
     parser.add_argument("--platform-namespace", default="platform")
+    parser.add_argument("--namespace", help="application release namespace; defaults to its release name")
     args = parser.parse_args()
     try:
         with open(args.values, encoding="utf-8") as stream:
-            result = transform(yaml.load(stream, Loader=UniqueKeysLoader), args.origin, args.release, args.platform_namespace, args.auth_origin)
+            result = transform(yaml.load(stream, Loader=UniqueKeysLoader), args.origin, args.release, args.platform_namespace, args.auth_origin, args.namespace)
         yaml.safe_dump(result, sys.stdout, sort_keys=False)
     except (ValueError, TypeError, KeyError, OSError, yaml.YAMLError) as exc:
         parser.exit(2, f"invalid application gateway configuration: {exc}\n")

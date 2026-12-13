@@ -1,22 +1,32 @@
-{{- if or .Values.infrastructure.database.enabled .Values.infrastructure.media.enabled }}
+{{- $g := include "application.infrastructure" . | fromYaml }}
+{{- if or $g.database.enabled $g.media.enabled }}
 {{- range $name, $service := dict "postgres" .Values.postgres "silo" .Values.silo }}
-{{- if or (and (eq $name "postgres") $.Values.infrastructure.database.enabled) (and (eq $name "silo") $.Values.infrastructure.media.enabled) }}
-{{- $infrastructure := ternary $.Values.infrastructure.database $.Values.infrastructure.media (eq $name "postgres") }}
-{{- if not $infrastructure.clientPodSelectors }}{{ fail (printf "infrastructure.%s.clientPodSelectors must specify permitted workload labels" (ternary "database" "media" (eq $name "postgres"))) }}{{ end }}
+{{- if or (and (eq $name "postgres") $g.database.enabled) (and (eq $name "silo") $g.media.enabled) }}
+{{- $infrastructure := ternary $g.database $g.media (eq $name "postgres") }}
+{{- if and $infrastructure.clientPodSelectors $infrastructure.clientComponents }}{{ fail "clientPodSelectors and clientComponents are mutually exclusive" }}{{ end }}
+{{- $selectors := $infrastructure.clientPodSelectors | default list }}
+{{- if $infrastructure.clientComponents }}
+{{- if not (kindIs "slice" $infrastructure.clientComponents) }}{{ fail "clientComponents must be a list" }}{{ end }}
+{{- range $component := $infrastructure.clientComponents }}
+{{- if not (and (kindIs "string" $component) (hasKey $.Values.components $component)) }}{{ fail "clientComponents must refer to existing components" }}{{ end }}
+{{- $selectors = append $selectors (dict "app.kubernetes.io/name" (default $.Release.Name $.Values.nameOverride) "app.kubernetes.io/component" $component) }}
+{{- end }}
+{{- end }}
+{{- if not $selectors }}{{ fail (printf "infrastructure.%s.clientPodSelectors or clientComponents must specify permitted workloads" (ternary "database" "media" (eq $name "postgres"))) }}{{ end }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ $.Values.infrastructure.name }}-{{ $name }}-access
+  name: {{ $g.name }}-{{ $name }}-access
   namespace: {{ $.Values.platform.namespace }}
 spec:
   podSelector: { matchLabels: { app.kubernetes.io/name: {{ $service.name | quote }} } }
   policyTypes: [Ingress]
   ingress:
     - from:
-        {{- range $infrastructure.clientPodSelectors }}
+        {{- range $selectors }}
         {{- if not . }}{{ fail "clientPodSelectors entries must not be empty" }}{{ end }}
-        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $.Values.infrastructure.namespace | quote }} } }
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $g.namespace | quote }} } }
           podSelector:
             matchLabels: {{- toYaml . | nindent 14 }}
         {{- end }}
