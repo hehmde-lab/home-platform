@@ -39,18 +39,26 @@ class SetupOciTests(unittest.TestCase):
           'status home-platform')
             [[ ${TEST_EXISTING:-} || -f $AUTH_FILE.installed ]] || exit 1
             echo '{"version":1,"info":{"status":"deployed"}}' ;;
-          'get values') echo '{"authorization":{"enabled":false}}' ;;
+          'list --namespace') echo '[{"name":"home-platform","chart":"home-platform-'"${TEST_INSTALLED_VERSION:-0.1.1}"'"}]' ;;
           'upgrade --install') touch "$AUTH_FILE.installed" ;;
         esac''')
         self.stub('kubectl', '''echo "kubectl $*" >> "$TRACE"
         if [[ $* == *'get configmap home-platform-fresh-install'* ]]; then
           [[ ${TEST_EXISTING:-} ]] && echo configmap/home-platform-fresh-install
         fi
+        if [[ ${TEST_KUBECTL_FAIL:-} && $* == *'get secret platform-postgres-admin'* ]]; then exit 1; fi
+        if [[ ${TEST_POSTGRES_PV:-} && $* == *'get pv/platform-postgres-data'* ]]; then echo pv/platform-postgres-data; fi
+        if [[ ${TEST_EXISTING:-} && ! ${TEST_MISSING_SILO:-} && $* == *'get pvc/platform-silo-data'* ]]; then echo pvc/platform-silo-data; fi
+        if [[ ${TEST_EXISTING:-} && $* == *'get pv platform-silo-data'* ]]; then echo pv/platform-silo-data; fi
+        if [[ ${TEST_EXISTING:-} && $* == *'get secret/platform-silo-admin'* ]]; then echo secret/platform-silo-admin; fi
+        if [[ ${TEST_EXISTING:-} && $* == *'get secret platform-silo-admin'* ]]; then echo secret/platform-silo-admin; fi
+        if [[ ${TEST_EXISTING:-} && $* == *'get secret operator-oauth'* ]]; then echo secret/operator-oauth; fi
+        if [[ ${TEST_MYSQL:-} && $* == *'get pv platform-mysql-data'* ]]; then echo pv/platform-mysql-data; fi
         if [[ $* == *'get deployment operator'* ]]; then echo deployment/operator; fi
         exit 0''')
         self.stub('python3', '''if [[ $1 == -c ]]; then
-          if [[ $2 == *'values.get'* && ${TEST_GATEWAY_ON:-} ]]; then exit 1; fi
-          [[ $2 == *'"version"'* ]] && echo 1; exit 0; fi
+          if [[ $2 == *'x["chart"]'* ]]; then cat >/dev/null; echo home-platform-${TEST_INSTALLED_VERSION:-0.1.1}; exit 0; fi
+          [[ ${TEST_FAILED_RELEASE:-} ]] && exit 1; exit 0; fi
         echo 'tailscale bootstrap' >> "$TRACE"''')
         self.stub('openssl', 'printf abcdef0123456789')
         self.stub('k3s', 'exit 0')
@@ -108,14 +116,59 @@ class SetupOciTests(unittest.TestCase):
         self.assertNotIn('test-token', trace + result.stdout + result.stderr)
         self.assertTrue((self.root / 'config/helm/registry/config.json').is_file())
 
-    def test_existing_release_reuses_credentials_and_never_upgrades(self):
+    def test_existing_release_upgrades_with_preserved_values_without_reconfiguring_tailscale(self):
         self.auth.touch()
         result, trace = self.run_setup(TEST_EXISTING='1')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn('helm registry login', trace)
-        self.assertNotIn('helm upgrade', trace)
-        self.assertNotIn('kubectl create', trace)
+        self.assertIn('helm upgrade --install home-platform', trace)
+        self.assertIn('--reset-then-reuse-values', trace)
+        self.assertIn('--set tailscaleOperator.enabled=true', trace)
         self.assertNotIn('tailscale bootstrap', trace)
+        self.assertNotIn('create secret generic platform-silo-admin', trace)
+
+    def test_existing_release_refuses_mysql_volume(self):
+        self.auth.touch()
+        result, trace = self.run_setup(TEST_EXISTING='1', TEST_MYSQL='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Legacy MySQL volume', result.stderr)
+        self.assertNotIn('helm upgrade', trace)
+
+    def test_existing_release_refuses_downgrade(self):
+        self.auth.touch()
+        result, trace = self.run_setup(TEST_EXISTING='1', TEST_INSTALLED_VERSION='0.2.1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('refusing downgrade', result.stderr)
+        self.assertNotIn('helm upgrade', trace)
+
+    def test_existing_release_refuses_failed_status(self):
+        self.auth.touch()
+        result, trace = self.run_setup(TEST_EXISTING='1', TEST_FAILED_RELEASE='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('not deployed', result.stderr)
+        self.assertNotIn('helm upgrade', trace)
+
+    def test_existing_release_refuses_missing_silo_state(self):
+        self.auth.touch()
+        result, trace = self.run_setup(TEST_EXISTING='1', TEST_MISSING_SILO='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('recover Silo', result.stderr)
+        self.assertNotIn('helm upgrade', trace)
+
+    def test_secret_inspection_failure_stops_setup(self):
+        self.auth.touch()
+        result, trace = self.run_setup(TEST_KUBECTL_FAIL='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('create secret generic platform-postgres-admin', trace)
+        self.assertNotIn('helm upgrade', trace)
+
+    def test_missing_directory_with_existing_volume_refuses_initialization(self):
+        self.auth.touch()
+        (self.root / 'data/postgres').rmdir()
+        result, trace = self.run_setup(TEST_POSTGRES_PV='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('recover it first', result.stderr)
+        self.assertNotIn('helm upgrade', trace)
 
     def test_existing_data_without_credentials_refuses_regeneration(self):
         self.auth.touch()
@@ -127,15 +180,13 @@ class SetupOciTests(unittest.TestCase):
         self.assertNotIn('tailscale bootstrap', trace)
         self.assertNotIn('helm upgrade', trace)
 
-    def test_missing_data_directory_refuses_credential_generation(self):
+    def test_missing_data_directory_is_created_for_fresh_postgres(self):
         self.auth.touch()
         (self.root / 'data/postgres').rmdir()
         result, trace = self.run_setup()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('Missing or unsafe data directory', result.stderr)
-        self.assertFalse((self.root / 'credentials/POSTGRES_PASSWORD').exists())
-        self.assertNotIn('tailscale bootstrap', trace)
-        self.assertNotIn('helm upgrade', trace)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue((self.root / 'data/postgres').is_dir())
+        self.assertTrue((self.root / 'credentials/POSTGRES_PASSWORD').exists())
 
     def test_failed_login_stops_before_creating_platform_state(self):
         result, trace = self.run_setup(TEST_LOGIN_FAIL='1')

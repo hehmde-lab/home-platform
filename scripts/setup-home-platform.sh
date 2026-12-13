@@ -63,25 +63,52 @@ verify_platform() {
   kubectl -n tailscale rollout status deployment/operator --timeout=10m
 }
 
-marker=$(kubectl -n platform get configmap home-platform-fresh-install --ignore-not-found -o name 2>/dev/null || true)
+# An existing release must be owned by this setup flow. Never guess whether a
+# missing or failed release is safe to adopt or upgrade.
+marker=$(kubectl -n platform get configmap home-platform-fresh-install --ignore-not-found -o name)
 create_marker=false
+upgrading=false
 if [[ -z $marker ]]; then
-  # Never adopt an existing release or retained volume implicitly.
   if helm status home-platform --namespace platform >/dev/null 2>&1; then
-    echo 'An existing Home Platform release was found; use the documented upgrade procedure.' >&2
+    echo 'An existing Home Platform release was found; use the documented recovery procedure.' >&2
     exit 1
   fi
   for pv in platform-postgres-data platform-silo-data; do
-    if [[ -n $(kubectl get pv "$pv" --ignore-not-found -o name) ]]; then
-      echo "Existing volume $pv requires the documented recovery procedure." >&2
-      exit 1
-    fi
+    existing=$(kubectl get pv "$pv" --ignore-not-found -o name)
+    [[ -z $existing ]] || { echo "Existing volume $pv requires the documented recovery procedure." >&2; exit 1; }
   done
   create_marker=true
-elif helm status home-platform --namespace platform -o json 2>/dev/null | python3 -c 'import json,sys; sys.exit(json.load(sys.stdin)["info"]["status"] != "deployed")' 2>/dev/null; then
-  verify_platform
-  echo 'Home Platform is installed; use the documented upgrade procedure for changes.'
-  exit 0
+else
+  release_status=$(helm status home-platform --namespace platform -o json) || {
+    echo 'Cannot inspect the managed Home Platform release; use the documented recovery procedure.' >&2; exit 1;
+  }
+  if ! python3 -c 'import json,sys; sys.exit(json.load(sys.stdin)["info"]["status"] != "deployed")' <<<"$release_status"; then
+    echo 'Home Platform is not deployed; resolve the failed or pending release first.' >&2; exit 1
+  fi
+  installed_chart=$(helm list --namespace platform --filter '^home-platform$' -o json | python3 -c 'import json,sys; a=[x["chart"] for x in json.load(sys.stdin) if x["name"] == "home-platform"]; sys.exit(1) if len(a)!=1 else print(a[0])') || {
+    echo 'Cannot determine the installed chart version.' >&2; exit 1;
+  }
+  [[ $installed_chart =~ ^home-platform-(0\.[1-9][0-9]*\.[1-9][0-9]*)$ ]] || { echo 'Unrecognized installed chart version.' >&2; exit 1; }
+  installed_version=${BASH_REMATCH[1]}
+  IFS=. read -r _ installed_major installed_minor <<<"$installed_version"
+  IFS=. read -r _ target_major target_minor <<<"$chart_version"
+  if (( 10#$target_major < 10#$installed_major || (10#$target_major == 10#$installed_major && 10#$target_minor < 10#$installed_minor) )); then
+    echo 'Published chart is older than the installed release; refusing downgrade.' >&2; exit 1
+  fi
+  # MySQL migration and recovery of Silo are not implicit upgrades.
+  for resource in deployment/mysql pvc/platform-mysql-data; do
+    existing=$(kubectl -n platform get "$resource" --ignore-not-found -o name)
+    [[ -z $existing ]] || { echo "Legacy $resource exists; complete the database migration first." >&2; exit 1; }
+  done
+  existing=$(kubectl get pv platform-mysql-data --ignore-not-found -o name)
+  [[ -z $existing ]] || { echo 'Legacy MySQL volume exists; complete the database migration first.' >&2; exit 1; }
+  for resource in pvc/platform-silo-data secret/platform-silo-admin; do
+    existing=$(kubectl -n platform get "$resource" --ignore-not-found -o name)
+    [[ -n $existing ]] || { echo "Missing $resource; recover Silo before upgrading." >&2; exit 1; }
+  done
+  existing=$(kubectl get pv platform-silo-data --ignore-not-found -o name)
+  [[ -n $existing ]] || { echo 'Missing Silo persistent volume; recover Silo before upgrading.' >&2; exit 1; }
+  upgrading=true
 fi
 
 if $create_marker; then
@@ -90,15 +117,27 @@ if $create_marker; then
 fi
 kubectl create namespace tailscale --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 
+# A missing directory is safe to create only before PostgreSQL has a volume.
+[[ ! -L /var/lib/platform && ! -L /var/lib/platform/postgres ]] || { echo 'Unsafe PostgreSQL data path.' >&2; exit 1; }
+if [[ ! -d /var/lib/platform/postgres ]]; then
+  for resource in pv/platform-postgres-data; do
+    existing=$(kubectl get "$resource" --ignore-not-found -o name)
+    [[ -z $existing ]] || { echo 'PostgreSQL volume exists but its data directory is missing; recover it first.' >&2; exit 1; }
+  done
+  existing=$(kubectl -n platform get pvc/platform-postgres-data --ignore-not-found -o name)
+  [[ -z $existing ]] || { echo 'PostgreSQL claim exists but its data directory is missing; recover it first.' >&2; exit 1; }
+  install -d -m 0700 -o 999 -g 999 /var/lib/platform/postgres
+fi
+
 # Persist generated values root-only so a lost cluster Secret can be restored.
 credentials=/root/home-platform-credentials
 install -d -m 0700 "$credentials"
 ensure_secret() {
   local secret=$1 data_dir=$2
   shift 2
-  if [[ -n $(kubectl -n platform get secret "$secret" --ignore-not-found -o name) ]]; then
-    return
-  fi
+  local current
+  current=$(kubectl -n platform get secret "$secret" --ignore-not-found -o name)
+  if [[ -n $current ]]; then return; fi
   [[ -d $data_dir && ! -L $data_dir ]] || {
     echo "Missing or unsafe data directory $data_dir; initialize the server or recover data first." >&2
     exit 1
@@ -106,6 +145,7 @@ ensure_secret() {
   local args=() key file existing
   for key in "$@"; do
     file="$credentials/$key"
+    [[ ! -L $file ]] || { echo "Unsafe credentials path: $file" >&2; exit 1; }
     if [[ ! -f $file ]]; then
       existing=$(find "$data_dir" -mindepth 1 -maxdepth 1 -print -quit) || { echo "Cannot inspect $data_dir; refusing credential generation." >&2; exit 1; }
       if [[ -n $existing ]]; then
@@ -122,10 +162,19 @@ ensure_secret() {
 ensure_secret platform-postgres-admin /var/lib/platform/postgres POSTGRES_PASSWORD
 ensure_secret platform-silo-admin /var/lib/platform/silo MINIO_ROOT_USER MINIO_ROOT_PASSWORD
 
-python3 "$SCRIPT_DIR/tailscale-bootstrap.py"
+operator_secret=$(kubectl -n tailscale get secret operator-oauth --ignore-not-found -o name)
+if [[ -z $operator_secret ]]; then
+  python3 "$SCRIPT_DIR/tailscale-bootstrap.py"
+else
+  echo 'Using existing Tailscale operator credentials.'
+fi
 
-helm upgrade --install home-platform "$PLATFORM_CHART" --version "$chart_version" --namespace platform \
-  --set tailscaleOperator.enabled=true --wait --timeout 10m
+helm_args=(upgrade --install home-platform "$PLATFORM_CHART" --version "$chart_version" --namespace platform)
+if $upgrading; then
+  echo 'Helm upgrades may change or remove existing resources. Review the release and verify stateful backups and recovery before running setup.' >&2
+  helm_args+=(--reset-then-reuse-values)
+fi
+helm "${helm_args[@]}" --set tailscaleOperator.enabled=true --wait --timeout 10m
 verify_platform
 echo 'Platform and Tailscale operator deployments rolled out; verify the operator node in the Tailscale console.'
 echo "Back up $credentials securely outside this server; it contains administrator credentials."
