@@ -19,14 +19,14 @@ options are mutually exclusive with the slot. Generic protection of the platform
 namespace and global privileged-pod policy remain platform owned.
 
 Registration, verification and route activation are distinct stages. The application
-release initially installs with routes disabled. The operator command can verify the
+release initially installs with routes disabled. The reconciliation Job can verify the
 applied blueprint and its structural policy, then add its provider to the shared
 outpost as described below. Administrators still manage membership, MFA and recovery.
 To activate routes, the application chart checks installed guard policies, bindings,
 slot ownership, worker rollout/mount and Tailscale gateway isolation, and requires an
 acknowledgment bound to the current blueprint SHA-256. Authentik blueprint discovery
 and Kubernetes projected-volume updates are asynchronous; rendering is not an import
-check. Neither the chart nor the command continuously verifies authorization state.
+check. Neither the chart nor the Job continuously verifies authorization state.
 
 The new mode currently assumes the standard `kube-system` Traefik labels and one
 application. Existing installations with workloads need a separate protected ownership
@@ -37,49 +37,19 @@ ConfigMaps, platform workloads and privileged roles through Kubernetes RBAC. Tru
 platform administrators with ability to modify the registration slot, because imported
 blueprints have platform-wide Authentik privileges.
 
-`scripts/application-gateway-deploy.py` is an operator entry point for
-this sequence. It requires Python 3.12 or newer with PyYAML, Git, Helm and kubectl;
-an explicit kubeconfig and context; a trusted `system:masters` identity; the
-application namespace and any needed image-pull Secrets; and a bootstrapped shared
-platform with Authentik and verified Tailscale isolation. It archives both charts
-from an explicit full Git commit, keeping uncommitted checkout changes out of a
-deployment. It supplies the single application values file only to the application
-chart. Supply every component image digest, the exact gateway origin, and only
-non-secret application configuration overrides. Before changing the platform, it
-checks that the effective image-pull Secret references exist in the application and
-provisioning namespaces, that enabled provisioning administrator Secrets exist,
-and that any required platform administrator ConfigMap is immutable and populated.
-These checks return resource names only; they do not validate Secret contents, registry
-access, or credentials. An offline Helm render also checks application configuration
-before any platform upgrade; registration and bootstrap lookups are checked later
-against the live cluster.
-
-The command can install the guard and slot on an otherwise prepared platform, or
-resume after either step. Explicit `--enable-shared-gateway` is required to enable
-a currently disabled but already isolated shared gateway; an installed platform
-chart version mismatch requires `--allow-platform-chart-change` after review. It
-refuses old platform-owned application resources, which require a separate reviewed
-migration. It stops if a release is failed or pending, a guard is altered, or the
-slot belongs to another release. It waits for Authentik 2026.8.5 to report successful
-application of the exact projected blueprint (SHA-512), verifies the application,
-provider, expected flows and exclusive enabled users-group binding, then adds the
-provider to the embedded outpost and verifies the resulting provider set. It enables
-routes with a SHA-256 acknowledgment of the same live blueprint. An already active route keeps
-its previous acknowledgment and Helm rejects a changed blueprint; the command does
-not disable it during an ordinary image update. Its guard checks compare Kubernetes
-policy and binding definitions; they do not prove admission propagation, RBAC or
-network enforcement. A failed Helm operation can leave a partial release; inspect
-and recover it before retrying.
+Use a trusted `system:masters` identity and reviewed chart versions. Prepare the
+application namespace, required image-pull and provisioning Secrets, and an immutable
+platform administrator ConfigMap before installing the application. Supply component
+image digests, the exact gateway origin, and non-secret application configuration to
+the application chart. Review old platform-owned application resources and their
+ownership transition separately. A failed Helm operation can leave a partial release;
+inspect and recover it before retrying. Guard checks do not prove admission
+propagation, RBAC or network enforcement.
 
 Create a dedicated, active non-superuser Authentik service account and API token;
-the embedded outpost's own token is read-only. Store the API token in a private local
-file, outside Git, and pass only its path with `--authentik-token-file`. On Unix the
-file must be regular and accessible only to its owner; on Windows the administrator
-must restrict and verify the file owner and ACL because the command does not check them.
-The command reads the token into memory and uses a temporary
-loopback-only Kubernetes port forward; it does not place the token in Helm values,
-command arguments, or logs. Rotate and revoke it through Authentik and update the
-protected file when needed.
+the embedded outpost's own token is read-only. Store the token in the protected
+Kubernetes Secret described below, outside Git and Helm values. Rotate and revoke
+it through Authentik and update the Secret when needed.
 
 Give that account read access to the needed blueprint instances, applications,
 proxy providers, flows and groups, and **global read access to policy bindings** so
@@ -93,13 +63,13 @@ used global view permissions for `authentik_blueprints.view_blueprintinstance`,
 embedded outpost. It successfully reconciled that outpost and was denied a change
 to a different outpost. Recheck those grants and visibility on the target instance;
 the API cannot prove complete binding visibility, so an administrator must establish
-it and pass `--confirm-complete-policy-visibility`. The API check does not prove
+it before enabling the reconciler. The API check does not prove
 membership, human MFA enrollment or recovery, or real allowed/denied requests.
 
 All processes and administrators that modify the embedded outpost's provider list
 must use the same fixed Kubernetes ConfigMap lock
-`platform/platform-authentik-outpost-writer-lock`. Pass
-`--acknowledge-exclusive-writer` only after establishing this rule. The command
+`platform/platform-authentik-outpost-writer-lock`. Establish this rule before
+enabling the reconciler. The Job
 atomically creates the lock, reads and extends the list, verifies the result, then
 deletes the lock with UID and resource-version preconditions. Manual UI/API writers
 must likewise atomically acquire and hold this lock for their entire update; merely
@@ -123,7 +93,10 @@ complete policy-binding visibility and the exclusive-writer agreement below. The
 administrator then installs or upgrades the application with
 `gateway.automaticReconciliation=true` and `gateway.routes.enabled=false`. The
 post-install or post-upgrade Job verifies the registration and records protected
-evidence. A second upgrade sets `gateway.routes.enabled=true` and explicitly confirms
+evidence. It waits for Authentik 2026.8.5 to apply the exact blueprint, checks the
+provider, flows and enabled users-group binding, then adds the provider to the
+embedded outpost without removing existing providers and verifies the resulting set.
+A second upgrade sets `gateway.routes.enabled=true` and explicitly confirms
 `gateway.policyConfigured=true` after the administrator has checked membership,
 MFA and recovery. It verifies the evidence for the immediately preceding Helm
 revision before creating routes. Supply the same application values and image
