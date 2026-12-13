@@ -133,11 +133,6 @@ authorization:
   domain: ""
   authHost: ""
   tlsSecretName: ""
-  smtp:
-    address: ""
-    sender: ""
-    username: ""
-    port: 465
   applicationNamespace: ""
   frontendService: ""
   frontendPort: 80
@@ -148,8 +143,6 @@ authorization:
   workloadPodSelector: {}
   workloadPort: 8080
   applicationCredentialsSecret: ""
-  autheliaRules: []
-  defaultRedirectPath: /
   signedMedia:
     enabled: false
     path: ""
@@ -186,12 +179,5 @@ authorization:
     publishIngress: true
     traefikService: traefik
     traefikWebPort: 80
-  authelia:
-    image: authelia/authelia:4.39.28
-    secretsName: platform-authelia
-    usersSecretName: platform-authelia-users
-  redis:
-    image: redis:7.4.12-alpine
-    configSecretName: platform-redis
   apiErrors:
     image: ghcr.io/nginx/nginx-unprivileged:1.30.9-alpine

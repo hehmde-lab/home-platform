@@ -195,7 +195,6 @@ class AuthentikWorkloadTest(unittest.TestCase):
         allowed = workload['spec']['validations'][0]['expression'].split(' || ', 1)[1]
         self.assertEqual(allowed.replace(" && request.resource.resource == 'configmaps'", ''),
                          identity['spec']['validations'][0]['expression'].split(' || ', 1)[1])
-        self.assertFalse(any(r['kind'] == 'Deployment' and r['metadata']['name'] == 'platform-authelia' for r in resources))
 
 
 if __name__ == '__main__':

@@ -12,68 +12,8 @@ authorization:
   applicationCredentialsSecret: example-platform-secret
   credentialProvisionerUsers:
   - system:serviceaccount:platform:example-provisioner
-  defaultRedirectPath: /example
   signedMedia:
     enabled: true
     path: /media
     serviceName: silo
     servicePort: 9000
-  autheliaRules:
-  - domain: gateway.example.invalid
-    subject: group:example-users
-    resources:
-    - ^/example/api/(auth/(mode|me|csrf)|health|users|collections)([?].*)?$
-    - ^/example/api/collections/[0-9]+([?].*)?$
-    - ^/example/api/collections/[0-9]+/albums(/summaries)?([?].*)?$
-    - ^/example/api/collections/[0-9]+/memories(/(latest|previews|selection|deleted|[0-9]+))?([?].*)?$
-    - ^/example/api/collections/[0-9]+/memories/[0-9]+/assets/[a-f0-9-]{36}/download-url([?].*)?$
-    methods:
-    - GET
-    - HEAD
-    policy: two_factor
-  - domain: gateway.example.invalid
-    subject: group:example-users
-    resources:
-    - ^/example/api/(users|collections)([?].*)?$
-    - ^/example/api/collections/[0-9]+/(access/(users|roles)|albums|memories)([?].*)?$
-    - ^/example/api/collections/[0-9]+/memories/deleted/[0-9]+/restore([?].*)?$
-    - ^/example/api/collections/[0-9]+/memories/[0-9]+/(album-memberships|assets)([?].*)?$
-    - ^/example/api/collections/[0-9]+/memories/[0-9]+/assets/[a-f0-9-]{36}/complete([?].*)?$
-    - ^/example/api/collections/[0-9]+/memories/download-archive([?].*)?$
-    methods:
-    - POST
-    policy: two_factor
-  - domain: gateway.example.invalid
-    subject: group:example-users
-    resources:
-    - ^/example/api/collections/[0-9]+/memories/[0-9]+/assets/[a-f0-9-]{36}/upload([?].*)?$
-    methods:
-    - PUT
-    policy: two_factor
-  - domain: gateway.example.invalid
-    subject: group:example-users
-    resources:
-    - ^/example/api/collections/[0-9]+/memories/[0-9]+([?].*)?$
-    methods:
-    - PATCH
-    policy: two_factor
-  - domain: gateway.example.invalid
-    subject: group:example-users
-    resources:
-    - ^/example/api/collections/[0-9]+/access/[0-9]+([?].*)?$
-    - ^/example/api/collections/[0-9]+/memories/(deleted/)?[0-9]+([?].*)?$
-    methods:
-    - DELETE
-    policy: two_factor
-  - domain: gateway.example.invalid
-    resources:
-    - ^/example/api(/|[?]|$)
-    policy: deny
-  - domain: gateway.example.invalid
-    subject: group:example-users
-    resources:
-    - ^/example(/.*|[?].*)?$
-    methods:
-    - GET
-    - HEAD
-    policy: two_factor

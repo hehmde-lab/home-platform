@@ -8,9 +8,6 @@
 {{- if not .Values.workloadPodSelector -}}{{ fail "workloadPodSelector is required" }}{{- end -}}
 {{- $_ := required "applicationCredentialsSecret is required" .Values.applicationCredentialsSecret -}}
 {{- if not .Values.credentialProvisionerUsers -}}{{ fail "credentialProvisionerUsers is required" }}{{- end -}}
-{{- range .Values.autheliaRules -}}
-{{- if not (has .policy (list "deny" "two_factor")) -}}{{ fail "Authelia rules may only deny or require two_factor" }}{{- end -}}
-{{- end -}}
 {{- if .Values.signedMedia.enabled -}}
 {{- $mediaPath := required "signedMedia.path is required" .Values.signedMedia.path -}}
 {{- if or (not (hasPrefix "/" $mediaPath)) (eq $mediaPath "/") (hasPrefix (printf "%s/" $prefix) $mediaPath) (eq $prefix $mediaPath) -}}{{ fail "signedMedia.path must be distinct from the protected application path" }}{{- end -}}
@@ -34,11 +31,7 @@
 {{- end -}}
 
 {{- define "authorization.validatePlatform" -}}
-{{- if not .Values.identity.authentik.enabled -}}
-{{- if not .Values.authorization.smtp.address -}}{{- fail "smtp.address is required for secure enrollment notifications" -}}{{- end -}}
-{{- if not .Values.authorization.smtp.sender -}}{{- fail "smtp.sender is required for enrollment notifications" -}}{{- end -}}
-{{- if not .Values.authorization.smtp.username -}}{{- fail "smtp.username is required for enrollment notifications" -}}{{- end -}}
-{{- end -}}
+{{- if not .Values.identity.authentik.enabled -}}{{- fail "authorization requires identity.authentik.enabled" -}}{{- end -}}
 {{- if and .Values.identity.authentik.enabled (not .Values.identity.authentik.policyConfigured) -}}{{- fail "authentik gateway requires explicit policyConfigured acknowledgement after creating the application, provider, group binding and MFA policy" -}}{{- end -}}
 {{- if and .Values.identity.authentik.enabled (ne .Values.identity.authentik.baseUrl (printf "https://%s" .Values.authorization.authHost)) -}}{{- fail "identity.authentik.baseUrl must match the authorization authHost" -}}{{- end -}}
 {{- if ne .Release.Namespace (include "home-platform.namespace" .) -}}{{- fail "authorization requires the Helm release namespace to match platform.namespace.name" -}}{{- end -}}

@@ -24,9 +24,6 @@ spec:
   ingress:
     - from:
         - podSelector: { matchLabels: { home-platform.hehmde.dev/postgres-client: "true" } }
-        {{- if and .Values.authorization.enabled (not .Values.identity.authentik.enabled) }}
-        - podSelector: { matchLabels: { app: platform-authelia } }
-        {{- end }}
         {{- if .Values.identity.authentik.enabled }}
         - podSelector: { matchExpressions: [{ key: app, operator: In, values: [platform-authentik-server, platform-authentik-worker, platform-authentik-bootstrap, platform-authentik-database] }] }
         {{- end }}

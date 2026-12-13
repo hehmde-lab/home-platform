@@ -1,5 +1,4 @@
 import pathlib
-import re
 import subprocess
 import unittest
 
@@ -15,9 +14,9 @@ ARGS = [
     '--set', 'authorization.domain=lab.example',
     '--set', 'authorization.authHost=auth.lab.example',
     '--set', 'authorization.tlsSecretName=platform-tls',
-    '--set', 'authorization.smtp.address=submissions://smtp.example.com:465',
-    '--set', 'authorization.smtp.sender=auth@example.com',
-    '--set', 'authorization.smtp.username=auth@example.com',
+    '--set', 'identity.authentik.enabled=true',
+    '--set', 'identity.authentik.policyConfigured=true',
+    '--set', 'identity.authentik.baseUrl=https://auth.lab.example',
     '--set', 'authorization.tailscale.enabled=true',
 ]
 
@@ -35,6 +34,7 @@ class GatewayChartTest(unittest.TestCase):
     def test_tailscale_https_routes_use_one_host_and_fail_closed(self):
         args = [*ARGS, '--set', 'authorization.domain=platform-gateway.tail1234.ts.net',
                 '--set', 'authorization.authHost=platform-gateway.tail1234.ts.net',
+                '--set', 'identity.authentik.baseUrl=https://platform-gateway.tail1234.ts.net',
                 '--set', 'authorization.tailscale.httpsIngress=true']
         denied = subprocess.run(['helm', 'template', 'gateway', str(CHART), *args], capture_output=True, text=True)
         self.assertNotEqual(denied.returncode, 0)
@@ -49,24 +49,17 @@ class GatewayChartTest(unittest.TestCase):
         self.assertEqual(gateway['spec']['ingressClassName'], 'tailscale')
         self.assertEqual(gateway['spec']['tls'][0]['hosts'], ['platform-gateway'])
         self.assertEqual(gateway['spec']['rules'][0]['http']['paths'][0]['backend']['service']['name'], 'traefik')
-        for name in ('application-ui', 'application-api', 'platform-authelia-portal', 'platform-signed-media'):
+        for name in ('application-ui', 'application-api', 'platform-authentik-portal', 'platform-signed-media'):
             route = resource('Ingress', name)
             self.assertEqual(route['spec']['rules'][0]['host'], 'platform-gateway.tail1234.ts.net')
             self.assertNotIn('tls', route['spec'])
             self.assertEqual(route['metadata']['annotations']['traefik.ingress.kubernetes.io/router.entrypoints'], 'web')
-        portal = resource('Ingress', 'platform-authelia-portal')
-        self.assertEqual(portal['spec']['rules'][0]['http']['paths'][0]['path'], '/authelia')
+        portal = resource('Ingress', 'platform-authentik-portal')
+        self.assertEqual(portal['spec']['rules'][0]['http']['paths'][0]['path'], '/')
         media = resource('Middleware', 'platform-strip-media')
         self.assertEqual(media['spec']['stripPrefix']['prefixes'], ['/media'])
-        config = yaml.safe_load(resource('ConfigMap', 'platform-authelia-config')['data']['configuration.yml'])
-        self.assertEqual(config['server']['address'], 'tcp://0.0.0.0:9091/authelia')
         forward = resource('Middleware', 'platform-forward-auth')['spec']['forwardAuth']['address']
-        self.assertTrue(forward.endswith('/api/authz/forward-auth'))
-        self.assertNotIn('/authelia/api/authz/', forward)
-        pod = resource('Deployment', 'platform-authelia')['spec']['template']['spec']['containers'][0]
-        self.assertEqual(pod['readinessProbe']['httpGet']['path'], '/api/health')
-        self.assertEqual(config['session']['cookies'][0]['authelia_url'], 'https://platform-gateway.tail1234.ts.net/authelia')
-        self.assertEqual(config['session']['cookies'][0]['domain'], 'platform-gateway.tail1234.ts.net')
+        self.assertTrue(forward.endswith('/outpost.goauthentik.io/auth/traefik'))
         self.assertEqual(resource('Middleware', 'platform-clear-identity')['spec']['headers']['customRequestHeaders']['X-Forwarded-Proto'], 'https')
         admission = resource('ValidatingAdmissionPolicy', 'platform-protect-routing')
         expression = admission['spec']['validations'][0]['expression']
@@ -110,13 +103,9 @@ class GatewayChartTest(unittest.TestCase):
         self.assertNotIn('system:serviceaccounts:kube-system', expression)
 
     def test_identity_and_capability_are_isolated(self):
-        config = self.resource('ConfigMap', 'platform-authelia-config')['data']['configuration.yml']
-        auth = yaml.safe_load(config)
-        self.assertEqual(auth['access_control']['default_policy'], 'deny')
-        self.assertEqual(auth['access_control']['rules'][0]['policy'], 'two_factor')
         media = self.resource('Ingress', 'platform-signed-media')
         self.assertEqual(media['spec']['rules'][0]['http']['paths'][0]['backend']['service']['name'], 'silo')
-        self.assertEqual(self.resource('Middleware', 'platform-forward-auth')['spec']['forwardAuth']['authResponseHeaders'], ['Remote-User'])
+        self.assertEqual(self.resource('Middleware', 'platform-forward-auth')['spec']['forwardAuth']['authResponseHeaders'], ['X-authentik-uid', 'X-authentik-groups', 'X-authentik-email', 'X-authentik-name'])
         admission = self.resource('ValidatingAdmissionPolicy', 'platform-protect-routing')
         self.assertEqual(admission['spec']['failurePolicy'], 'Fail')
         self.assertIn('ingresses', admission['spec']['matchConstraints']['resourceRules'][0]['resources'])
@@ -147,34 +136,6 @@ class GatewayChartTest(unittest.TestCase):
         egress = self.resource('NetworkPolicy', 'platform-application-egress')
         self.assertEqual({p['ports'][0]['port'] for p in egress['spec']['egress']}, {53, 5432, 9000})
 
-    def test_policy_allows_known_api_operations_and_denies_unknown(self):
-        config = self.resource('ConfigMap', 'platform-authelia-config')['data']['configuration.yml']
-        rules = yaml.safe_load(config)['access_control']['rules']
-
-        def decision(method, path):
-            for rule in rules:
-                if method not in rule.get('methods', [method]):
-                    continue
-                if any(re.search(pattern, path) for pattern in rule['resources']):
-                    return rule['policy']
-            return 'deny'
-
-        asset = '13d205ed-0047-47c6-9ba9-b74edeb35150'
-        for method, path in [
-            ('GET', '/example/api/auth/csrf'),
-            ('GET', f'/example/api/collections/4/memories/2/assets/{asset}/download-url'),
-            ('POST', f'/example/api/collections/4/memories/2/assets/{asset}/complete'),
-            ('PUT', f'/example/api/collections/4/memories/2/assets/{asset}/upload'),
-            ('DELETE', '/example/api/collections/4/access/9'),
-            ('PATCH', '/example/api/collections/4/memories/2'),
-        ]:
-            self.assertEqual(decision(method, path), 'two_factor', path)
-        for method, path in [('GET', '/example/api/admin'), ('PUT', '/example/api/users'),
-                             ('POST', f'/example/api/collections/4/memories/2/assets/{asset}/upload'),
-                             ('PUT', f'/example/api/collections/4/memories/2/assets/{asset}/upload/extra'),
-                             ('POST', '/example/api/auth/login')]:
-            self.assertEqual(decision(method, path), 'deny', path)
-
     def test_missing_required_configuration_fails(self):
         result = subprocess.run(['helm', 'template', 'gateway', str(CHART), '--set', 'authorization.enabled=true'], capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
@@ -183,8 +144,21 @@ class GatewayChartTest(unittest.TestCase):
         output = subprocess.run(['helm', 'template', 'platform', str(CHART), '--namespace', 'platform'],
                                 check=True, capture_output=True, text=True).stdout
         resources = [r for r in yaml.safe_load_all(output) if r]
-        self.assertFalse(any(r['metadata']['name'] == 'platform-authelia' for r in resources))
+        self.assertFalse(any(r['metadata']['name'] == 'platform-authentik-portal' for r in resources))
         self.assertEqual([r['metadata']['name'] for r in resources if r['kind'] == 'ValidatingAdmissionPolicy'], ['platform-protect-bootstrap'])
+
+    def test_removed_gateway_values_are_rejected(self):
+        for override in ('authorization.authelia.image=old', 'authorization.autheliaRules[0].policy=deny',
+                         'authorization.redis.image=old', 'authorization.smtp.address=old',
+                         'authorization.defaultRedirectPath=/old'):
+            result = subprocess.run(['helm', 'template', 'platform', str(CHART), *ARGS, '--set', override], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0, override)
+            self.assertIn('no longer supported', result.stderr)
+
+    def test_gateway_requires_authentik(self):
+        for override in ('identity.authentik.enabled=false', 'identity.authentik.policyConfigured=false'):
+            result = subprocess.run(['helm', 'template', 'platform', str(CHART), *ARGS, '--set', override], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0, override)
 
     def test_mismatched_platform_contract_fails_closed(self):
         for override in ('platform.namespace.name=other', 'postgres.name=other',

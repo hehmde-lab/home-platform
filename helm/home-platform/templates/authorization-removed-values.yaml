@@ -1,0 +1,3 @@
+{{- range $key := list "authelia" "autheliaRules" "redis" "smtp" "defaultRedirectPath" -}}
+{{- if hasKey $.Values.authorization $key -}}{{ fail (printf "authorization.%s is no longer supported; remove obsolete gateway values" $key) }}{{- end -}}
+{{- end -}}

@@ -50,42 +50,6 @@ spec:
         - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Release.Namespace }} } }
           podSelector: { matchLabels: { app.kubernetes.io/name: silo } }
       ports: [{ protocol: TCP, port: 9000 }]
-{{- if not $.Values.identity.authentik.enabled }}
----
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata: { name: platform-authelia-ingress, namespace: {{ .Release.Namespace }} }
-spec:
-  podSelector: { matchLabels: { app: platform-authelia } }
-  policyTypes: [Ingress, Egress]
-  ingress:
-    - from:
-        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.tailscale.traefikNamespace }} } }
-          podSelector:
-            matchLabels: {{- toYaml .Values.tailscale.traefikSelector | nindent 14 }}
-      ports: [{ protocol: TCP, port: 9091 }]
-  egress:
-    - to:
-        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
-          podSelector: { matchLabels: { k8s-app: kube-dns } }
-      ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
-    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: postgres } } }]
-      ports: [{ protocol: TCP, port: 5432 }]
-    - to: [{ podSelector: { matchLabels: { app: platform-redis } } }]
-      ports: [{ protocol: TCP, port: 6379 }]
-    - ports: [{ protocol: TCP, port: {{ .Values.smtp.port }} }]
----
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata: { name: platform-redis-ingress, namespace: {{ .Release.Namespace }} }
-spec:
-  podSelector: { matchLabels: { app: platform-redis } }
-  policyTypes: [Ingress, Egress]
-  ingress:
-    - from: [{ podSelector: { matchLabels: { app: platform-authelia } } }]
-      ports: [{ protocol: TCP, port: 6379 }]
-  egress: []
-{{- end }}
 
 {{- end }}
 {{- end }}
