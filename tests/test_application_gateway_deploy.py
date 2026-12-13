@@ -19,7 +19,8 @@ def args(**overrides):
     data = dict(release="example", namespace="example", platform_release="home-platform", chart_commit="a" * 40,
                 origin="https://platform.tail1234.ts.net", image_digest=["frontend=sha256:" + "b" * 64],
                 config=[], kubeconfig="/tmp/kube", context="trusted", timeout="10m", enable_shared_gateway=False,
-                allow_platform_chart_change=False, values="unused")
+                allow_platform_chart_change=False, acknowledge_exclusive_writer=True, confirm_complete_policy_visibility=True,
+                import_timeout=300, authentik_token_file="unused", values="unused")
     data.update(overrides)
     return argparse.Namespace(**data)
 
@@ -61,7 +62,8 @@ class GatewayDeployTest(unittest.TestCase):
             self.assertEqual(images["frontend"], "sha256:" + "b" * 64)
             for change in ({"image_digest": []}, {"image_digest": ["frontend=latest"]},
                            {"origin": "http://unsafe"}, {"chart_commit": "main"},
-                           {"config": ["ACCESS_TOKEN=secret"]}, {"config": ["PUBLIC_ORIGIN=https://other.ts.net"]}):
+                           {"config": ["ACCESS_TOKEN=secret"]}, {"config": ["PUBLIC_ORIGIN=https://other.ts.net"]},
+                           {"acknowledge_exclusive_writer": False}, {"confirm_complete_policy_visibility": False}):
                 bad = vars(valid).copy(); bad.update(change)
                 with self.assertRaises(deploy.DeploymentError):
                     deploy.parse_inputs(argparse.Namespace(**bad))
@@ -82,12 +84,15 @@ class GatewayDeployTest(unittest.TestCase):
         ack = "c" * 64
         op.obj = lambda *unused: {"metadata": {"name": "example"}}
         op.preflight_application = lambda *unused: None
+        op.preflight_identity = lambda: None
         op.ensure_platform = lambda: None
         op.release = lambda *unused: {"status": "deployed"}
         op.release_values = lambda *unused: {"gateway": {"routes": {"enabled": True}, "policyConfigured": True, "acknowledgedBlueprintSha256": ack}}
         op.slot_hash = lambda: ack
         applied = []
         op.apply = applied.append
+        op.dry_run = lambda *unused: None
+        op.reconcile_identity = lambda *unused: None
         op.deploy()
         self.assertEqual(len(applied), 1)
         self.assertIn("gateway.routes.enabled=true", applied[0])
@@ -98,23 +103,21 @@ class GatewayDeployTest(unittest.TestCase):
             op.deploy()
         self.assertEqual(len(applied), 1)
 
-    def test_new_install_stops_without_manual_verification_and_detects_changed_blueprint(self):
+    def test_new_install_stops_when_identity_reconciliation_fails(self):
         a = args(); op = deploy.Operator(a, {}, {"frontend": "sha256:" + "b" * 64}, {}, "platform", "app")
         op.obj = lambda *unused: {"metadata": {"name": "example"}}
         op.preflight_application = lambda *unused: None
+        op.preflight_identity = lambda: None
         op.ensure_platform = lambda: None
         op.release = lambda *unused: None
         applied = []
         op.apply = applied.append
         op.slot_hash = lambda: "c" * 64
-        with patch.object(deploy.sys.stdin, "isatty", return_value=False):
-            with self.assertRaises(deploy.DeploymentError):
-                op.deploy()
-        self.assertEqual(len(applied), 0)
-        hashes = iter(["c" * 64, "d" * 64]); op.slot_hash = lambda: next(hashes)
-        with patch.object(deploy.sys.stdin, "isatty", return_value=True), patch("builtins.input", return_value="VERIFIED"):
-            with self.assertRaises(deploy.DeploymentError):
-                op.deploy()
+        def fail(_):
+            raise deploy.DeploymentError("identity unavailable")
+        op.reconcile_identity = fail
+        with self.assertRaises(deploy.DeploymentError):
+            op.deploy()
         self.assertEqual(len(applied), 1)
         self.assertTrue(all("gateway.routes.enabled=false" in item for item in applied))
 
@@ -122,28 +125,30 @@ class GatewayDeployTest(unittest.TestCase):
         a = args(); op = deploy.Operator(a, {}, {"frontend": "sha256:" + "b" * 64}, {}, "platform", "app")
         op.obj = lambda *unused: {"metadata": {"name": "example"}}
         op.preflight_application = lambda *unused: None
+        op.preflight_identity = lambda: None
         op.ensure_platform = lambda: None
         op.release = lambda *unused: None
         op.slot_hash = lambda: "c" * 64
+        op.reconcile_identity = lambda *unused: None
         applied = []; op.apply = applied.append
-        with patch.object(deploy.sys.stdin, "isatty", return_value=True), patch("builtins.input", return_value="VERIFIED"):
-            op.deploy()
+        op.deploy()
         self.assertEqual(len(applied), 2)
         self.assertIn("gateway.routes.enabled=false", applied[0])
         self.assertIn("gateway.routes.enabled=true", applied[1])
         self.assertIn("gateway.acknowledgedBlueprintSha256=" + "c" * 64, applied[1])
 
-    def test_eof_during_verification_keeps_routes_disabled(self):
+    def test_changed_registration_during_reconciliation_keeps_routes_disabled(self):
         a = args(); op = deploy.Operator(a, {}, {"frontend": "sha256:" + "b" * 64}, {}, "platform", "app")
         op.obj = lambda *unused: {"metadata": {"name": "example"}}
         op.preflight_application = lambda *unused: None
+        op.preflight_identity = lambda: None
         op.ensure_platform = lambda: None
         op.release = lambda *unused: None
-        op.slot_hash = lambda: "c" * 64
+        hashes = iter(["c" * 64, "d" * 64]); op.slot_hash = lambda: next(hashes)
+        op.reconcile_identity = lambda *unused: None
         applied = []; op.apply = applied.append
-        with patch.object(deploy.sys.stdin, "isatty", return_value=True), patch("builtins.input", side_effect=EOFError):
-            with self.assertRaises(deploy.DeploymentError):
-                op.deploy()
+        with self.assertRaises(deploy.DeploymentError):
+            op.deploy()
         self.assertEqual(len(applied), 1)
         self.assertIn("gateway.routes.enabled=false", applied[0])
 

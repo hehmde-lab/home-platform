@@ -3,6 +3,7 @@
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import re
 import subprocess
@@ -13,6 +14,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import yaml
+
+_auth_spec = importlib.util.spec_from_file_location("authentik_gateway", Path(__file__).with_name("authentik_gateway.py"))
+authentik_gateway = importlib.util.module_from_spec(_auth_spec)
+_auth_spec.loader.exec_module(authentik_gateway)
 
 NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -90,12 +95,19 @@ def parse_inputs(args):
         raise DeploymentError("chart commit must be an exact 40-character lowercase Git SHA")
     if not ORIGIN.fullmatch(args.origin):
         raise DeploymentError("origin must be an exact lowercase HTTPS Tailscale DNS origin")
+    if not args.acknowledge_exclusive_writer or not args.confirm_complete_policy_visibility:
+        raise DeploymentError("acknowledge exclusive outpost writing and complete policy visibility before deployment")
+    if not 15 <= args.import_timeout <= 1800:
+        raise DeploymentError("import timeout must be between 15 and 1800 seconds")
     try:
         values = yaml.safe_load(Path(args.values).read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as exc:
         raise DeploymentError("cannot read application values") from exc
     if not isinstance(values, dict) or not isinstance(values.get("components"), dict) or not values["components"]:
         raise DeploymentError("application values must declare components")
+    slug = values.get("nameOverride") or args.release
+    if not isinstance(slug, str) or len(slug) > 48 or not NAME.fullmatch(slug):
+        raise DeploymentError("application name must be a simple DNS label of at most 48 characters")
     components = values["components"]
     if any(not isinstance(name, str) or not NAME.fullmatch(name) for name in components):
         raise DeploymentError("component names must be simple DNS labels")
@@ -166,9 +178,11 @@ def effective_pull_names(values, namespace_kind):
 
 
 class Operator:
-    def __init__(self, args, values, images, config, platform_chart, app_chart):
+    def __init__(self, args, values, images, config, platform_chart, app_chart, api_token=None):
         self.a, self.values, self.images, self.config = args, values, images, config
         self.platform_chart, self.app_chart = str(platform_chart), str(app_chart)
+        self.api_token = api_token
+        self.slug = values.get("nameOverride") or args.release
         self.kubectl = ["kubectl", "--kubeconfig", args.kubeconfig, "--context", args.context]
         self.helm = ["helm", "--kubeconfig", args.kubeconfig, "--kube-context", args.context]
 
@@ -251,6 +265,9 @@ class Operator:
         wait = ["--wait", "--wait-for-jobs", "--timeout", self.a.timeout]
         run(cmd + wait + ["--dry-run=server", "--hide-secret"])
         run(cmd + wait)
+
+    def dry_run(self, cmd):
+        run(cmd + ["--wait", "--wait-for-jobs", "--timeout", self.a.timeout, "--dry-run=server", "--hide-secret"])
 
     def no_legacy_application_resources(self):
         manifest = run(self.helm + ["get", "manifest", self.a.platform_release, "-n", "platform"])
@@ -361,7 +378,7 @@ class Operator:
                 "--set-string", "gateway.acknowledgedBlueprintSha256=" + acknowledged]
         return cmd
 
-    def slot_hash(self):
+    def slot_content(self):
         slot = self.obj("configmap", SLOT, "platform")
         if not slot:
             raise DeploymentError("application registration is absent")
@@ -372,7 +389,43 @@ class Operator:
         body = slot.get("data", {}).get("application.yaml")
         if not isinstance(body, str) or not body:
             raise DeploymentError("application registration has no blueprint")
-        return hashlib.sha256(body.encode("utf-8")).hexdigest()
+        return body
+
+    def slot_hash(self):
+        return hashlib.sha256(self.slot_content().encode("utf-8")).hexdigest()
+
+    def preflight_identity(self):
+        if self.obj("configmap", authentik_gateway.LOCK, "platform"):
+            raise DeploymentError("outpost writer lock already exists; inspect the current writer before retrying")
+        with authentik_gateway.port_forward(self.kubectl) as (port, process):
+            api = authentik_gateway.API(port, process, self.api_token)
+            authentik_gateway.preflight(api)
+
+    def reconcile_identity(self, expected_hash):
+        content = self.slot_content()
+        if hashlib.sha256(content.encode("utf-8")).hexdigest() != expected_hash:
+            raise DeploymentError("application registration changed before identity reconciliation")
+        with authentik_gateway.port_forward(self.kubectl) as (port, process):
+            api = authentik_gateway.API(port, process, self.api_token)
+            authentik_gateway.preflight(api)
+            provider = authentik_gateway.wait_for_import(api, self.slug, self.a.origin, content, self.a.import_timeout)
+            with authentik_gateway.OutpostLock(self.kubectl, run) as lock:
+                if self.slot_hash() != expected_hash:
+                    raise DeploymentError("application registration changed during identity reconciliation")
+                try:
+                    current_provider = authentik_gateway.verify_import(api, self.slug, self.a.origin, content)
+                except authentik_gateway.PendingImport as exc:
+                    raise DeploymentError("blueprint import changed during identity reconciliation") from exc
+                if current_provider != provider:
+                    raise DeploymentError("application provider changed during identity reconciliation")
+                try:
+                    authentik_gateway.reconcile_outpost(api, lock, provider)
+                except authentik_gateway.ReconciliationError as exc:
+                    if lock.retain:
+                        raise DeploymentError("outpost update was not confirmed; writer lock retained for administrator review") from exc
+                    raise
+                if self.slot_hash() != expected_hash:
+                    raise DeploymentError("application registration changed during identity reconciliation")
 
     def deploy(self):
         if not self.obj("namespace", self.a.namespace):
@@ -382,40 +435,32 @@ class Operator:
         initial_active = initial_gateway.get("routes", {}).get("enabled", False)
         if not isinstance(initial_active, bool):
             raise DeploymentError("installed gateway route state is invalid")
-        if not initial_active and not sys.stdin.isatty():
-            raise DeploymentError("interactive Authentik administrator verification is required; rerun from a terminal")
         self.preflight_application(initial)
+        self.preflight_identity()
         self.ensure_platform()
         current = self.release(self.a.namespace, self.a.release)
         gateway = self.release_values(self.a.namespace, self.a.release).get("gateway", {}) if current else {}
         active = gateway.get("routes", {}).get("enabled", False)
         if not isinstance(active, bool):
             raise DeploymentError("installed gateway route state is invalid")
-        if not active and not sys.stdin.isatty():
-            raise DeploymentError("interactive Authentik administrator verification is required; rerun from a terminal")
         if active:
             ack = gateway.get("acknowledgedBlueprintSha256", "")
             if not gateway.get("policyConfigured") or not re.fullmatch(r"[0-9a-f]{64}", str(ack)) or self.slot_hash() != ack:
                 raise DeploymentError("active gateway acknowledgment is missing or differs from its registration")
             print("Updating the active application; preserving its existing gateway acknowledgment.")
+            self.dry_run(self.app_command(True, ack))
+            self.reconcile_identity(ack)
             self.apply(self.app_command(True, ack))
             return
         print("Installing the application with routes disabled.")
         self.apply(self.app_command(False))
         before = self.slot_hash()
-        print("Verify the imported application, provider and group binding; confirm membership and MFA.")
-        print("Add the provider to the shared Authentik outpost without removing existing providers.")
-        print("Verify these in Authentik before continuing; the script does not perform these checks.")
-        try:
-            answer = input("Type VERIFIED to confirm these checks, or anything else to stop: ")
-        except EOFError as exc:
-            raise DeploymentError("administrator verification interrupted; routes remain disabled") from exc
-        if answer != "VERIFIED":
-            raise DeploymentError("administrator verification not confirmed; routes remain disabled")
+        print("Waiting for Authentik import and reconciling the embedded outpost.")
+        self.reconcile_identity(before)
         if self.slot_hash() != before:
-            raise DeploymentError("registration changed during verification; repeat verification")
+            raise DeploymentError("registration changed during identity reconciliation")
         self.apply(self.app_command(True, before))
-        print("Application routes enabled; verify allowed and denied requests and actual media traffic.")
+        print("Application routes enabled; verify user membership, MFA, allowed and denied requests, and media traffic.")
 
 
 def parser():
@@ -425,6 +470,10 @@ def parser():
     p.add_argument("--platform-release", default="home-platform")
     p.add_argument("--enable-shared-gateway", action="store_true", help="explicitly enable a previously prepared and verified shared gateway")
     p.add_argument("--allow-platform-chart-change", action="store_true", help="allow a separately reviewed shared platform chart change")
+    p.add_argument("--authentik-token-file", required=True, help="private file containing a scoped Authentik API token")
+    p.add_argument("--acknowledge-exclusive-writer", action="store_true", help="confirm every outpost writer follows the shared lock")
+    p.add_argument("--confirm-complete-policy-visibility", action="store_true", help="confirm the token has global read access to all policy bindings")
+    p.add_argument("--import-timeout", type=int, default=300, help="seconds to wait for blueprint import (15–1800)")
     p.add_argument("--image-digest", action="append", default=[], metavar="COMPONENT=sha256:...")
     p.add_argument("--config", action="append", default=[], metavar="KEY=VALUE", help="non-secret applicationConfig.data override")
     p.add_argument("--timeout", default="10m")
@@ -435,14 +484,15 @@ def main(argv=None):
     args = parser().parse_args(argv)
     try:
         values, images, config = parse_inputs(args)
+        token = authentik_gateway.read_token(args.authentik_token_file)
         repo = Path(args.chart_repo).resolve(strict=True)
         with tempfile.TemporaryDirectory(prefix="application-gateway-") as tmp:
             archive = Path(tmp) / "charts.tar"
             run(["git", "-c", "safe.directory=" + str(repo), "-C", str(repo), "archive", args.chart_commit, "helm/home-platform", "helm/application", "-o", str(archive)])
             with tarfile.open(archive) as tar:
                 tar.extractall(tmp, filter="data")
-            Operator(args, values, images, config, Path(tmp) / "helm/home-platform", Path(tmp) / "helm/application").deploy()
-    except (DeploymentError, OSError, tarfile.TarError) as exc:
+            Operator(args, values, images, config, Path(tmp) / "helm/home-platform", Path(tmp) / "helm/application", token).deploy()
+    except (DeploymentError, authentik_gateway.ReconciliationError, OSError, tarfile.TarError) as exc:
         print(f"Stopped: {exc}", file=sys.stderr)
         return 1
     except (KeyError, TypeError, ValueError, UnicodeError):

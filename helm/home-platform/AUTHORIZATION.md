@@ -18,16 +18,15 @@ Tailscale isolation and cluster-wide routing guard. Existing inline/external blu
 options are mutually exclusive with the slot. Generic protection of the platform
 namespace and global privileged-pod policy remain platform owned.
 
-Registration, operator verification and route activation are distinct stages. The
-application release initially installs with routes disabled; an Authentik administrator
-must verify the import and policy bindings, add its provider to the shared outpost
-without replacing any other providers, and verify memberships and MFA. To activate
-routes, the application chart checks installed guard policies, bindings, slot ownership,
-worker rollout/mount and Tailscale gateway isolation, and requires an explicit
-acknowledgment bound to the current blueprint SHA-256. This does not automatically
-reconcile or continuously verify the outpost. See the application repository's
-`GATEWAY.md` for the operator sequence. Authentik blueprint discovery and Kubernetes
-projected-volume updates are asynchronous; successful rendering is not an import check.
+Registration, verification and route activation are distinct stages. The application
+release initially installs with routes disabled. The operator command can verify the
+applied blueprint and its structural policy, then add its provider to the shared
+outpost as described below. Administrators still manage membership, MFA and recovery.
+To activate routes, the application chart checks installed guard policies, bindings,
+slot ownership, worker rollout/mount and Tailscale gateway isolation, and requires an
+acknowledgment bound to the current blueprint SHA-256. Authentik blueprint discovery
+and Kubernetes projected-volume updates are asynchronous; rendering is not an import
+check. Neither the chart nor the command continuously verifies authorization state.
 
 The new mode currently assumes the standard `kube-system` Traefik labels and one
 application. Existing installations with workloads need a separate protected ownership
@@ -38,7 +37,7 @@ ConfigMaps, platform workloads and privileged roles through Kubernetes RBAC. Tru
 platform administrators with ability to modify the registration slot, because imported
 blueprints have platform-wide Authentik privileges.
 
-`scripts/application-gateway-deploy.py` is an interactive operator entry point for
+`scripts/application-gateway-deploy.py` is an operator entry point for
 this sequence. It requires Python 3.12 or newer with PyYAML, Git, Helm and kubectl;
 an explicit kubeconfig and context; a trusted `system:masters` identity; the
 application namespace and any needed image-pull Secrets; and a bootstrapped shared
@@ -61,15 +60,59 @@ a currently disabled but already isolated shared gateway; an installed platform
 chart version mismatch requires `--allow-platform-chart-change` after review. It
 refuses old platform-owned application resources, which require a separate reviewed
 migration. It stops if a release is failed or pending, a guard is altered, or the
-slot belongs to another release. It pauses for an administrator to verify Authentik
-import, bindings, membership, MFA and additive outpost assignment, then enables
-routes with a hash of the verified live blueprint. An already active route keeps
+slot belongs to another release. It waits for Authentik 2026.8.5 to report successful
+application of the exact projected blueprint (SHA-512), verifies the application,
+provider, expected flows and exclusive enabled users-group binding, then adds the
+provider to the embedded outpost and verifies the resulting provider set. It enables
+routes with a SHA-256 acknowledgment of the same live blueprint. An already active route keeps
 its previous acknowledgment and Helm rejects a changed blueprint; the command does
-not disable it during an ordinary image update. It does not call the Authentik API
-or continuously monitor authorization state. Its guard checks compare Kubernetes
+not disable it during an ordinary image update. Its guard checks compare Kubernetes
 policy and binding definitions; they do not prove admission propagation, RBAC or
 network enforcement. A failed Helm operation can leave a partial release; inspect
 and recover it before retrying.
+
+Create a dedicated, active non-superuser Authentik service account and API token;
+the embedded outpost's own token is read-only. Store the API token in a private local
+file, outside Git, and pass only its path with `--authentik-token-file`. On Unix the
+file must be regular and accessible only to its owner; on Windows the administrator
+must restrict and verify the file owner and ACL because the command does not check them.
+The command reads the token into memory and uses a temporary
+loopback-only Kubernetes port forward; it does not place the token in Helm values,
+command arguments, or logs. Rotate and revoke it through Authentik and update the
+protected file when needed.
+
+Give that account read access to the needed blueprint instances, applications,
+proxy providers, flows and groups, and **global read access to policy bindings** so
+the API does not hide an additional allowing binding. Grant view and change access
+only to the embedded outpost object for writes. An isolated 2026.8.5 AMD64 test
+used global view permissions for `authentik_blueprints.view_blueprintinstance`,
+`authentik_core.view_application`, `authentik_core.view_group`,
+`authentik_providers_proxy.view_proxyprovider`, `authentik_flows.view_flow`, and
+`authentik_policies.view_policybinding`, plus object-scoped
+`authentik_outposts.view_outpost` and `authentik_outposts.change_outpost` for the
+embedded outpost. It successfully reconciled that outpost and was denied a change
+to a different outpost. Recheck those grants and visibility on the target instance;
+the API cannot prove complete binding visibility, so an administrator must establish
+it and pass `--confirm-complete-policy-visibility`. The API check does not prove
+membership, human MFA enrollment or recovery, or real allowed/denied requests.
+
+All processes and administrators that modify the embedded outpost's provider list
+must use the same fixed Kubernetes ConfigMap lock
+`platform/platform-authentik-outpost-writer-lock`. Pass
+`--acknowledge-exclusive-writer` only after establishing this rule. The command
+atomically creates the lock, reads and extends the list, verifies the result, then
+deletes the lock with UID and resource-version preconditions. Manual UI/API writers
+must likewise atomically acquire and hold this lock for their entire update; merely
+checking that it is absent is not sufficient. Writers that ignore the lock are not
+blocked and can race. A crash or uncertain PATCH intentionally leaves the lock in
+place: first verify the old writer and any in-flight request have stopped, inspect
+the outpost's complete provider list, then have a platform administrator remove the
+stale lock deliberately before retrying. Never automatically steal or expire it.
+
+The exact import-hash and outpost-list behavior are based on the pinned 2026.8.5
+[blueprint task](https://raw.githubusercontent.com/goauthentik/authentik/version/2026.8.5/authentik/blueprints/v1/tasks.py)
+and [outpost API](https://raw.githubusercontent.com/goauthentik/authentik/version/2026.8.5/authentik/outposts/api/outposts.py)
+sources. Recheck and test these assumptions before changing the Authentik version.
 
 The Tailscale HTTPS mode depends on the configured proxy, Traefik ingress isolation and admission protections. Verify NetworkPolicy enforcement and RBAC in the actual cluster, reject forged identity headers, and test direct Pod, Service and LAN bypass attempts. Tailnet access is not application authorization. No Funnel is configured by this chart.
 
