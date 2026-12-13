@@ -1,0 +1,53 @@
+{{- if .Values.gateway.routes.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: platform-api-errors, namespace: {{ .Release.Namespace }} }
+data:
+  nginx.conf: |
+    pid /tmp/nginx.pid;
+    events {}
+    http {
+      access_log off;
+      server {
+        listen 8080;
+        default_type application/json;
+        add_header Cache-Control no-store always;
+        location / { return 200 '{"error":"unauthorized"}'; }
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: platform-api-errors, namespace: {{ .Release.Namespace }} }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: platform-api-errors } }
+  template:
+    metadata: { labels: { app: platform-api-errors } }
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: errors
+          image: {{ .Values.gateway.apiErrorsImage | quote }}
+          ports: [{ name: http, containerPort: 8080 }]
+          volumeMounts: [{ name: config, mountPath: /etc/nginx/nginx.conf, subPath: nginx.conf, readOnly: true }]
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+            seccompProfile: { type: RuntimeDefault }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+      volumes:
+        - name: config
+          configMap: { name: platform-api-errors }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: platform-api-errors, namespace: {{ .Release.Namespace }} }
+spec:
+  selector: { app: platform-api-errors }
+  ports: [{ name: http, port: 8080, targetPort: http }]
+
+{{- end }}

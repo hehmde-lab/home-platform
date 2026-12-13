@@ -1,0 +1,50 @@
+{{- if and .Values.authorization.enabled .Values.authorization.applicationOwnedGateway }}
+{{- include "authorization.validatePlatform" . }}
+{{- $a := .Values.authorization }}
+{{- $domain := required "authorization.domain is required" $a.domain }}
+{{- $host := required "authorization.authHost is required" $a.authHost }}
+{{- if not (regexMatch `^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$` $domain) }}{{ fail "domain must be a lowercase DNS hostname" }}{{ end }}
+{{- if $a.tailscale.httpsIngress }}
+{{- if not $a.tailscale.enabled }}{{ fail "Tailscale HTTPS ingress requires tailscale.enabled" }}{{ end }}
+{{- if not $a.tailscale.isolationAcknowledged }}{{ fail "Tailscale HTTPS ingress requires isolated Traefik web entrypoint acknowledgement" }}{{ end }}
+{{- if ne $host $domain }}{{ fail "Tailscale HTTPS ingress requires authHost to equal domain" }}{{ end }}
+{{- if not (and (hasPrefix (printf "%s." $a.tailscale.hostname) $domain) (hasSuffix ".ts.net" $domain)) }}{{ fail "domain must be the Tailscale gateway hostname under ts.net" }}{{ end }}
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata: { name: platform-external-https, namespace: {{ .Release.Namespace }} }
+spec:
+  headers:
+    customRequestHeaders:
+      X-Forwarded-Proto: https
+      X-Forwarded-Host: {{ $domain | quote }}
+      X-Forwarded-Port: "443"
+      Forwarded: ""
+---
+{{- else }}
+{{- if not (hasSuffix (printf ".%s" $domain) $host) }}{{ fail "authHost must be a subdomain of domain" }}{{ end }}
+{{- if not $a.tlsSecretName }}{{ fail "tlsSecretName is required in platform namespace" }}{{ end }}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: platform-authentik-portal
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: {{ if $a.tailscale.httpsIngress }}web{{ else }}websecure{{ end }}
+    {{- if $a.tailscale.httpsIngress }}
+    traefik.ingress.kubernetes.io/router.middlewares: {{ printf "%s-platform-external-https@kubernetescrd" .Release.Namespace | quote }}
+spec:
+  ingressClassName: traefik
+  {{- else }}
+spec:
+  ingressClassName: traefik
+  tls: [{ hosts: [{{ $host | quote }}], secretName: {{ $a.tlsSecretName }} }]
+  {{- end }}
+  rules:
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: platform-authentik, port: { number: 9000 } } }
+{{- end }}

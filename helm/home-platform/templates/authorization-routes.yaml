@@ -1,4 +1,4 @@
-{{- if .Values.authorization.enabled }}
+{{- if and .Values.authorization.enabled (not .Values.authorization.applicationOwnedGateway) }}
 {{- include "authorization.validatePlatform" . }}
 {{- $context := dict "Values" .Values.authorization "Release" .Release "Chart" .Chart "Capabilities" .Capabilities }}
 {{- with $context }}

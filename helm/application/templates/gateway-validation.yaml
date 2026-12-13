@@ -1,0 +1,44 @@
+{{- if .Values.gateway.routes.enabled }}
+{{- if not .Values.gateway.registration.enabled }}{{ fail "gateway routes require application registration" }}{{ end }}
+{{- if not .Values.gateway.policyConfigured }}{{ fail "gateway routes require administrator policyConfigured acknowledgment after blueprint import, outpost assignment and membership checks" }}{{ end }}
+{{- $slotPolicy := lookup "admissionregistration.k8s.io/v1" "ValidatingAdmissionPolicy" "" "platform-protect-application-registration" }}
+{{- $slotBinding := lookup "admissionregistration.k8s.io/v1" "ValidatingAdmissionPolicyBinding" "" "platform-protect-application-registration" }}
+{{- if or (not $slotPolicy) (not $slotBinding) }}{{ fail "gateway routes require installed platform registration guard" }}{{ end }}
+{{- if or (ne ($slotPolicy.spec.failurePolicy | default "") "Fail") (ne ($slotBinding.spec.policyName | default "") "platform-protect-application-registration") (not (has "Deny" ($slotBinding.spec.validationActions | default list))) }}{{ fail "platform registration guard must fail closed" }}{{ end }}
+{{- $routingPolicy := lookup "admissionregistration.k8s.io/v1" "ValidatingAdmissionPolicy" "" "platform-protect-routing" }}
+{{- $routingBinding := lookup "admissionregistration.k8s.io/v1" "ValidatingAdmissionPolicyBinding" "" "platform-protect-routing" }}
+{{- $expectedRouting := include "application.expectedRoutingPolicy" . | fromYaml }}
+{{- include "application.verifyGatewayPolicy" (dict "actual" $routingPolicy "expected" $expectedRouting "binding" $routingBinding) }}
+{{- $origin := include "application.gatewayOrigin" . }}
+{{- $host := trimPrefix "https://" $origin }}
+{{- $portal := lookup "networking.k8s.io/v1" "Ingress" "platform" "platform-authentik-portal" }}
+{{- if not $portal }}{{ fail "gateway routes require the shared Authentik portal" }}{{ end }}
+{{- $portalRules := $portal.spec.rules | default list }}
+{{- if or (ne (len $portalRules) 1) (ne ((index $portalRules 0).host | default "") $host) (ne ($portal.spec.ingressClassName | default "") "traefik") }}{{ fail "application origin must match the shared Authentik gateway host" }}{{ end }}
+{{- $isolation := lookup "networking.k8s.io/v1" "NetworkPolicy" "kube-system" "platform-traefik-gateway-only" }}
+{{- if not $isolation }}{{ fail "gateway routes require installed Tailscale ingress isolation" }}{{ end }}
+{{- $expectedIsolation := dict "podSelector" (dict "matchLabels" (dict "app.kubernetes.io/name" "traefik")) "policyTypes" (list "Ingress") "ingress" (list (dict "from" (list (dict "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" "tailscale")) "podSelector" (dict "matchLabels" (dict "home-platform.hehmde.dev/gateway-proxy" "platform-gateway")))) "ports" (list (dict "protocol" "TCP" "port" "web")))) }}
+{{- if ne (toJson $isolation.spec) (toJson $expectedIsolation) }}{{ fail "Tailscale ingress isolation differs from the required policy" }}{{ end }}
+{{- $app := default .Release.Name .Values.nameOverride }}
+{{- $expectedPolicies := dict }}
+{{- range $fragment := splitList "---" (include "application.gatewaySecurityResources" .) }}
+{{- $resource := fromYaml $fragment }}
+{{- if and (kindIs "map" $resource) (eq ($resource.kind | default "") "ValidatingAdmissionPolicy") }}{{- $_ := set $expectedPolicies $resource.metadata.name $resource }}{{ end }}
+{{- end }}
+{{- range $kind := list "network" "workloads" "pod-creation" "pod-connect" "credentials" }}
+{{- $name := printf "%s-protect-%s" $app $kind }}
+{{- $policy := lookup "admissionregistration.k8s.io/v1" "ValidatingAdmissionPolicy" "" $name }}
+{{- $binding := lookup "admissionregistration.k8s.io/v1" "ValidatingAdmissionPolicyBinding" "" $name }}
+{{- $expected := index $expectedPolicies $name }}
+{{- if not $expected }}{{ fail (printf "cannot compute expected application guard %s" $name) }}{{ end }}
+{{- include "application.verifyGatewayPolicy" (dict "actual" $policy "expected" $expected "binding" $binding) }}
+{{- $pa := $policy.metadata.annotations | default dict }}
+{{- $ba := $binding.metadata.annotations | default dict }}
+{{- if or (ne (index $pa "meta.helm.sh/release-name" | default "") $.Release.Name) (ne (index $pa "meta.helm.sh/release-namespace" | default "") $.Release.Namespace) (ne (index $ba "meta.helm.sh/release-name" | default "") $.Release.Name) (ne (index $ba "meta.helm.sh/release-namespace" | default "") $.Release.Namespace) }}{{ fail (printf "application guard %s is not owned by this release" $name) }}{{ end }}
+{{- end }}
+{{- $slot := lookup "v1" "ConfigMap" "platform" "platform-application-registration" }}
+{{- if not $slot }}{{ fail "gateway routes require an installed application registration" }}{{ end }}
+{{- $owner := $slot.metadata.annotations | default dict }}
+{{- if or (ne (index $owner "meta.helm.sh/release-name" | default "") .Release.Name) (ne (index $owner "meta.helm.sh/release-namespace" | default "") .Release.Namespace) }}{{ fail "application registration slot is not owned by this release" }}{{ end }}
+{{- include "application.verifyBlueprintAcknowledgment" (dict "ack" .Values.gateway.acknowledgedBlueprintSha256 "live" (index $slot.data "application.yaml") "desired" (include "application.gatewayBlueprint" . | replace "\r\n" "\n")) }}
+{{- end }}

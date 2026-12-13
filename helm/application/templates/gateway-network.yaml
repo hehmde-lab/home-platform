@@ -1,0 +1,51 @@
+{{- if .Values.gateway.routes.enabled }}
+{{- $app := default .Release.Name .Values.nameOverride }}
+{{- $ui := index .Values.components .Values.gateway.routes.ui.component }}
+{{- $comp := mustMergeOverwrite (deepCopy .Values.componentDefaults) (deepCopy $ui) }}
+{{- $port := required "gateway UI target port required" $comp.service.targetPort }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: platform-gateway-only, namespace: {{ .Release.Namespace }} }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: {{ $app | quote }} } }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: traefik } }
+      ports: [{ protocol: TCP, port: {{ $port }} }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: platform-api-errors-ingress, namespace: {{ .Release.Namespace }} }
+spec:
+  podSelector: { matchLabels: { app: platform-api-errors } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: traefik } }
+      ports: [{ protocol: TCP, port: 8080 }]
+  egress: []
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: platform-application-egress, namespace: {{ .Release.Namespace }} }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: {{ $app | quote }} } }
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+          podSelector: { matchLabels: { k8s-app: kube-dns } }
+      ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.platform.namespace }} } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: {{ .Values.postgres.name | quote }} } }
+      ports: [{ protocol: TCP, port: {{ .Values.postgres.service.port }} }]
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.platform.namespace }} } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: {{ .Values.silo.name | quote }} } }
+      ports: [{ protocol: TCP, port: {{ .Values.silo.service.s3Port }} }]
+{{- end }}

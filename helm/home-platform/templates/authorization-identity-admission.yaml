@@ -1,8 +1,10 @@
 {{- $auto := and .Values.identity.authentik.enabled (index (.Values.identity.authentik.bootstrap | default dict) "automated" | default false) }}
 {{- if .Values.authorization.enabled }}
-{{- $context := dict "Values" .Values.authorization "Release" .Release "Chart" .Chart "Capabilities" .Capabilities }}
+{{- $authorization := deepCopy .Values.authorization }}
+{{- if .Values.authorization.applicationOwnedGateway }}{{- $_ := set $authorization "applicationNamespace" "" }}{{ end }}
+{{- $context := dict "Values" $authorization "Release" .Release "Chart" .Chart "Capabilities" .Capabilities }}
 {{- with $context }}
-{{- include "authorization.validate" . }}
+{{- if not $.Values.authorization.applicationOwnedGateway }}{{ include "authorization.validate" . }}{{ end }}
 {{- if not .Values.gatewayAdminGroups }}{{ fail "at least one gatewayAdminGroups entry is required" }}{{ end }}
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy

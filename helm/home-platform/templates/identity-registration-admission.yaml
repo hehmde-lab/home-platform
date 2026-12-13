@@ -1,0 +1,30 @@
+{{- if and .Values.identity.authentik.enabled .Values.identity.authentik.applicationRegistrationGuardEnabled }}
+{{- if ne .Release.Namespace "platform" }}{{ fail "application registration slot requires the platform namespace" }}{{ end }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: { name: platform-protect-application-registration }
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [configmaps]
+  matchConditions:
+    - name: fixed-registration-slot
+      expression: >-
+        request.namespace == 'platform' &&
+        ((request.operation == 'CREATE' && has(object.metadata.name) && object.metadata.name == 'platform-application-registration') ||
+         (request.operation != 'CREATE' && request.name == 'platform-application-registration'))
+  validations:
+    - expression: "request.userInfo.groups.exists(g, g == 'system:masters')"
+      message: Only platform administrators may change the Authentik application registration slot
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: { name: platform-protect-application-registration }
+spec:
+  policyName: platform-protect-application-registration
+  validationActions: [Deny]
+{{- end }}

@@ -111,6 +111,9 @@ identity:
     applicationBlueprint: ""
     # Optional generated-blueprint origin, checked against the authorization domain.
     applicationBlueprintOrigin: ""
+    # Install the admission guard first, then enable the fixed registration slot.
+    applicationRegistrationGuardEnabled: false
+    applicationRegistrationSlotEnabled: false
     # Opt in only after reviewing the bootstrap ServiceAccount/RBAC boundary.
     bootstrap:
       automated: false
@@ -129,6 +132,10 @@ identity:
 
 # Shared identity gateway. Explicitly opt in after preparing its security prerequisites.
 authorization:
+  # App releases own their guarded routes; platform retains shared gateway protections.
+  applicationOwnedGateway: false
+  # Confirm existing protected workloads have app-owned guards before migration.
+  applicationOwnedGatewayMigrationAcknowledged: false
   enabled: false
   # Supply names and existing Secrets through an operator-owned values file.
   # Do not put credentials in values.

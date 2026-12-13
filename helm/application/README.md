@@ -9,7 +9,13 @@ override the convention; use an explicit `[]` to disable it for either namespace
 leave the value null to inherit. With the convention disabled both defaults remain empty.
 When upgrading with reused Helm values, previously stored explicit lists, including
 `[]`, still override the convention; inspect effective release values and deliberately
-clear those overrides to inherit it. The application gateway transformer does not pass these settings to the platform chart.
+clear those overrides to inherit it. The legacy application gateway transformer does not pass these settings to the platform chart.
+
+The app-owned gateway mode generates registration and routes from this chart's values;
+it does not need a gateway transformer step. It requires staged platform-admin setup,
+manual Authentik import and outpost verification, and a separate route activation.
+See `helm/home-platform/AUTHORIZATION.md` and the application gateway runbook for the
+one-slot limitation, migration prerequisites and security boundaries.
 
 Applications may set `componentDefaults` for values shared by their components. The
 chart deep-merges each component over these defaults, including explicit zero values.

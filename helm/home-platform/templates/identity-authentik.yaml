@@ -1,5 +1,32 @@
 {{- if .Values.identity.authentik.enabled }}
 {{- $id := .Values.identity.authentik }}
+{{- if and $id.applicationRegistrationSlotEnabled (or $id.applicationBlueprint $id.applicationBlueprintConfigMap) }}{{ fail "application registration slot cannot be combined with legacy blueprint options" }}{{ end }}
+{{- if $id.applicationRegistrationSlotEnabled }}
+{{- if not $id.applicationRegistrationGuardEnabled }}{{ fail "application registration guard must be enabled before the slot" }}{{ end }}
+{{- $guard := lookup "admissionregistration.k8s.io/v1" "ValidatingAdmissionPolicy" "" "platform-protect-application-registration" }}
+{{- $binding := lookup "admissionregistration.k8s.io/v1" "ValidatingAdmissionPolicyBinding" "" "platform-protect-application-registration" }}
+{{- if or (not $guard) (not $binding) }}{{ fail "application registration guard must be installed before the slot" }}{{ end }}
+{{- if or (ne ($guard.spec.failurePolicy | default "") "Fail") (ne ($binding.spec.policyName | default "") "platform-protect-application-registration") (ne (toJson ($binding.spec.validationActions | default list)) `["Deny"]`) $binding.spec.matchResources $binding.spec.paramRef $guard.spec.paramKind }}{{ fail "application registration guard must fail closed" }}{{ end }}
+{{- $constraints := $guard.spec.matchConstraints }}{{- $ns := $constraints.namespaceSelector | default dict }}{{- $obj := $constraints.objectSelector | default dict }}
+{{- if or (ne ($constraints.matchPolicy | default "Equivalent") "Equivalent") $constraints.excludeResourceRules $ns.matchLabels $ns.matchExpressions $obj.matchLabels $obj.matchExpressions }}{{ fail "application registration guard has narrowed scope" }}{{ end }}
+{{- $validations := $guard.spec.validations | default list }}
+{{- if or (ne (len $validations) 1) (ne ((index $validations 0).expression | default "") "request.userInfo.groups.exists(g, g == 'system:masters')") }}{{ fail "application registration guard must permit only platform administrators" }}{{ end }}
+{{- $conditions := $guard.spec.matchConditions | default list }}
+{{- $expectedMatch := "request.namespace == 'platform' && ((request.operation == 'CREATE' && has(object.metadata.name) && object.metadata.name == 'platform-application-registration') || (request.operation != 'CREATE' && request.name == 'platform-application-registration'))" }}
+{{- if or (ne (len $conditions) 1) (ne (regexReplaceAll `\s+` ((index $conditions 0).expression | default "") " ") $expectedMatch) }}{{ fail "application registration guard has an unexpected match condition" }}{{ end }}
+{{- $rules := $guard.spec.matchConstraints.resourceRules | default list }}
+{{- if ne (len $rules) 1 }}{{ fail "application registration guard has unexpected resource rules" }}{{ end }}
+{{- $rule := index $rules 0 }}
+{{- if or (ne (toJson ($rule.apiGroups | default list)) `[""]`) (ne (toJson ($rule.apiVersions | default list)) `["v1"]`) (ne (toJson ($rule.resources | default list)) `["configmaps"]`) (ne (toJson ($rule.operations | default list)) `["CREATE","UPDATE","DELETE"]`) (ne ($rule.scope | default "*") "*") }}{{ fail "application registration guard has unexpected resource rules" }}{{ end }}
+{{- $ga := $guard.metadata.annotations | default dict }}
+{{- $ba := $binding.metadata.annotations | default dict }}
+{{- if or (ne (index $ga "meta.helm.sh/release-name" | default "") .Release.Name) (ne (index $ga "meta.helm.sh/release-namespace" | default "") .Release.Namespace) (ne (index $ba "meta.helm.sh/release-name" | default "") .Release.Name) (ne (index $ba "meta.helm.sh/release-namespace" | default "") .Release.Namespace) }}{{ fail "application registration guard must be owned by the platform release" }}{{ end }}
+{{- $existing := lookup "v1" "ConfigMap" "platform" "platform-application-registration" }}
+{{- if $existing }}
+{{- $worker := lookup "apps/v1" "Deployment" "platform" "platform-authentik-worker" }}
+{{- if or (not $worker) (ne (include "home-platform.registrationMounted" $worker) "true") }}{{ fail "registration slot preexists before protected mount; remove it as platform administrator before enabling the slot" }}{{ end }}
+{{- end }}
+{{- end }}
 {{- $auto := index ($id.bootstrap | default dict) "automated" | default false }}
 {{- $baseUrl := required "identity.authentik.baseUrl must be the HTTPS gateway origin" $id.baseUrl }}
 {{- if not (regexMatch `^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?$` $baseUrl) }}{{ fail "identity.authentik.baseUrl must be an HTTPS origin without a path" }}{{ end }}
@@ -69,6 +96,13 @@ spec:
           projected:
             sources:
               - configMap: { name: platform-authentik-blueprint }
+              {{- if $id.applicationRegistrationSlotEnabled }}
+              # Fixed single-application slot; optional so shared identity can start first.
+              - configMap:
+                  name: platform-application-registration
+                  optional: true
+                  items: [{ key: application.yaml, path: application-registered.yaml }]
+              {{- end }}
               {{- if $id.applicationBlueprintConfigMap }}
               - configMap: { name: {{ $id.applicationBlueprintConfigMap | quote }} }
               {{- end }}

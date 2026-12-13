@@ -4,22 +4,39 @@ The experimental gateway uses Authentik and is disabled by default. Shared infra
 
 Configure `identity.authentik.enabled` and the exact HTTPS gateway origin in `baseUrl`. The platform blueprint configures mandatory TOTP enrollment on the default authentication validation stage; it does not create applications, groups, providers, policy bindings or configure the embedded outpost. Optional non-secret `identity.authentik.applicationBlueprint` supplies a literal application blueprint (maximum 900000 bytes) in the platform blueprint ConfigMap. Alternatively, `identity.authentik.applicationBlueprintConfigMap` names an application-owned ConfigMap in the platform namespace, projected into the worker's custom blueprints directory alongside `platform-mfa.yaml`. These alternatives are mutually exclusive, and external ConfigMap keys must not collide with platform blueprint keys. Helm does not evaluate templates in the inline content; ConfigMap size limits still apply. Create the ConfigMap before enabling the mount and verify import and worker readiness. Restart the worker after updates when needed. Privileged operators must maintain the outpost provider list as an aggregate across all applications; an individual application must not replace it. Before enabling routes, verify the provider, binding, outpost assignment, MFA enrollment and recovery. `identity.authentik.policyConfigured` is an explicit operator acknowledgment, not a policy verification.
 
-For applications using the convention-based gateway declaration, run
-`scripts/application-gateway-values.py <application-values> --release <application-release> --origin https://<application-host> [--auth-origin https://<auth-host>]`
-to generate scoped platform values. It derives component service names and ports,
-application paths, the signed-media endpoint, credential references and a blueprint;
-route paths default to `/<app>` and `/<app>/api`, with explicit route overrides allowed;
-it does not enable identity or authorization or acknowledge policy setup. It emits no
-application image-pull configuration. Use the exact Helm release and platform namespace, and pass `--namespace` when the
-application namespace differs from its release name,
-and review generated routes and the blueprint before applying. The generated provider origin is checked against the gateway domain, and the
-Authentik base URL is checked against its authentication host when enabled. It never manages the embedded outpost provider list.
-Remove a previous external blueprint ConfigMap setting before using generated inline
-values, including values retained by `--reuse-values`, and rehearse import and rollback.
+For the app-owned gateway model, set `authorization.applicationOwnedGateway=true`
+and explicitly acknowledge that any existing protected workloads are absent or have
+independent guards before the platform release removes legacy application resources.
+Install `identity.authentik.applicationRegistrationGuardEnabled=true` first. Only after
+its platform-admin-only Fail/Deny admission policy is active, enable
+`identity.authentik.applicationRegistrationSlotEnabled=true`. The chart refuses to
+mount a preexisting registration slot during first enablement. The fixed slot is
+optional and limited to one application release; it projects only `application.yaml`.
+An application chart installed by a platform administrator owns that ConfigMap and its
+application routes and guards. The shared platform retains Authentik, the portal,
+Tailscale isolation and cluster-wide routing guard. Existing inline/external blueprint
+options are mutually exclusive with the slot. Generic protection of the platform
+namespace and global privileged-pod policy remain platform owned.
 
-The gateway currently supports one protected application declaration. When enabling it, supply `applicationNamespace`, `frontendService`, `frontendPort`, `backendService`, `backendPort`, `protectedPrefix`, `apiPrefix`, `workloadPodSelector`, `workloadPort`, `applicationCredentialsSecret` and `credentialProvisionerUsers` under `authorization`. Set only the exact provisioner identity and credential Secret; admission denies other credential changes. Application configuration also selects the gateway domain, TLS and ingress settings. Do not expose a route until its policies and identity registration are verified.
+Registration, operator verification and route activation are distinct stages. The
+application release initially installs with routes disabled; an Authentik administrator
+must verify the import and policy bindings, add its provider to the shared outpost
+without replacing any other providers, and verify memberships and MFA. To activate
+routes, the application chart checks installed guard policies, bindings, slot ownership,
+worker rollout/mount and Tailscale gateway isolation, and requires an explicit
+acknowledgment bound to the current blueprint SHA-256. This does not automatically
+reconcile or continuously verify the outpost. See the application repository's
+`GATEWAY.md` for the operator sequence. Authentik blueprint discovery and Kubernetes
+projected-volume updates are asynchronous; successful rendering is not an import check.
 
-Optional `authorization.signedMedia` is disabled by default. If enabled, supply `path`, `serviceName` and `servicePort`; the platform namespace must contain that service. The route strips only the supplied prefix and preserves the request host, method, body and query. It is an unauthenticated capability route: use private buckets, short-lived signatures and application authorization, and do not treat it as general object-store access. Verify large transfers, streaming, query preservation and CORS end to end.
+The new mode currently assumes the standard `kube-system` Traefik labels and one
+application. Existing installations with workloads need a separate protected ownership
+transition; do not remove their namespace guards before replacement guards are active.
+The installed old release can delete routes and other resources when ownership changes.
+Helm metadata is not authorization: reserve changes to admission policies, protected
+ConfigMaps, platform workloads and privileged roles through Kubernetes RBAC. Trust only
+platform administrators with ability to modify the registration slot, because imported
+blueprints have platform-wide Authentik privileges.
 
 The Tailscale HTTPS mode depends on the configured proxy, Traefik ingress isolation and admission protections. Verify NetworkPolicy enforcement and RBAC in the actual cluster, reject forged identity headers, and test direct Pod, Service and LAN bypass attempts. Tailnet access is not application authorization. No Funnel is configured by this chart.
 

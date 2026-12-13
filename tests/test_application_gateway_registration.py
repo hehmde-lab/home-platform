@@ -1,0 +1,293 @@
+import copy
+import hashlib
+import pathlib
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+import yaml
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+CHART = ROOT / "helm/application"
+PLATFORM = ROOT / "helm/home-platform"
+
+
+class RegistrationTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.chart = pathlib.Path(self.temp.name) / "application"
+        shutil.copytree(CHART, self.chart)
+        registration = self.chart / "templates/gateway-registration.yaml"
+        registration.write_text(registration.read_text(encoding="utf-8").replace('{{- include "application.requireRegistrationPlatform" . }}', ''), encoding="utf-8")
+        validation = self.chart / "templates/gateway-validation.yaml"
+        validation.write_text('{{- if .Values.gateway.routes.enabled }}\n{{- if not .Values.gateway.registration.enabled }}{{ fail "gateway routes require application registration" }}{{ end }}\n{{- if not .Values.gateway.policyConfigured }}{{ fail "gateway routes require administrator policyConfigured acknowledgment" }}{{ end }}\n{{- end }}\n', encoding="utf-8")
+
+    def render(self, *extra, real=False):
+        chart = CHART if real else self.chart
+        return subprocess.run(["helm", "template", "example", str(chart), "--namespace", "example", "--set", "gateway.registration.enabled=true", "--set", "gateway.origin=https://gateway.example.com", "--set", "infrastructure.useNameConventions=true", *extra], capture_output=True, text=True)
+
+    def test_registration_and_scoped_guards(self):
+        # The copy replaces live-cluster lookups only; manifests are otherwise the real templates.
+        result = self.render()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        resources = [r for r in yaml.safe_load_all(result.stdout) if r]
+        cm = next(r for r in resources if r["kind"] == "ConfigMap" and r["metadata"]["name"] == "platform-application-registration")
+        self.assertEqual(cm["metadata"]["namespace"], "platform")
+        body = cm["data"]["application.yaml"]
+        for field in ("example-users", "example-admins", "example-forward-auth", "https://gateway.example.com", "!Find", "!KeyOf"):
+            self.assertIn(field, body)
+        self.assertNotIn("outpost", body.lower())
+        policies = [r for r in resources if r["kind"] == "ValidatingAdmissionPolicy"]
+        self.assertEqual(len(policies), 5)
+        for policy in policies:
+            self.assertEqual(policy["spec"]["failurePolicy"], "Fail")
+            self.assertIn('request.namespace == "example"', policy["spec"]["matchConditions"][0]["expression"])
+        self.assertFalse(any(r["kind"] == "Ingress" for r in resources))
+
+    def test_bad_names_origins_and_missing_guards_fail_closed(self):
+        for override in ("gateway.origin=http://gateway.example.com", "gateway.origin=https://gateway.example.com/path", "nameOverride=evil/path", "platform.namespace=other"):
+            self.assertNotEqual(self.render("--set", override).returncode, 0, override)
+        no_ack = self.render("--set", "gateway.routes.enabled=true")
+        self.assertNotEqual(no_ack.returncode, 0)
+        self.assertIn("policyConfigured acknowledgment", no_ack.stderr)
+        no_guard = self.render(real=True)
+        self.assertNotEqual(no_guard.returncode, 0)
+        self.assertIn("installed platform registration guard", no_guard.stderr)
+
+    def test_registration_stage_with_mocked_cluster_rejects_tampered_guard_and_worker(self):
+        flags = ["--set", "identity.authentik.enabled=true", "--set", "identity.authentik.applicationRegistrationGuardEnabled=true", "--set", "identity.authentik.baseUrl=https://platform-gateway.tail1234.ts.net"]
+        result = subprocess.run(["helm", "template", "platform", str(PLATFORM), "-n", "platform", *flags], capture_output=True, text=True, check=True)
+        resources = [r for r in yaml.safe_load_all(result.stdout) if r]
+        policy = next(r for r in resources if r["kind"] == "ValidatingAdmissionPolicy" and r["metadata"]["name"] == "platform-protect-application-registration")
+        binding = next(r for r in resources if r["kind"] == "ValidatingAdmissionPolicyBinding" and r["metadata"]["name"] == "platform-protect-application-registration")
+        policy["spec"]["matchConstraints"].update({"matchPolicy": "Equivalent", "namespaceSelector": {}, "objectSelector": {}})
+        policy["spec"]["matchConstraints"]["resourceRules"][0]["scope"] = "*"
+        worker = next(r for r in resources if r["kind"] == "Deployment" and r["metadata"]["name"] == "platform-authentik-worker")
+        worker["metadata"]["generation"] = 2
+        worker["status"] = {"availableReplicas": 1, "updatedReplicas": 1, "observedGeneration": 2}
+        worker["spec"]["template"]["spec"]["volumes"][0]["projected"]["sources"].append({"configMap": {"name": "platform-application-registration", "optional": True, "items": [{"key": "application.yaml", "path": "application-registered.yaml"}]}})
+        guarded = pathlib.Path(self.temp.name) / "guarded"
+        shutil.copytree(CHART, guarded)
+        helper = guarded / "templates/_gateway.tpl"
+        text = helper.read_text(encoding="utf-8")
+        substitutions = {
+            'lookup "admissionregistration.k8s.io/v1" "ValidatingAdmissionPolicy" "" "platform-protect-application-registration"': 'index .Values "testGuard"',
+            'lookup "admissionregistration.k8s.io/v1" "ValidatingAdmissionPolicyBinding" "" "platform-protect-application-registration"': 'index .Values "testBinding"',
+            'lookup "apps/v1" "Deployment" "platform" "platform-authentik-worker"': 'index .Values "testWorker"',
+        }
+        for old, new in substitutions.items():
+            self.assertIn(old, text)
+            text = text.replace(old, new)
+        helper.write_text(text, encoding="utf-8")
+        values = pathlib.Path(self.temp.name) / "mock-cluster.yaml"
+        def run(guard=policy, guard_binding=binding, deployment=worker):
+            values.write_text(yaml.safe_dump({"testGuard": guard, "testBinding": guard_binding, "testWorker": deployment}), encoding="utf-8")
+            return subprocess.run(["helm", "template", "example", str(guarded), "-n", "example", "-f", str(values), "--set", "gateway.registration.enabled=true", "--set", "gateway.origin=https://gateway.example.com", "--set", "infrastructure.useNameConventions=true"], capture_output=True, text=True)
+        okay = run()
+        self.assertEqual(okay.returncode, 0, okay.stderr)
+        altered = copy.deepcopy(policy); altered["spec"]["validations"][0]["expression"] = "true"
+        self.assertNotEqual(run(guard=altered).returncode, 0)
+        altered = copy.deepcopy(binding); altered["spec"]["matchResources"] = {"namespaceSelector": {"matchLabels": {"skip": "yes"}}}
+        self.assertNotEqual(run(guard_binding=altered).returncode, 0)
+        altered = copy.deepcopy(worker); altered["status"]["observedGeneration"] = 1
+        self.assertNotEqual(run(deployment=altered).returncode, 0)
+        altered = copy.deepcopy(worker); altered["spec"]["template"]["spec"]["containers"][0]["volumeMounts"][0]["mountPath"] = "/wrong"
+        self.assertNotEqual(run(deployment=altered).returncode, 0)
+
+    def test_shared_platform_mode_has_no_application_resources(self):
+        flags = ["--set", "identity.authentik.enabled=true", "--set", "identity.authentik.applicationRegistrationGuardEnabled=true", "--set", "identity.authentik.baseUrl=https://platform-gateway.tail1234.ts.net", "--set", "identity.authentik.policyConfigured=true", "--set", "authorization.enabled=true", "--set", "authorization.applicationOwnedGateway=true", "--set", "authorization.applicationOwnedGatewayMigrationAcknowledged=true", "--set", "authorization.domain=platform-gateway.tail1234.ts.net", "--set", "authorization.authHost=platform-gateway.tail1234.ts.net", "--set", "authorization.tailscale.enabled=true", "--set", "authorization.tailscale.httpsIngress=true", "--set", "authorization.tailscale.isolationAcknowledged=true"]
+        result = subprocess.run(["helm", "template", "platform", str(PLATFORM), "-n", "platform", "-f", str(ROOT / "tests/gateway-neutral-values.yaml"), *flags], capture_output=True, text=True, check=True)
+        resources = [r for r in yaml.safe_load_all(result.stdout) if r]
+        names = {(r["kind"], r["metadata"].get("namespace"), r["metadata"]["name"]) for r in resources}
+        self.assertIn(("Ingress", "platform", "platform-authentik-portal"), names)
+        self.assertIn(("ValidatingAdmissionPolicy", None, "platform-protect-application-registration"), names)
+        self.assertNotIn(("Ingress", "example", "application-ui"), names)
+        self.assertNotIn(("Ingress", "platform", "platform-signed-media"), names)
+        self.assertNotIn(("NetworkPolicy", "example", "platform-gateway-only"), names)
+        policy = next(r for r in resources if r["kind"] == "ValidatingAdmissionPolicy" and r["metadata"]["name"] == "platform-protect-workloads")
+        self.assertNotIn("example", policy["spec"]["matchConditions"][0]["expression"])
+        self.assertIn("platform", policy["spec"]["matchConditions"][0]["expression"])
+
+    def test_full_activation_with_mocked_cluster(self):
+        origin = "https://platform-gateway.tail1234.ts.net"
+        values = {"nameOverride": "example", "gateway": {"registration": {"enabled": True}, "origin": origin,
+                  "routes": {"enabled": True, "ui": {"component": "frontend"}, "api": {"component": "backend"}},
+                  "media": {"prefixKey": "MEDIA_PREFIX", "endpointKey": "MEDIA_ENDPOINT"}, "policyConfigured": True},
+                  "infrastructure": {"useNameConventions": True}, "applicationConfig": {"enabled": True, "data": {
+                  "MEDIA_PREFIX": "/media", "MEDIA_ENDPOINT": "http://silo.platform.svc.cluster.local:9000"}},
+                  "componentDefaults": {"replicas": 1, "service": {"port": 80, "targetPort": 8080}, "image": {"tag": "test"}},
+                  "components": {"backend": {"image": {"repository": "example/backend"}}, "frontend": {"image": {"repository": "example/frontend"}}}}
+        path = pathlib.Path(self.temp.name) / "activation-values.yaml"
+        path.write_text(yaml.safe_dump(values), encoding="utf-8")
+        (self.chart / "templates/test-digest.yaml").write_text('apiVersion: v1\nkind: ConfigMap\nmetadata: {name: debug-blueprint}\ndata:\n  raw: {{ include "application.gatewayBlueprint" . | replace "\\r\\n" "\\n" | toJson }}\n', encoding="utf-8")
+        result = subprocess.run(["helm", "template", "example", str(self.chart), "-n", "example", "-f", str(path)], capture_output=True, text=True, check=True)
+        app_resources = [r for r in yaml.safe_load_all(result.stdout) if r]
+        slot = next(r for r in app_resources if r["kind"] == "ConfigMap" and r["metadata"]["name"] == "platform-application-registration")
+        debug = next(r for r in app_resources if r["kind"] == "ConfigMap" and r["metadata"]["name"] == "debug-blueprint")
+        self.assertEqual(slot["data"]["application.yaml"], debug["data"]["raw"])
+        owner = {"meta.helm.sh/release-name": "example", "meta.helm.sh/release-namespace": "example"}
+        slot["metadata"]["annotations"] = owner
+        policies, bindings = {}, {}
+        for resource in app_resources:
+            if resource["kind"] in ("ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding"):
+                resource["metadata"]["annotations"] = owner
+                (policies if resource["kind"] == "ValidatingAdmissionPolicy" else bindings)[resource["metadata"]["name"]] = resource
+        flags = ["--set", "identity.authentik.enabled=true", "--set", "identity.authentik.applicationRegistrationGuardEnabled=true", "--set", "identity.authentik.baseUrl=" + origin,
+                 "--set", "identity.authentik.policyConfigured=true", "--set", "authorization.enabled=true", "--set", "authorization.domain=" + origin[8:],
+                 "--set", "authorization.authHost=" + origin[8:], "--set", "authorization.tailscale.enabled=true", "--set", "authorization.tailscale.httpsIngress=true",
+                 "--set", "authorization.tailscale.isolationAcknowledged=true"]
+        result = subprocess.run(["helm", "template", "platform", str(PLATFORM), "-n", "platform", "-f", str(ROOT / "tests/gateway-neutral-values.yaml"), *flags], capture_output=True, text=True, check=True)
+        shared = [r for r in yaml.safe_load_all(result.stdout) if r]
+        def resource(kind, name):
+            return next(r for r in shared if r["kind"] == kind and r["metadata"]["name"] == name)
+        guard = resource("ValidatingAdmissionPolicy", "platform-protect-application-registration")
+        binding = resource("ValidatingAdmissionPolicyBinding", "platform-protect-application-registration")
+        routing = resource("ValidatingAdmissionPolicy", "platform-protect-routing")
+        routing_binding = resource("ValidatingAdmissionPolicyBinding", "platform-protect-routing")
+        worker = resource("Deployment", "platform-authentik-worker")
+        worker["metadata"]["generation"] = 2
+        worker["status"] = {"availableReplicas": 1, "updatedReplicas": 1, "observedGeneration": 2}
+        worker["spec"]["template"]["spec"]["volumes"][0]["projected"]["sources"].append({"configMap": {"name": "platform-application-registration", "optional": True, "items": [{"key": "application.yaml", "path": "application-registered.yaml"}]}})
+        portal = {"spec": {"ingressClassName": "traefik", "rules": [{"host": origin[8:]}]}}
+        isolation = {"spec": {"podSelector": {"matchLabels": {"app.kubernetes.io/name": "traefik"}}, "policyTypes": ["Ingress"], "ingress": [{"from": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "tailscale"}}, "podSelector": {"matchLabels": {"home-platform.hehmde.dev/gateway-proxy": "platform-gateway"}}}], "ports": [{"protocol": "TCP", "port": "web"}]}]}}
+        values.update({"testGuard": guard, "testBinding": binding, "testWorker": worker, "testSlot": slot,
+                       "testRouting": routing, "testRoutingBinding": routing_binding, "testPortal": portal, "testIsolation": isolation,
+                       "testPolicies": policies, "testBindings": bindings})
+        values["gateway"]["acknowledgedBlueprintSha256"] = hashlib.sha256(slot["data"]["application.yaml"].encode()).hexdigest()
+        chart = pathlib.Path(self.temp.name) / "activation"
+        shutil.copytree(CHART, chart)
+        substitutions = {
+            'lookup "admissionregistration.k8s.io/v1" "ValidatingAdmissionPolicy" "" "platform-protect-application-registration"': 'index .Values "testGuard"',
+            'lookup "admissionregistration.k8s.io/v1" "ValidatingAdmissionPolicyBinding" "" "platform-protect-application-registration"': 'index .Values "testBinding"',
+            'lookup "apps/v1" "Deployment" "platform" "platform-authentik-worker"': 'index .Values "testWorker"',
+            'lookup "v1" "ConfigMap" "platform" "platform-application-registration"': 'index .Values "testSlot"',
+            'lookup "admissionregistration.k8s.io/v1" "ValidatingAdmissionPolicy" "" "platform-protect-routing"': 'index .Values "testRouting"',
+            'lookup "admissionregistration.k8s.io/v1" "ValidatingAdmissionPolicyBinding" "" "platform-protect-routing"': 'index .Values "testRoutingBinding"',
+            'lookup "networking.k8s.io/v1" "Ingress" "platform" "platform-authentik-portal"': 'index .Values "testPortal"',
+            'lookup "networking.k8s.io/v1" "NetworkPolicy" "kube-system" "platform-traefik-gateway-only"': 'index .Values "testIsolation"',
+            'lookup "admissionregistration.k8s.io/v1" "ValidatingAdmissionPolicy" "" $name': 'index $.Values.testPolicies $name',
+            'lookup "admissionregistration.k8s.io/v1" "ValidatingAdmissionPolicyBinding" "" $name': 'index $.Values.testBindings $name',
+        }
+        for template in ("_gateway.tpl", "gateway-registration.yaml", "gateway-validation.yaml"):
+            file = chart / "templates" / template
+            content = file.read_text(encoding="utf-8")
+            for old, new in substitutions.items():
+                content = content.replace(old, new)
+            file.write_text(content, encoding="utf-8")
+        def activate(v):
+            path.write_text(yaml.safe_dump(v), encoding="utf-8")
+            return subprocess.run(["helm", "template", "example", str(chart), "-n", "example", "-f", str(path)], capture_output=True, text=True)
+        okay = activate(values)
+        self.assertEqual(okay.returncode, 0, okay.stderr)
+        self.assertIn("name: application-ui", okay.stdout)
+        altered = copy.deepcopy(values); altered["testPolicies"]["example-protect-network"]["spec"]["validations"][0]["expression"] = "true"
+        self.assertNotEqual(activate(altered).returncode, 0)
+        altered = copy.deepcopy(values); altered["testSlot"]["data"]["application.yaml"] += "\n# changed"
+        self.assertNotEqual(activate(altered).returncode, 0)
+
+    def test_policy_verifier_rejects_tampering(self):
+        rendered = self.render()
+        self.assertEqual(rendered.returncode, 0, rendered.stderr)
+        policy = next(r for r in yaml.safe_load_all(rendered.stdout) if r and r["kind"] == "ValidatingAdmissionPolicy" and r["metadata"]["name"] == "example-protect-network")
+        actual = copy.deepcopy(policy)
+        actual["spec"]["matchConstraints"].update({"matchPolicy": "Equivalent", "namespaceSelector": {}, "objectSelector": {}})
+        for rule in actual["spec"]["matchConstraints"]["resourceRules"]:
+            rule["scope"] = "*"
+        binding = {"spec": {"policyName": "example-protect-network", "validationActions": ["Deny"]}}
+        testfile = self.chart / "templates/test-verifier.yaml"
+        testfile.write_text('{{ include "application.verifyGatewayPolicy" (dict "actual" .Values.testActual "expected" .Values.testExpected "binding" .Values.testBinding) }}\n', encoding="utf-8")
+        path = pathlib.Path(self.temp.name) / "verify.yaml"
+        def verify(actual_value, binding_value=binding):
+            path.write_text(yaml.safe_dump({"testActual": actual_value, "testExpected": policy, "testBinding": binding_value}), encoding="utf-8")
+            return subprocess.run(["helm", "template", "example", str(self.chart), "-n", "example", "-f", str(path)], capture_output=True, text=True)
+        self.assertEqual(verify(actual).returncode, 0)
+        changes = []
+        x = copy.deepcopy(actual); x["spec"]["validations"][0]["expression"] = "true"; changes.append(x)
+        x = copy.deepcopy(actual); x["spec"]["matchConditions"][0]["expression"] = "false"; changes.append(x)
+        x = copy.deepcopy(actual); x["spec"]["matchConstraints"]["resourceRules"][0]["resources"] = ["pods"]; changes.append(x)
+        x = copy.deepcopy(actual); x["spec"]["matchConstraints"]["namespaceSelector"] = {"matchLabels": {"bypass": "yes"}}; changes.append(x)
+        for changed in changes:
+            self.assertNotEqual(verify(changed).returncode, 0)
+        narrow = {"spec": {"policyName": "example-protect-network", "validationActions": ["Deny"], "matchResources": {"namespaceSelector": {"matchLabels": {"skip": "true"}}}}}
+        self.assertNotEqual(verify(actual, narrow).returncode, 0)
+
+    def test_platform_routing_guard_verifier_rejects_tampering(self):
+        flags = ["--set", "identity.authentik.enabled=true", "--set", "identity.authentik.baseUrl=https://platform-gateway.tail1234.ts.net", "--set", "identity.authentik.policyConfigured=true", "--set", "authorization.enabled=true", "--set", "authorization.domain=platform-gateway.tail1234.ts.net", "--set", "authorization.authHost=platform-gateway.tail1234.ts.net", "--set", "authorization.tailscale.enabled=true", "--set", "authorization.tailscale.httpsIngress=true", "--set", "authorization.tailscale.isolationAcknowledged=true"]
+        result = subprocess.run(["helm", "template", "platform", str(PLATFORM), "-n", "platform", "-f", str(ROOT / "tests/gateway-neutral-values.yaml"), *flags], capture_output=True, text=True, check=True)
+        policy = next(x for x in yaml.safe_load_all(result.stdout) if x and x["kind"] == "ValidatingAdmissionPolicy" and x["metadata"]["name"] == "platform-protect-routing")
+        actual = copy.deepcopy(policy)
+        actual["spec"]["matchConstraints"].update({"matchPolicy": "Equivalent", "namespaceSelector": {}, "objectSelector": {}})
+        for rule in actual["spec"]["matchConstraints"]["resourceRules"]:
+            rule["scope"] = "*"
+        binding = {"spec": {"policyName": "platform-protect-routing", "validationActions": ["Deny"]}}
+        testfile = self.chart / "templates/test-routing-verifier.yaml"
+        testfile.write_text('{{ $expected := include "application.expectedRoutingPolicy" . | fromYaml }}{{ include "application.verifyGatewayPolicy" (dict "actual" .Values.testActual "expected" $expected "binding" .Values.testBinding) }}\n', encoding="utf-8")
+        path = pathlib.Path(self.temp.name) / "routing-verify.yaml"
+        def verify(actual_value):
+            path.write_text(yaml.safe_dump({"testActual": actual_value, "testBinding": binding}), encoding="utf-8")
+            return subprocess.run(["helm", "template", "example", str(self.chart), "-n", "example", "-f", str(path)], capture_output=True, text=True)
+        okay = verify(actual)
+        self.assertEqual(okay.returncode, 0, okay.stderr)
+        changed = copy.deepcopy(actual); changed["spec"]["validations"][0]["expression"] = "true"
+        self.assertNotEqual(verify(changed).returncode, 0)
+        changed = copy.deepcopy(actual); changed["spec"]["matchConstraints"]["resourceRules"][0]["operations"] = ["CREATE"]
+        self.assertNotEqual(verify(changed).returncode, 0)
+
+    def test_mount_and_blueprint_acknowledgment_guards(self):
+        harness = self.chart / "templates/test-slot.yaml"
+        harness.write_text('{{ if .Values.testWorker }}\n{{ if ne (include "application.registrationMounted" .Values.testWorker) "true" }}{{ fail "bad mount" }}{{ end }}\n{{ include "application.verifyBlueprintAcknowledgment" (dict "ack" .Values.testAck "live" .Values.testLive "desired" .Values.testDesired) }}\n{{ end }}\n', encoding="utf-8")
+        worker = {"spec": {"template": {"spec": {"volumes": [{"name": "blueprint", "projected": {"sources": [{"configMap": {"name": "platform-application-registration", "optional": True, "items": [{"key": "application.yaml", "path": "application-registered.yaml"}]}}]}}], "containers": [{"name": "authentik", "volumeMounts": [{"name": "blueprint", "mountPath": "/blueprints/custom"}]}]}}}}
+        payload = "version: 1\nentries: []"
+        ack = hashlib.sha256(payload.encode()).hexdigest()
+        path = pathlib.Path(self.temp.name) / "slot-test.yaml"
+        def verify(worker_value, live=payload, desired=payload, digest=ack):
+            path.write_text(yaml.safe_dump({"testWorker": worker_value, "testAck": digest, "testLive": live, "testDesired": desired}), encoding="utf-8")
+            return subprocess.run(["helm", "template", "example", str(self.chart), "-n", "example", "-f", str(path)], capture_output=True, text=True)
+        okay = verify(worker)
+        self.assertEqual(okay.returncode, 0, okay.stderr)
+        wrong = copy.deepcopy(worker); wrong["spec"]["template"]["spec"]["containers"][0]["volumeMounts"][0]["mountPath"] = "/tmp/other"
+        self.assertNotEqual(verify(wrong).returncode, 0)
+        wrong = copy.deepcopy(worker); wrong["spec"]["template"]["spec"]["volumes"][0]["projected"]["sources"][0]["configMap"]["optional"] = False
+        self.assertNotEqual(verify(wrong).returncode, 0)
+        self.assertNotEqual(verify(worker, live="changed").returncode, 0)
+        self.assertNotEqual(verify(worker, desired="changed").returncode, 0)
+        self.assertNotEqual(verify(worker, digest="bad").returncode, 0)
+
+    def test_routes_and_network_preserve_legacy_contract(self):
+        values = {"nameOverride": "example", "gateway": {"registration": {"enabled": True}, "policyConfigured": True,
+                   "origin": "https://platform-gateway.tail1234.ts.net", "routes": {"enabled": True, "ui": {"component": "frontend"}, "api": {"component": "backend"}},
+                   "media": {"prefixKey": "MEDIA_PREFIX", "endpointKey": "MEDIA_ENDPOINT"}},
+                  "infrastructure": {"useNameConventions": True}, "applicationConfig": {"enabled": True, "data": {"MEDIA_PREFIX": "/media", "MEDIA_ENDPOINT": "http://silo.platform.svc.cluster.local:9000"}},
+                  "componentDefaults": {"replicas": 1, "service": {"port": 80, "targetPort": 8080}, "image": {"tag": "test"}},
+                  "components": {"backend": {"image": {"repository": "example/backend"}}, "frontend": {"image": {"repository": "example/frontend"}}}}
+        path = pathlib.Path(self.temp.name) / "app-values.yaml"
+        path.write_text(yaml.safe_dump(values), encoding="utf-8")
+        app = subprocess.run(["helm", "template", "example", str(self.chart), "-n", "example", "-f", str(path)], capture_output=True, text=True, check=True)
+        flags = ["--set", "identity.authentik.enabled=true", "--set", "identity.authentik.baseUrl=https://platform-gateway.tail1234.ts.net", "--set", "identity.authentik.policyConfigured=true", "--set", "authorization.enabled=true", "--set", "authorization.domain=platform-gateway.tail1234.ts.net", "--set", "authorization.authHost=platform-gateway.tail1234.ts.net", "--set", "authorization.tailscale.enabled=true", "--set", "authorization.tailscale.httpsIngress=true", "--set", "authorization.tailscale.isolationAcknowledged=true"]
+        old = subprocess.run(["helm", "template", "platform", str(PLATFORM), "-n", "platform", "-f", str(ROOT / "tests/gateway-neutral-values.yaml"), *flags], capture_output=True, text=True, check=True)
+        def resources(text):
+            return {(r["kind"], r["metadata"].get("namespace"), r["metadata"]["name"]): r for r in yaml.safe_load_all(text) if r}
+        new, legacy = resources(app.stdout), resources(old.stdout)
+        for name in ("platform-clear-identity", "platform-api-errors", "platform-api-request", "platform-forward-auth", "platform-strip-application", "platform-strip-media"):
+            key = ("Middleware", "platform" if name == "platform-strip-media" else "example", name)
+            self.assertEqual(new[key], legacy[key], key)
+        for name in ("application-ui", "application-api", "platform-signed-media"):
+            key = ("Ingress", "platform" if name == "platform-signed-media" else "example", name)
+            self.assertEqual(new[key], legacy[key], key)
+        api = new[("Ingress", "example", "application-api")]["metadata"]["annotations"]["traefik.ingress.kubernetes.io/router.middlewares"]
+        self.assertLess(api.index("platform-clear-identity"), api.index("platform-forward-auth"))
+        self.assertLess(api.index("platform-forward-auth"), api.index("platform-strip-application"))
+        for name in ("platform-gateway-only", "platform-api-errors-ingress", "platform-application-egress"):
+            self.assertEqual(new[("NetworkPolicy", "example", name)], legacy[("NetworkPolicy", "example", name)])
+        values["gateway"]["routes"]["ui"]["path"] = "/media/example"
+        values["gateway"]["routes"]["api"]["path"] = "/media/example/api"
+        path.write_text(yaml.safe_dump(values), encoding="utf-8")
+        overlap = subprocess.run(["helm", "template", "example", str(self.chart), "-n", "example", "-f", str(path)], capture_output=True, text=True)
+        self.assertNotEqual(overlap.returncode, 0)
+        self.assertIn("media path must not overlap", overlap.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

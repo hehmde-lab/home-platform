@@ -15,6 +15,15 @@ containerSecurityContext: {}
 configMaps: {}
 # Only a platform administrator may opt an application into the platform identity.
 platformBootstrap: { enabled: false }
+# Gateway registration and routing are separate operator-controlled stages.
+gateway:
+  origin: ""
+  originConfigKey: ""
+  registration: { enabled: false }
+  policyConfigured: false
+  acknowledgedBlueprintSha256: ""
+  apiErrorsImage: ghcr.io/nginx/nginx-unprivileged:1.30.9-alpine
+  routes: { enabled: false }
 routes: []
 tailscaleIngress: { enabled: false }
 

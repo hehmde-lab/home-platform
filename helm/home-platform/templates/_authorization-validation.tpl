@@ -31,6 +31,7 @@
 {{- end -}}
 
 {{- define "authorization.validatePlatform" -}}
+{{- if and .Values.authorization.applicationOwnedGateway (not .Values.authorization.applicationOwnedGatewayMigrationAcknowledged) -}}{{- fail "application-owned gateway migration requires administrator acknowledgment that existing workloads are protected or absent" -}}{{- end -}}
 {{- if not .Values.identity.authentik.enabled -}}{{- fail "authorization requires identity.authentik.enabled" -}}{{- end -}}
 {{- if and .Values.identity.authentik.enabled (not .Values.identity.authentik.policyConfigured) -}}{{- fail "authentik gateway requires explicit policyConfigured acknowledgement after creating the application, provider, group binding and MFA policy" -}}{{- end -}}
 {{- if and .Values.identity.authentik.enabled (ne .Values.identity.authentik.baseUrl (printf "https://%s" .Values.authorization.authHost)) -}}{{- fail "identity.authentik.baseUrl must match the authorization authHost" -}}{{- end -}}

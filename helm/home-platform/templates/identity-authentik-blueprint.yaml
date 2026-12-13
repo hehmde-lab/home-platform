@@ -1,5 +1,6 @@
 {{- if .Values.identity.authentik.enabled }}
 {{- $id := .Values.identity.authentik }}
+{{- if and $id.applicationRegistrationSlotEnabled (or $id.applicationBlueprint $id.applicationBlueprintConfigMap) }}{{ fail "application registration slot cannot be combined with legacy blueprint options" }}{{ end }}
 {{- if and $id.applicationBlueprint $id.applicationBlueprintConfigMap }}{{ fail "identity.authentik.applicationBlueprint and applicationBlueprintConfigMap are mutually exclusive" }}{{ end }}
 {{- if and $id.applicationBlueprintOrigin .Values.authorization.enabled (ne $id.applicationBlueprintOrigin (printf "https://%s" .Values.authorization.domain)) }}{{ fail "identity.authentik.applicationBlueprintOrigin must match authorization.domain" }}{{ end }}
 {{- if and $id.applicationBlueprintOrigin (not $id.applicationBlueprint) }}{{ fail "identity.authentik.applicationBlueprintOrigin requires applicationBlueprint" }}{{ end }}

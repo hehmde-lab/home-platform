@@ -1,4 +1,6 @@
+import copy
 import pathlib
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -11,6 +13,83 @@ FIXTURE = pathlib.Path(__file__).resolve().parent / 'gateway-neutral-values.yaml
 
 
 class AuthentikWorkloadTest(unittest.TestCase):
+    def test_registration_guard_is_independent_and_slot_fails_closed(self):
+        args = ['helm', 'template', 'platform', str(CHART), '--namespace', 'platform',
+                '--set', 'identity.authentik.enabled=true',
+                '--set', 'identity.authentik.baseUrl=https://platform-gateway.tail1234.ts.net']
+        def render(extra):
+            return subprocess.run(args + extra, capture_output=True, text=True)
+        enabled = render(['--set', 'identity.authentik.applicationRegistrationGuardEnabled=true'])
+        self.assertEqual(enabled.returncode, 0, enabled.stderr)
+        resources = [x for x in yaml.safe_load_all(enabled.stdout) if x]
+        policy = next(x for x in resources if x['kind'] == 'ValidatingAdmissionPolicy' and x['metadata']['name'] == 'platform-protect-application-registration')
+        self.assertEqual(policy['spec']['failurePolicy'], 'Fail')
+        self.assertEqual(policy['spec']['validations'][0]['expression'], "request.userInfo.groups.exists(g, g == 'system:masters')")
+        self.assertEqual(policy['spec']['matchConstraints']['resourceRules'][0]['operations'], ['CREATE', 'UPDATE', 'DELETE'])
+        self.assertIn("object.metadata.name == 'platform-application-registration'", policy['spec']['matchConditions'][0]['expression'])
+        binding = next(x for x in resources if x['kind'] == 'ValidatingAdmissionPolicyBinding' and x['metadata']['name'] == 'platform-protect-application-registration')
+        self.assertEqual(binding['spec']['validationActions'], ['Deny'])
+        worker = next(x for x in resources if x['kind'] == 'Deployment' and x['metadata']['name'] == 'platform-authentik-worker')
+        sources = worker['spec']['template']['spec']['volumes'][0]['projected']['sources']
+        self.assertFalse(any(s['configMap']['name'] == 'platform-application-registration' for s in sources))
+        no_guard = render(['--set', 'identity.authentik.applicationRegistrationSlotEnabled=true'])
+        self.assertNotEqual(no_guard.returncode, 0)
+        self.assertIn('guard must be enabled before the slot', no_guard.stderr)
+        no_installed_guard = render(['--set', 'identity.authentik.applicationRegistrationGuardEnabled=true', '--set', 'identity.authentik.applicationRegistrationSlotEnabled=true'])
+        self.assertNotEqual(no_installed_guard.returncode, 0)
+        self.assertIn('guard must be installed before the slot', no_installed_guard.stderr)
+        for override in ('identity.authentik.applicationBlueprint=old', 'identity.authentik.applicationBlueprintConfigMap=old'):
+            conflict = render(['--set', 'identity.authentik.applicationRegistrationSlotEnabled=true', '--set', override])
+            self.assertNotEqual(conflict.returncode, 0)
+            self.assertIn('cannot be combined with legacy blueprint options', conflict.stderr)
+
+    def test_registration_slot_mount_requires_real_guard_and_safe_initial_state(self):
+        guard_args = ['helm', 'template', 'platform', str(CHART), '-n', 'platform', '--set', 'identity.authentik.enabled=true', '--set', 'identity.authentik.applicationRegistrationGuardEnabled=true', '--set', 'identity.authentik.baseUrl=https://platform-gateway.tail1234.ts.net']
+        rendered = subprocess.run(guard_args, capture_output=True, text=True, check=True)
+        resources = [r for r in yaml.safe_load_all(rendered.stdout) if r]
+        policy = next(r for r in resources if r['kind'] == 'ValidatingAdmissionPolicy' and r['metadata']['name'] == 'platform-protect-application-registration')
+        binding = next(r for r in resources if r['kind'] == 'ValidatingAdmissionPolicyBinding' and r['metadata']['name'] == 'platform-protect-application-registration')
+        for resource in (policy, binding):
+            resource['metadata']['annotations'] = {'meta.helm.sh/release-name': 'platform', 'meta.helm.sh/release-namespace': 'platform'}
+        policy['spec']['matchConstraints'].update({'matchPolicy': 'Equivalent', 'namespaceSelector': {}, 'objectSelector': {}})
+        policy['spec']['matchConstraints']['resourceRules'][0]['scope'] = '*'
+        with tempfile.TemporaryDirectory() as directory:
+            chart = pathlib.Path(directory) / 'chart'
+            shutil.copytree(CHART, chart)
+            template = chart / 'templates/identity-authentik.yaml'
+            text = template.read_text(encoding='utf-8')
+            substitutions = {
+                'lookup "admissionregistration.k8s.io/v1" "ValidatingAdmissionPolicy" "" "platform-protect-application-registration"': 'index .Values "testGuard"',
+                'lookup "admissionregistration.k8s.io/v1" "ValidatingAdmissionPolicyBinding" "" "platform-protect-application-registration"': 'index .Values "testBinding"',
+                'lookup "v1" "ConfigMap" "platform" "platform-application-registration"': 'index .Values "testExisting"',
+                'lookup "apps/v1" "Deployment" "platform" "platform-authentik-worker"': 'index .Values "testWorker"',
+            }
+            for old, new in substitutions.items():
+                self.assertIn(old, text)
+                text = text.replace(old, new)
+            template.write_text(text, encoding='utf-8')
+            values = pathlib.Path(directory) / 'test.yaml'
+            def render(guard=policy, guard_binding=binding, existing=None, worker=None):
+                data = {'testGuard': guard, 'testBinding': guard_binding, 'testExisting': existing, 'testWorker': worker}
+                values.write_text(yaml.safe_dump(data), encoding='utf-8')
+                return subprocess.run(['helm', 'template', 'platform', str(chart), '-n', 'platform', '-f', str(values), '--set', 'identity.authentik.enabled=true', '--set', 'identity.authentik.applicationRegistrationGuardEnabled=true', '--set', 'identity.authentik.applicationRegistrationSlotEnabled=true', '--set', 'identity.authentik.baseUrl=https://platform-gateway.tail1234.ts.net'], capture_output=True, text=True)
+            result = render()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            output = [r for r in yaml.safe_load_all(result.stdout) if r]
+            worker_rendered = next(r for r in output if r['kind'] == 'Deployment' and r['metadata']['name'] == 'platform-authentik-worker')
+            sources = worker_rendered['spec']['template']['spec']['volumes'][0]['projected']['sources']
+            self.assertEqual(sources[-1]['configMap']['name'], 'platform-application-registration')
+            self.assertTrue(sources[-1]['configMap']['optional'])
+            preexisting = {'metadata': {'name': 'platform-application-registration'}}
+            self.assertIn('preexists before protected mount', render(existing=preexisting).stderr)
+            self.assertEqual(render(existing=preexisting, worker=worker_rendered).returncode, 0)
+            bad = copy.deepcopy(policy); bad['spec']['validations'][0]['expression'] = 'true'
+            self.assertNotEqual(render(guard=bad).returncode, 0)
+            bad = copy.deepcopy(policy); bad['spec']['matchConstraints']['resourceRules'][0]['operations'] = ['CREATE']
+            self.assertNotEqual(render(guard=bad).returncode, 0)
+            bad_binding = copy.deepcopy(binding); bad_binding['spec']['matchResources'] = {'namespaceSelector': {'matchLabels': {'skip': 'yes'}}}
+            self.assertNotEqual(render(guard_binding=bad_binding).returncode, 0)
+
     def test_inline_blueprint_preserves_tags_and_rejects_conflicts(self):
         args = ['helm', 'template', 'platform', str(CHART), '--namespace', 'platform',
                 '--set', 'identity.authentik.enabled=true',
