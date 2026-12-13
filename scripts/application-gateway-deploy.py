@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
-_auth_spec = importlib.util.spec_from_file_location("authentik_gateway", Path(__file__).with_name("authentik_gateway.py"))
+_auth_spec = importlib.util.spec_from_file_location("authentik_gateway", Path(__file__).resolve().parent.parent / "helm/home-platform/files/authentik_gateway.py")
 authentik_gateway = importlib.util.module_from_spec(_auth_spec)
 _auth_spec.loader.exec_module(authentik_gateway)
 

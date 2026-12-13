@@ -11,14 +11,12 @@
 {{- end }}
 {{- if not $api }}{{ fail "reconciler needs at least one Kubernetes API endpoint" }}{{ end }}
 {{- $common := .Files.Get "files/authentik_gateway.py" }}
-{{- $runner := .Files.Get "files/authentik_gateway_incluster.py" }}
-{{- if or (not $common) (not $runner) }}{{ fail "reconciler executable files are missing from chart" }}{{ end }}
+{{- if not $common }}{{ fail "reconciler executable file is missing from chart" }}{{ end }}
 apiVersion: v1
 kind: ConfigMap
 metadata: { name: platform-authentik-reconciler-code, namespace: platform }
 data:
   authentik_gateway.py: |-{{ $common | nindent 4 }}
-  authentik_gateway_incluster.py: |-{{ $runner | nindent 4 }}
 ---
 apiVersion: v1
 kind: ServiceAccount

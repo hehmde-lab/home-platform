@@ -51,10 +51,10 @@ spec:
         !(request.userInfo.username == 'system:serviceaccount:platform:platform-authentik-reconciler' &&
           request.resource.resource == 'configmaps' && request.operation in ['CREATE', 'UPDATE'] &&
           object.metadata.name == 'platform-authentik-reconciler-evidence') ||
-        (has(object.data) && size(object.data) == 13 &&
-         ['state', 'sha256', 'slug', 'origin', 'slot-uid', 'slot-resource-version', 'release', 'namespace', 'revision', 'runner-sha256', 'verifier-sha256', 'provider-id', 'outpost-id'].all(k, k in object.data) &&
+        (has(object.data) && size(object.data) == 12 &&
+         ['state', 'sha256', 'slug', 'origin', 'slot-uid', 'slot-resource-version', 'release', 'namespace', 'revision', 'code-sha256', 'provider-id', 'outpost-id'].all(k, k in object.data) &&
          object.data.state in ['pending', 'verified'] && object.data.sha256.matches('^[a-f0-9]{64}$') &&
-         object.data['runner-sha256'].matches('^[a-f0-9]{64}$') && object.data['verifier-sha256'].matches('^[a-f0-9]{64}$') &&
+         object.data['code-sha256'].matches('^[a-f0-9]{64}$') &&
          ((object.data.state == 'pending' && object.data['provider-id'] == '' && object.data['outpost-id'] == '') ||
           (object.data.state == 'verified' && object.data['provider-id'].matches('^[1-9][0-9]*$') && object.data['outpost-id'].matches('^[a-f0-9-]{36}$'))) &&
          object.data.slug.matches('^[a-z0-9]+(-[a-z0-9]+)*$') &&

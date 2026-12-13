@@ -67,8 +67,8 @@ class ReconcilerPlatformTest(unittest.TestCase):
         self.assertEqual(binding["spec"]["validationActions"], ["Deny"])
         evidence = get("ValidatingAdmissionPolicy", "platform-protect-authentik-reconciler-evidence")
         self.assertEqual(evidence["spec"]["failurePolicy"], "Fail")
-        self.assertIn("size(object.data) == 13", evidence["spec"]["validations"][0]["expression"])
-        self.assertIn("runner-sha256", evidence["spec"]["validations"][0]["expression"])
+        self.assertIn("size(object.data) == 12", evidence["spec"]["validations"][0]["expression"])
+        self.assertIn("code-sha256", evidence["spec"]["validations"][0]["expression"])
         self.assertEqual(get("ValidatingAdmissionPolicyBinding", "platform-protect-authentik-reconciler-evidence")["spec"]["validationActions"], ["Deny"])
         for name in ("platform-protect-authentik-reconciler-pods", "platform-protect-authentik-reconciler-token", "platform-protect-authentik-reconciler-network"):
             self.assertEqual(get("ValidatingAdmissionPolicy", name)["spec"]["failurePolicy"], "Fail")

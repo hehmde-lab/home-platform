@@ -7,9 +7,9 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "helm/home-platform/files"))
 import authentik_gateway as gateway
-import authentik_gateway_incluster as cluster
+cluster = gateway
 
 
 class TransportTests(unittest.TestCase):
@@ -90,12 +90,6 @@ class TransportTests(unittest.TestCase):
                 cluster.main(["--slug", "gugum", "--origin", "https://bad..ts.net",
                               "--blueprint-sha256", self.digest, "--release", "gugum", "--namespace", "gugum", "--revision", "1"])
             connect.assert_not_called()
-
-    def test_chart_copies_match_tested_sources(self):
-        for name in ("authentik_gateway.py", "authentik_gateway_incluster.py"):
-            self.assertEqual((ROOT / "scripts" / name).read_bytes(),
-                             (ROOT / "helm/home-platform/files" / name).read_bytes())
-
 
 if __name__ == "__main__":
     unittest.main()

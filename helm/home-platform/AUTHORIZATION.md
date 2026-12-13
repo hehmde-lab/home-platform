@@ -129,6 +129,12 @@ MFA and recovery. It verifies the evidence for the immediately preceding Helm
 revision before creating routes. Supply the same application values and image
 digests on both operations; never put credentials in Helm values.
 
+The reconciler is packaged as one chart-owned Python file. Evidence from an older
+two-file reconciler has a different schema and cannot authorize the new code. During
+that upgrade, review the platform and application charts together and repeat the
+registration and verification stage before activating routes. An already active
+application may require a planned route interruption while that stage runs.
+
 Evidence describes the state at verification time; it cannot detect later Authentik
 changes or writers that do not honor the lock. Active routes remain in place if a
 later verification Job fails. A skipped hook, failed revision or rollback can leave

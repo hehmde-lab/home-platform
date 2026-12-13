@@ -202,7 +202,7 @@ class RegistrationTest(unittest.TestCase):
         automatic["gateway"]["automaticReconciliation"] = True
         automatic["testSlot"]["metadata"].update({"uid": "slot-uid", "resourceVersion": "10"})
         automatic["testEvidence"] = {"data": {"state": "verified", "sha256": values["gateway"]["acknowledgedBlueprintSha256"], "slug": "example", "origin": origin, "slot-uid": "slot-uid", "slot-resource-version": "10", "release": "example", "namespace": "example", "revision": "1"}}
-        automatic["testEvidence"]["data"].update({"runner-sha256": "d91ea72676bb19d0b51521c420c76ca2aa6f0ba66c8d180921c43903a88b7957", "verifier-sha256": "8cc2ed0fad9cf015199b8dfbcb43ab026198685c05073a7cc733972389cc2ddc", "provider-id": "42", "outpost-id": "01234567-89ab-cdef-0123-456789abcdef"})
+        automatic["testEvidence"]["data"].update({"code-sha256": "695c14a7aef73f1da399dcf066667886b4b57d0f49afe1c7203a5b0344fea798", "provider-id": "42", "outpost-id": "01234567-89ab-cdef-0123-456789abcdef"})
         okay = activate(automatic)
         self.assertEqual(okay.returncode, 0, okay.stderr)
         self.assertIn("name: application-ui", okay.stdout)

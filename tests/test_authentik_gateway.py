@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location("authentik_gateway_test", ROOT / "scripts/authentik_gateway.py")
+spec = importlib.util.spec_from_file_location("authentik_gateway_test", ROOT / "helm/home-platform/files/authentik_gateway.py")
 gateway = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gateway)
 

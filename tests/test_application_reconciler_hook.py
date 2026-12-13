@@ -61,16 +61,20 @@ class ReconcilerHookTest(unittest.TestCase):
         args = {"slot": {"metadata": {"uid": "uid", "resourceVersion": "10"}}, "revision": 4,
                 "sha256": "a" * 64, "slug": "gugum", "origin": "https://a.ts.net", "release": "gugum", "namespace": "gugum"}
         args["evidence"] = {"data": {"state": "verified", "sha256": "a" * 64, "slug": "gugum", "origin": "https://a.ts.net", "slot-uid": "uid", "slot-resource-version": "10", "release": "gugum", "namespace": "gugum", "revision": "3"}}
-        args["evidence"]["data"].update({"runner-sha256": "d91ea72676bb19d0b51521c420c76ca2aa6f0ba66c8d180921c43903a88b7957", "verifier-sha256": "8cc2ed0fad9cf015199b8dfbcb43ab026198685c05073a7cc733972389cc2ddc", "provider-id": "42", "outpost-id": "01234567-89ab-cdef-0123-456789abcdef"})
+        args["evidence"]["data"].update({"code-sha256": "695c14a7aef73f1da399dcf066667886b4b57d0f49afe1c7203a5b0344fea798", "provider-id": "42", "outpost-id": "01234567-89ab-cdef-0123-456789abcdef"})
         values = directory / "test-values.yaml"
         def render(v):
             values.write_text(yaml.safe_dump(v), encoding="utf-8")
             return subprocess.run(["helm", "template", "test", str(directory), "-f", str(values)], capture_output=True, text=True)
         self.assertEqual(render(args).returncode, 0)
-        for key, value in (("state", "pending"), ("revision", "2"), ("slot-uid", "other"), ("slot-resource-version", "9"), ("sha256", "b" * 64), ("runner-sha256", "0" * 64), ("provider-id", "")):
+        for key, value in (("state", "pending"), ("revision", "2"), ("slot-uid", "other"), ("slot-resource-version", "9"), ("sha256", "b" * 64), ("code-sha256", "0" * 64), ("provider-id", "")):
             altered = copy.deepcopy(args)
             altered["evidence"]["data"][key] = value
             self.assertNotEqual(render(altered).returncode, 0, key)
+        old = copy.deepcopy(args)
+        old["evidence"]["data"].pop("code-sha256")
+        old["evidence"]["data"].update({"runner-sha256": "a" * 64, "verifier-sha256": "b" * 64})
+        self.assertNotEqual(render(old).returncode, 0)
 
     def test_expected_policy_snapshot_and_code_hashes_match_platform(self):
         platform = (ROOT / "helm/home-platform/templates/identity-reconciler-admission.yaml").read_text(encoding="utf-8")
@@ -78,7 +82,7 @@ class ReconcilerHookTest(unittest.TestCase):
         snapshot = (ROOT / "helm/application/templates/_gateway-reconciler-policies.tpl").read_text(encoding="utf-8")
         self.assertEqual(snapshot, '{{- define "application.expectedReconcilerPolicies" -}}\n' + inner + '\n{{- end -}}\n')
         checks = (ROOT / "helm/application/templates/_gateway-reconciler-checks.tpl").read_text(encoding="utf-8")
-        for name in ("authentik_gateway.py", "authentik_gateway_incluster.py"):
+        for name in ("authentik_gateway.py",):
             code = (ROOT / "helm/home-platform/files" / name).read_text(encoding="utf-8").rstrip("\n")
             self.assertIn(hashlib.sha256(code.encode()).hexdigest(), checks)
 
@@ -109,7 +113,7 @@ class ReconcilerHookTest(unittest.TestCase):
         test_template.write_text('{{ include "application.requireReconcilerPlatform" . }}\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: okay}\n')
         files = ROOT / "helm/home-platform/files"
         values = {"policies": policies, "bindings": bindings,
-                  "code": {"data": {n: (files / n).read_text(encoding="utf-8").rstrip("\n") for n in ("authentik_gateway.py", "authentik_gateway_incluster.py")}},
+                  "code": {"data": {n: (files / n).read_text(encoding="utf-8").rstrip("\n") for n in ("authentik_gateway.py",)}},
                   "sa": {"automountServiceAccountToken": False},
                   "role": {"rules": [
                       {"apiGroups": [""], "resources": ["configmaps"], "resourceNames": ["platform-application-registration", "platform-authentik-outpost-writer-lock", "platform-authentik-reconciler-evidence"], "verbs": ["get"]},
