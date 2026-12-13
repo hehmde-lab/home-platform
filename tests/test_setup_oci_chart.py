@@ -63,7 +63,7 @@ class SetupOciTests(unittest.TestCase):
           [[ ${TEST_FAILED_RELEASE:-} ]] && exit 1; exit 0; fi
         if [[ $1 == *tailscale-domain.py ]]; then [[ ${TEST_DOMAIN_FAIL:-} ]] && exit 1; echo tail123.ts.net; exit 0; fi
         echo 'tailscale bootstrap' >> "$TRACE"''')
-        self.stub('openssl', 'printf abcdef0123456789')
+        self.stub('openssl', "printf '0123456789abcdef0123456789abcdef\\n'")
         self.stub('k3s', 'exit 0')
         self.stub('install', 'mkdir -p "${@: -1}"')
         (self.root / 'scripts/k3s-encryption-check.sh').write_text('require_k3s_secretbox() { :; }\n')
@@ -124,6 +124,13 @@ class SetupOciTests(unittest.TestCase):
         self.assertIn('--wait-for-jobs --timeout 25m', trace)
         self.assertNotIn('test-token', trace + result.stdout + result.stderr)
         self.assertTrue((self.root / 'config/helm/registry/config.json').is_file())
+
+    def test_generated_credentials_do_not_include_openssl_newline(self):
+        result, _ = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for key in ('POSTGRES_PASSWORD', 'MINIO_ROOT_USER', 'MINIO_ROOT_PASSWORD'):
+            self.assertEqual((self.root / 'credentials' / key).read_bytes(),
+                             b'0123456789abcdef0123456789abcdef')
 
     def test_existing_release_upgrades_with_preserved_values_without_reconfiguring_tailscale(self):
         self.auth.touch()

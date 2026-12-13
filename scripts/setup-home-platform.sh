@@ -178,7 +178,7 @@ ensure_secret() {
     echo "Missing or unsafe data directory $data_dir; initialize the server or recover data first." >&2
     exit 1
   }
-  local args=() key file existing
+  local args=() key file existing generated
   for key in "$@"; do
     file="$credentials/$key"
     [[ ! -L $file ]] || { echo "Unsafe credentials path: $file" >&2; exit 1; }
@@ -188,7 +188,10 @@ ensure_secret() {
         echo "Existing $data_dir has data, but $file and $secret are missing; restore credentials first." >&2
         exit 1
       fi
-      openssl rand -hex 16 > "$file"
+      generated=$(openssl rand -hex 16)
+      [[ $generated =~ ^[0-9a-f]{32}$ ]] || { echo 'Could not generate a valid administrator credential.' >&2; exit 1; }
+      printf '%s' "$generated" > "$file"
+      unset generated
       chmod 0600 "$file"
     fi
     args+=("--from-file=$key=$file")
