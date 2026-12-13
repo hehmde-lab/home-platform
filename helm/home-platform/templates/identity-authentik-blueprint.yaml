@@ -1,4 +1,10 @@
 {{- if .Values.identity.authentik.enabled }}
+{{- $id := .Values.identity.authentik }}
+{{- if and $id.applicationBlueprint $id.applicationBlueprintConfigMap }}{{ fail "identity.authentik.applicationBlueprint and applicationBlueprintConfigMap are mutually exclusive" }}{{ end }}
+{{- if $id.applicationBlueprint }}
+{{- if not (kindIs "string" $id.applicationBlueprint) }}{{ fail "identity.authentik.applicationBlueprint must be a string" }}{{ end }}
+{{- if gt (len $id.applicationBlueprint) 900000 }}{{ fail "identity.authentik.applicationBlueprint exceeds 900000 bytes" }}{{ end }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata: { name: platform-authentik-blueprint, namespace: {{ .Release.Namespace }} }
@@ -16,4 +22,7 @@ data:
           not_configured_action: configure
           configuration_stages:
             - !Find [authentik_stages_authenticator_totp.authenticatortotpstage, [name, default-authenticator-totp-setup]]
+{{- if $id.applicationBlueprint }}
+  application.yaml: |-{{ $id.applicationBlueprint | nindent 4 }}
+{{- end }}
 {{- end }}

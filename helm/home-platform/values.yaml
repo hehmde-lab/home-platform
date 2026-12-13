@@ -107,6 +107,8 @@ identity:
     policyConfigured: false
     # Optional application-owned ConfigMap in the release namespace.
     applicationBlueprintConfigMap: ""
+    # Optional non-secret application blueprint; mutually exclusive with the ConfigMap.
+    applicationBlueprint: ""
     # Opt in only after reviewing the bootstrap ServiceAccount/RBAC boundary.
     bootstrap:
       automated: false

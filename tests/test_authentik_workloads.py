@@ -1,5 +1,6 @@
 import pathlib
 import subprocess
+import tempfile
 import unittest
 
 import yaml
@@ -10,6 +11,37 @@ FIXTURE = pathlib.Path(__file__).resolve().parent / 'gateway-neutral-values.yaml
 
 
 class AuthentikWorkloadTest(unittest.TestCase):
+    def test_inline_blueprint_preserves_tags_and_rejects_conflicts(self):
+        args = ['helm', 'template', 'platform', str(CHART), '--namespace', 'platform',
+                '--set', 'identity.authentik.enabled=true',
+                '--set', 'identity.authentik.baseUrl=https://platform-gateway.tail1234.ts.net']
+        payload = 'version: 1\nentries:\n  - ref: !Find [example, [name, value]]\n  - ref: !KeyOf example\n  - literal: "{{ must-not-evaluate }}"\n'
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / 'blueprint.yaml'
+            path.write_text(payload)
+            inline = args + ['--set-file', f'identity.authentik.applicationBlueprint={path.as_posix()}']
+            result = subprocess.run(inline, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            resources = [item for item in yaml.safe_load_all(result.stdout) if item]
+            config = next(item for item in resources if item['kind'] == 'ConfigMap'
+                          and item['metadata']['name'] == 'platform-authentik-blueprint')
+            self.assertEqual(config['data']['application.yaml'], payload.rstrip())
+            self.assertIn('not_configured_action: configure', config['data']['platform-mfa.yaml'])
+            conflict = subprocess.run(inline + ['--set', 'identity.authentik.applicationBlueprintConfigMap=external'], capture_output=True, text=True)
+            self.assertNotEqual(conflict.returncode, 0)
+            self.assertIn('mutually exclusive', conflict.stderr)
+            path.write_text('x' * 900001)
+            oversized = subprocess.run(inline, capture_output=True, text=True)
+            self.assertNotEqual(oversized.returncode, 0)
+            self.assertIn('exceeds 900000 bytes', oversized.stderr)
+        external = subprocess.run(args + ['--set', 'identity.authentik.applicationBlueprintConfigMap=external'],
+                                  capture_output=True, text=True, check=True)
+        resources = [item for item in yaml.safe_load_all(external.stdout) if item]
+        worker = next(item for item in resources if item['kind'] == 'Deployment'
+                      and item['metadata']['name'] == 'platform-authentik-worker')
+        sources = worker['spec']['template']['spec']['volumes'][0]['projected']['sources']
+        self.assertEqual(sources[1]['configMap']['name'], 'external')
+
     def test_optional_workloads_use_retained_storage_and_restricted_credentials(self):
         result = subprocess.run(['helm', 'template', 'platform', str(CHART), '--namespace', 'platform',
                                  '--set', 'identity.authentik.enabled=true',
