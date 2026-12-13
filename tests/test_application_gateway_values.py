@@ -21,6 +21,7 @@ class GatewayValuesTest(unittest.TestCase):
             "configMaps": {"contract": {"mediaPath": "/media", "endpoint": "http://silo.platform.svc.cluster.local:9000"}},
             "gateway": {"routes": {"ui": {"component": "frontend", "path": "/example"}, "api": {"component": "backend", "path": "/example/api"}}, "media": {"configMap": "contract", "prefixKey": "mediaPath", "endpointKey": "endpoint"}},
             "imagePullSecrets": [{"name": "application-only"}],
+            "registryPullSecret": {"enabled": True},
         }
 
     def test_scoped_values_and_blueprint(self):

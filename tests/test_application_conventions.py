@@ -137,6 +137,39 @@ class ApplicationConventionsTest(unittest.TestCase):
         self.assertEqual(env[1]["valueFrom"]["secretKeyRef"]["name"], "other-secret")
         self.assertEqual(env[2]["value"], "value")
 
+    def test_opt_in_pull_secret_separate_namespace_overrides(self):
+        def podspecs(resources):
+            workloads = [r for r in resources if r["kind"] == "Deployment"]
+            jobs = [r for r in resources if r["kind"] == "Job"]
+            self.assertTrue(workloads and jobs)
+            self.assertTrue(all(r["metadata"]["namespace"] == "example" for r in workloads))
+            self.assertTrue(all(r["metadata"]["namespace"] == "platform" for r in jobs))
+            return ([r["spec"]["template"]["spec"] for r in workloads],
+                    [r["spec"]["template"]["spec"] for r in jobs])
+
+        workloads, jobs = podspecs(self.render(self.values))
+        self.assertTrue(all("imagePullSecrets" not in p for p in workloads + jobs))
+        self.values["registryPullSecret"] = {"enabled": True}
+        workloads, jobs = podspecs(self.render(self.values))
+        self.assertTrue(all(p["imagePullSecrets"] == [{"name": "ghcr-pull"}] for p in workloads + jobs))
+        self.values["registryPullSecret"]["name"] = "private-registry"
+        self.values["imagePullSecrets"] = []
+        self.values["platform"] = {"imagePullSecrets": [{"name": "platform-only"}]}
+        workloads, jobs = podspecs(self.render(self.values))
+        self.assertTrue(all("imagePullSecrets" not in p for p in workloads))
+        self.assertTrue(all(p["imagePullSecrets"] == [{"name": "platform-only"}] for p in jobs))
+        self.values["imagePullSecrets"] = [{"name": "application-only"}]
+        self.values["platform"]["imagePullSecrets"] = []
+        workloads, jobs = podspecs(self.render(self.values))
+        self.assertTrue(all(p["imagePullSecrets"] == [{"name": "application-only"}] for p in workloads))
+        self.assertTrue(all("imagePullSecrets" not in p for p in jobs))
+        self.values.pop("imagePullSecrets"); self.values.pop("platform")
+        workloads, jobs = podspecs(self.render(self.values))
+        self.assertTrue(all(p["imagePullSecrets"] == [{"name": "private-registry"}] for p in workloads + jobs))
+        for invalid in ("invalid/secret", "invalid..secret", "a" * 64):
+            self.values["registryPullSecret"]["name"] = invalid
+            self.assertIn("invalid registryPullSecret.name", self.render(self.values, ok=False))
+
     def test_shared_security_context_and_override(self):
         self.values["containerSecurityContext"] = {"allowPrivilegeEscalation": False, "capabilities": {"drop": ["ALL"]}, "seccompProfile": {"type": "RuntimeDefault"}}
         self.values["components"]["frontend"]["securityContext"] = {"runAsNonRoot": True}

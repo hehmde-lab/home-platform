@@ -56,7 +56,8 @@ spec:
   template:
     spec:
       serviceAccountName: {{ $g.provisionerServiceAccountName }}
-      {{- with .Values.platform.imagePullSecrets }}
+      {{- $pullSecrets := include "application.imagePullSecrets" (dict "root" . "value" .Values.platform.imagePullSecrets) | fromYamlArray }}
+      {{- with $pullSecrets }}
       imagePullSecrets: {{- toYaml . | nindent 8 }}
       {{- end }}
       restartPolicy: OnFailure
@@ -120,7 +121,8 @@ spec:
     metadata: { labels: { home-platform.hehmde.dev/postgres-client: "true" } }
     spec:
       serviceAccountName: {{ $g.provisionerServiceAccountName }}
-      {{- with .Values.platform.imagePullSecrets }}
+      {{- $pullSecrets := include "application.imagePullSecrets" (dict "root" . "value" .Values.platform.imagePullSecrets) | fromYamlArray }}
+      {{- with $pullSecrets }}
       imagePullSecrets: {{- toYaml . | nindent 8 }}
       {{- end }}
       restartPolicy: OnFailure
@@ -185,7 +187,8 @@ spec:
     metadata: { labels: { home-platform.hehmde.dev/silo-client: "true" } }
     spec:
       serviceAccountName: {{ $g.provisionerServiceAccountName }}
-      {{- with .Values.platform.imagePullSecrets }}
+      {{- $pullSecrets := include "application.imagePullSecrets" (dict "root" . "value" .Values.platform.imagePullSecrets) | fromYamlArray }}
+      {{- with $pullSecrets }}
       imagePullSecrets: {{- toYaml . | nindent 8 }}
       {{- end }}
       restartPolicy: OnFailure

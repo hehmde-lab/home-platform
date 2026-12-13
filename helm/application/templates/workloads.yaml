@@ -34,7 +34,8 @@ spec:
         {{- end }}
     spec:
       automountServiceAccountToken: false
-      {{- with $root.Values.imagePullSecrets }}
+      {{- $pullSecrets := include "application.imagePullSecrets" (dict "root" $root "value" $root.Values.imagePullSecrets) | fromYamlArray }}
+      {{- with $pullSecrets }}
       imagePullSecrets: {{- toYaml . | nindent 8 }}
       {{- end }}
       containers:

@@ -1,6 +1,8 @@
 # Application-specific settings are supplied by the service repository.
 nameOverride: ""
-imagePullSecrets: []
+# Null inherits the opt-in registry pull Secret; [] explicitly disables inheritance.
+imagePullSecrets: null
+registryPullSecret: { enabled: false, name: ghcr-pull }
 components: {}
 # Optional explicit defaults merged into each component; component values win.
 componentDefaults: {}
@@ -17,7 +19,7 @@ routes: []
 tailscaleIngress: { enabled: false }
 
 # Operator-controlled shared platform settings. No credentials belong in values.
-platform: { namespace: platform, imagePullSecrets: [] }
+platform: { namespace: platform, imagePullSecrets: null }
 tooling:
   kubectlImage: { repository: ghcr.io/hehmde-lab/home-platform/kubectl, tag: latest, pullPolicy: Always }
 postgres:

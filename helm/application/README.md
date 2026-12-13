@@ -1,5 +1,16 @@
 # Application chart conventions
 
+`registryPullSecret.enabled: true` opts workloads and provisioning Jobs into the
+`ghcr-pull` Secret name; set `registryPullSecret.name` to change that convention.
+Kubernetes Secrets are namespace-local: separately create and rotate the named Secrets
+in the application and platform namespaces. The chart references names only and does
+not copy credentials. `imagePullSecrets` and `platform.imagePullSecrets` independently
+override the convention; use an explicit `[]` to disable it for either namespace, or
+leave the value null to inherit. With the convention disabled both defaults remain empty.
+When upgrading with reused Helm values, previously stored explicit lists, including
+`[]`, still override the convention; inspect effective release values and deliberately
+clear those overrides to inherit it. The application gateway transformer does not pass these settings to the platform chart.
+
 Applications may set `componentDefaults` for values shared by their components. The
 chart deep-merges each component over these defaults, including explicit zero values.
 `containerSecurityContext` supplies a common context unless a component overrides it.
