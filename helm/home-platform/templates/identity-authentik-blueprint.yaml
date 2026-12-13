@@ -1,6 +1,8 @@
 {{- if .Values.identity.authentik.enabled }}
 {{- $id := .Values.identity.authentik }}
 {{- if and $id.applicationBlueprint $id.applicationBlueprintConfigMap }}{{ fail "identity.authentik.applicationBlueprint and applicationBlueprintConfigMap are mutually exclusive" }}{{ end }}
+{{- if and $id.applicationBlueprintOrigin .Values.authorization.enabled (ne $id.applicationBlueprintOrigin (printf "https://%s" .Values.authorization.domain)) }}{{ fail "identity.authentik.applicationBlueprintOrigin must match authorization.domain" }}{{ end }}
+{{- if and $id.applicationBlueprintOrigin (not $id.applicationBlueprint) }}{{ fail "identity.authentik.applicationBlueprintOrigin requires applicationBlueprint" }}{{ end }}
 {{- if $id.applicationBlueprint }}
 {{- if not (kindIs "string" $id.applicationBlueprint) }}{{ fail "identity.authentik.applicationBlueprint must be a string" }}{{ end }}
 {{- if gt (len $id.applicationBlueprint) 900000 }}{{ fail "identity.authentik.applicationBlueprint exceeds 900000 bytes" }}{{ end }}
