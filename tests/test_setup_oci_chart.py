@@ -1,7 +1,10 @@
 """Exercise private OCI chart setup with stubbed Helm and Kubernetes commands."""
+import base64
 import os
+import json
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -44,6 +47,24 @@ class SetupOciTests(unittest.TestCase):
           'upgrade --install') touch "$AUTH_FILE.installed" "$AUTH_FILE.operator" ;;
         esac''')
         self.stub('kubectl', '''echo "kubectl $*" >> "$TRACE"
+        if env | grep -Eq 'fixture-registry-token|fixture-auth-token'; then exit 97; fi
+        if [[ $* == *'get namespace platform'* ]]; then echo namespace/platform; fi
+        if [[ $* == *'get secret ghcr-pull'* ]]; then
+          if [[ ${TEST_BAD_PULL:-} ]]; then echo 'Opaque present'
+          elif [[ ${TEST_EMPTY_PULL:-} ]]; then echo 'kubernetes.io/dockerconfigjson '
+          elif [[ $* == *'-n platform'* && ${TEST_MISSING_PULL:-} && ! -f $AUTH_FILE.pull ]]; then :
+          else echo 'kubernetes.io/dockerconfigjson present'; fi
+        fi
+        if [[ $* == *'get secret platform-authentik-reconciler'* && ! ( ${TEST_MISSING_RECON:-} && ! -f $AUTH_FILE.recon ) ]]; then
+          if [[ ${TEST_BAD_RECON:-} ]]; then echo 'Opaque '; else echo 'Opaque present'; fi
+        fi
+        if [[ $* == 'create -f -' ]]; then
+          payload=$(cat)
+          if [[ ${TEST_SECRET_CREATE_FAIL:-} ]]; then echo 'fixture-auth-token fixture-registry-token' >&2; exit 1; fi
+          printf '%s\\n' "$payload" >> "$PAYLOAD_FILE"
+          if [[ $payload == *'"name": "ghcr-pull"'* ]]; then touch "$AUTH_FILE.pull"; fi
+          if [[ $payload == *'"name": "platform-authentik-reconciler"'* ]]; then touch "$AUTH_FILE.recon"; fi
+        fi
         if [[ $* == *'get configmap home-platform-fresh-install'* ]]; then
           [[ ${TEST_EXISTING:-} ]] && echo configmap/home-platform-fresh-install
         fi
@@ -58,6 +79,7 @@ class SetupOciTests(unittest.TestCase):
         if [[ $* == *'get deployment operator'* && ( ! ${TEST_OPERATOR_MISSING:-} || -f $AUTH_FILE.operator ) ]]; then echo deployment/operator; fi
         exit 0''')
         self.stub('python3', '''if [[ $1 == -c ]]; then
+          if [[ $2 == *'import base64, json, sys'* || $2 == *'json.dump({"apiVersion":"v1"'* ]]; then exec "$REAL_PYTHON" "$@"; fi
           if [[ $2 == *'x["chart"]'* ]]; then cat >/dev/null; echo home-platform-${TEST_INSTALLED_VERSION:-0.1.1}; exit 0; fi
           if [[ $2 == *'identity = values.get'* ]]; then cat >/dev/null; printf '%s\\n%s\\n%s\\n' "${TEST_IDENTITY_ENABLED:-false}" "${TEST_IDENTITY_ORIGIN:-}" "${TEST_GATEWAY_ENABLED:-false}"; exit 0; fi
           [[ ${TEST_FAILED_RELEASE:-} ]] && exit 1; exit 0; fi
@@ -88,7 +110,8 @@ class SetupOciTests(unittest.TestCase):
 
     def run_setup(self, args=(), input_text="tester\ntest-token\n", **extra):
         env = dict(os.environ, TEST_BIN=(self.root / 'bin').as_posix(), TRACE=self.trace.as_posix(),
-                   AUTH_FILE=self.auth.as_posix(), **extra)
+                   AUTH_FILE=self.auth.as_posix(), PAYLOAD_FILE=(self.root / 'payloads').as_posix(),
+                   REAL_PYTHON=sys.executable, **extra)
         env.setdefault('HOME_PLATFORM_GATEWAY_NAME', 'platform')
         prefix = 'TEST_BIN=$(cygpath -u "$TEST_BIN"); ' if os.name == 'nt' else ''
         result = subprocess.run([BASH, '-c', prefix + 'export PATH="$TEST_BIN:$PATH"; script=$1; shift; bash "$script" "$@"',
@@ -97,6 +120,83 @@ class SetupOciTests(unittest.TestCase):
         result.stdout = result.stdout.decode()
         result.stderr = result.stderr.decode()
         return result, self.trace.read_text() if self.trace.exists() else ''
+
+    def test_missing_secrets_created_without_credentials_in_arguments_or_output(self):
+        self.auth.touch()
+        result, trace = self.run_setup(input_text='fixture-user\nfixture-registry-token\nfixture-auth-token\n',
+                                       TEST_EXISTING='1', TEST_IDENTITY_ENABLED='true',
+                                       TEST_IDENTITY_ORIGIN='https://platform.example.ts.net',
+                                       TEST_MISSING_PULL='1', TEST_MISSING_RECON='1')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        payloads = [json.loads(line) for line in (self.root / 'payloads').read_text().splitlines()]
+        self.assertEqual([p['metadata']['name'] for p in payloads], ['ghcr-pull', 'platform-authentik-reconciler'])
+        self.assertEqual(payloads[0]['type'], 'kubernetes.io/dockerconfigjson')
+        self.assertIn('.dockerconfigjson', payloads[0]['stringData'])
+        config = json.loads(payloads[0]['stringData']['.dockerconfigjson'])
+        self.assertEqual(base64.b64decode(config['auths']['ghcr.io']['auth']), b'fixture-user:fixture-registry-token')
+        self.assertTrue(all(p['metadata']['namespace'] == 'platform' for p in payloads))
+        self.assertEqual(payloads[1]['stringData']['token'], 'fixture-auth-token')
+        for secret in ('fixture-registry-token', 'fixture-auth-token'):
+            self.assertNotIn(secret, trace + result.stdout + result.stderr)
+
+    def test_existing_malformed_secret_stops_before_upgrade(self):
+        self.auth.touch()
+        result, trace = self.run_setup(TEST_BAD_PULL='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('wrong type or is missing', result.stderr)
+        self.assertNotIn('helm upgrade', trace)
+
+    def test_only_missing_reconciler_prompts_for_one_token(self):
+        self.auth.touch()
+        result, trace = self.run_setup(input_text='fixture-auth-token\n', TEST_EXISTING='1',
+                                       TEST_IDENTITY_ENABLED='true', TEST_IDENTITY_ORIGIN='https://platform.example.ts.net',
+                                       TEST_MISSING_RECON='1')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        payloads = [json.loads(line) for line in (self.root / 'payloads').read_text().splitlines()]
+        self.assertEqual([p['metadata']['name'] for p in payloads], ['platform-authentik-reconciler'])
+        self.assertNotIn('fixture-auth-token', trace + result.stdout + result.stderr)
+
+    def test_secret_creation_error_does_not_echo_server_payload(self):
+        self.auth.touch()
+        result, trace = self.run_setup(input_text='fixture-user\nfixture-registry-token\n', TEST_EXISTING='1',
+                                       TEST_IDENTITY_ENABLED='true', TEST_IDENTITY_ORIGIN='https://platform.example.ts.net',
+                                       TEST_MISSING_PULL='1', TEST_SECRET_CREATE_FAIL='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('fixture-registry-token', trace + result.stdout + result.stderr)
+        self.assertIn('Could not create image-pull Secret', result.stderr)
+
+    def test_existing_empty_secret_stops_before_upgrade(self):
+        self.auth.touch()
+        result, trace = self.run_setup(TEST_EMPTY_PULL='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('helm upgrade', trace)
+
+    def test_existing_malformed_reconciler_secret_stops_before_upgrade(self):
+        self.auth.touch()
+        result, trace = self.run_setup(TEST_BAD_RECON='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('platform-authentik-reconciler', result.stderr)
+        self.assertNotIn('helm upgrade', trace)
+
+    def test_existing_secrets_are_reused_without_application_namespace_changes(self):
+        self.auth.touch()
+        result, trace = self.run_setup(TEST_EXISTING='1', TEST_IDENTITY_ENABLED='true',
+                                       TEST_IDENTITY_ORIGIN='https://platform.example.ts.net')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn('kubectl create -f -', trace)
+        self.assertNotIn('fixture-app', trace)
+        self.assertFalse((self.root / 'payloads').exists())
+
+    def test_missing_secrets_noninteractive_fail_before_mutation(self):
+        self.auth.touch()
+        source = self.script.read_text(encoding='utf8')
+        source = source.replace("true || { echo 'A terminal is required to provide missing registry and scoped Authentik credentials.'", "false || { echo 'A terminal is required to provide missing registry and scoped Authentik credentials.'")
+        self.script.write_text(source, encoding='utf8')
+        result, trace = self.run_setup(TEST_MISSING_PULL='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('A terminal is required', result.stderr)
+        self.assertNotIn('helm upgrade', trace)
+        self.assertNotIn('kubectl create', trace)
 
     def test_removed_administrator_script_mode_fails_without_mutation(self):
         result, trace = self.run_setup(args=('--configure-platform-administrator',))

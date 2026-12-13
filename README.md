@@ -21,8 +21,21 @@ initialized server. Setup installs or upgrades the managed release to the latest
 the chart, it prompts for a GitHub username and a classic personal access token with `read:packages`; the token is
 stored base64-encoded, not encrypted, in root-only Helm registry configuration. Organization policy or SSO may also
 require authorization. The GitHub token is separate from the Tailscale token used by platform setup. Setup also initializes
-experimental authentik using Helm, while leaving the authorization gateway disabled. On first use,
-enter a gateway name at the prompt, or provide it explicitly:
+experimental authentik using Helm, while leaving the authorization gateway disabled.
+
+Setup checks `platform/ghcr-pull` and `platform/platform-authentik-reconciler`. If the
+platform pull Secret is missing, it prompts separately for a GHCR username and package
+read token and creates a namespace-local registry Secret. After Authentik is running,
+it prompts for an API token for a **pre-existing, properly scoped non-superuser
+service account** and creates the reconciler Secret. Configure the account and its
+permissions as described in [AUTHORIZATION.md](helm/home-platform/AUTHORIZATION.md);
+setup does not grant or verify those permissions. It never replaces an existing Secret,
+and rejects a Secret with the wrong type or missing key. Rotate credentials separately.
+Missing credentials require an interactive terminal; a fresh Authentik installation
+may need to pause after bootstrap while the administrator creates the service account.
+Create and manage each application's own namespace-local pull Secret separately.
+
+On first use, enter a gateway name at the prompt, or provide it explicitly:
 
 ```bash
 sudo env HOME_PLATFORM_GATEWAY_NAME=platform-gateway bash scripts/setup-home-platform.sh

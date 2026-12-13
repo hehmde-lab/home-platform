@@ -22,6 +22,32 @@ done
 require_k3s_secretbox
 kubectl get nodes >/dev/null
 
+# Read only the type and whether a required key is nonempty, never Secret data.
+secret_state() {
+  local ns=$1 name=$2 key=$3 expected_type=$4 state
+  state=$(kubectl -n "$ns" get secret "$name" --ignore-not-found \
+    -o "go-template={{.type}} {{if index .data \"$key\"}}present{{end}}") || return 1
+  [[ -z $state ]] && return 2
+  [[ $state == "$expected_type present" ]] || {
+    echo "Existing Secret $ns/$name has the wrong type or is missing $key; inspect it before continuing." >&2
+    return 1
+  }
+}
+
+# Fail before any setup mutation when interactive credentials will be required.
+need_registry=false
+namespace=$(kubectl get namespace platform --ignore-not-found -o name) || exit 1
+if [[ -z $namespace ]]; then need_registry=true
+elif secret_state platform ghcr-pull .dockerconfigjson kubernetes.io/dockerconfigjson; then :
+else status=$?; [[ $status == 2 ]] || exit "$status"; need_registry=true; fi
+need_reconciler=false
+if [[ -z $namespace ]]; then need_reconciler=true
+elif secret_state platform platform-authentik-reconciler token Opaque; then :
+else status=$?; [[ $status == 2 ]] || exit "$status"; need_reconciler=true; fi
+if $need_registry || $need_reconciler; then
+  [[ -t 0 ]] || { echo 'A terminal is required to provide missing registry and scoped Authentik credentials.' >&2; exit 1; }
+fi
+
 for path in /root/.config /root/.config/helm /root/.config/helm/registry "$HELM_REGISTRY_CONFIG"; do
   [[ ! -L $path ]] || { echo "Refusing symlinked Helm config path: $path" >&2; exit 1; }
 done
@@ -153,6 +179,33 @@ if $create_marker; then
 fi
 kubectl create namespace tailscale --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 
+# Use pipes for Secret payloads: neither token nor dockerconfig enters argv or disk.
+create_registry_secret() {
+  local ns=$1
+  if ! printf '%s\0%s' "$registry_user" "$registry_token" | python3 -c '
+import base64, json, sys
+user, token = sys.stdin.buffer.read().split(b"\0", 1)
+auth = base64.b64encode(user + b":" + token).decode("ascii")
+config = json.dumps({"auths": {"ghcr.io": {"auth": auth}}}, separators=(",", ":"))
+json.dump({"apiVersion":"v1", "kind":"Secret", "metadata":{"name":"ghcr-pull", "namespace":sys.argv[1]}, "type":"kubernetes.io/dockerconfigjson", "stringData":{".dockerconfigjson":config}}, sys.stdout)
+' "$ns" | kubectl create -f - >/dev/null 2>&1; then
+    echo "Could not create image-pull Secret in $ns; inspect access and retry." >&2
+    return 1
+  fi
+}
+if $need_registry; then
+  read -r -p 'GHCR username for image pulls: ' registry_user
+  unset registry_token
+  read -r -s -p 'GHCR token with package read access (input hidden): ' registry_token
+  echo
+  [[ $registry_user =~ ^[a-zA-Z0-9-]+$ && ${#registry_user} -le 39 && $registry_token =~ ^[!-~]+$ && ${#registry_token} -le 2048 ]] || {
+    unset registry_token; echo 'A valid GHCR username and token are required.' >&2; exit 1;
+  }
+  if secret_state platform ghcr-pull .dockerconfigjson kubernetes.io/dockerconfigjson; then :
+  else status=$?; [[ $status == 2 ]] || { unset registry_token; exit "$status"; }; create_registry_secret platform; fi
+  unset registry_token
+fi
+
 # A missing directory is safe to create only before PostgreSQL has a volume.
 [[ ! -L /var/lib/platform && ! -L /var/lib/platform/postgres ]] || { echo 'Unsafe PostgreSQL data path.' >&2; exit 1; }
 if [[ ! -d /var/lib/platform/postgres ]]; then
@@ -238,5 +291,28 @@ helm "${helm_args[@]}" --set tailscaleOperator.enabled=true --wait --wait-for-jo
 verify_platform
 kubectl -n platform rollout status deployment/platform-authentik-server --timeout=10m
 kubectl -n platform rollout status deployment/platform-authentik-worker --timeout=10m
+if $need_reconciler; then
+  echo 'Create an active non-superuser Authentik service account with the scoped permissions in helm/home-platform/AUTHORIZATION.md.'
+  unset reconciler_token
+  read -r -s -p 'Scoped Authentik API token (input hidden): ' reconciler_token
+  echo
+  [[ $reconciler_token =~ ^[!-~]+$ && ${#reconciler_token} -le 4096 ]] || {
+    unset reconciler_token; echo 'A valid scoped Authentik API token is required.' >&2; exit 1;
+  }
+  if secret_state platform platform-authentik-reconciler token Opaque; then :
+  else
+    status=$?; [[ $status == 2 ]] || { unset reconciler_token; exit "$status"; }
+    if ! printf '%s' "$reconciler_token" | python3 -c '
+import json, sys
+token = sys.stdin.read()
+json.dump({"apiVersion":"v1", "kind":"Secret", "metadata":{"name":"platform-authentik-reconciler", "namespace":"platform"}, "type":"Opaque", "stringData":{"token":token}}, sys.stdout)
+' | kubectl create -f - >/dev/null 2>&1; then
+      unset reconciler_token
+      echo 'Could not create the Authentik reconciler Secret; inspect access and retry.' >&2
+      exit 1
+    fi
+  fi
+  unset reconciler_token
+fi
 echo 'Platform and Tailscale operator deployments rolled out; verify the operator node in the Tailscale console.'
 echo "Back up $credentials securely outside this server; it contains administrator credentials."
