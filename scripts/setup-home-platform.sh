@@ -7,11 +7,11 @@ umask 077
 
 [[ $EUID -eq 0 ]] || { echo 'Run as root (sudo bash scripts/setup-home-platform.sh).' >&2; exit 1; }
 [[ $# == 0 ]] || { echo 'Usage: sudo bash scripts/setup-home-platform.sh' >&2; exit 1; }
-# The public origin is not secret; on subsequent runs the deployed value is reused.
-authentik_origin=${HOME_PLATFORM_AUTHENTIK_ORIGIN:-}
+# Gateway name is non-secret; an existing identity origin is reused unchanged.
+gateway_name=${HOME_PLATFORM_GATEWAY_NAME:-}
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 . "$SCRIPT_DIR/k3s-encryption-check.sh"
-[[ -r "$SCRIPT_DIR/tailscale-bootstrap.py" ]] || { echo 'Tailscale bootstrap script missing.' >&2; exit 1; }
+[[ -r "$SCRIPT_DIR/tailscale-bootstrap.py" && -r "$SCRIPT_DIR/tailscale-domain.py" ]] || { echo 'Tailscale bootstrap script missing.' >&2; exit 1; }
 export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 export HELM_REGISTRY_CONFIG=/root/.config/helm/registry/config.json
 PLATFORM_CHART='oci://ghcr.io/hehmde-lab/home-platform/charts/home-platform'
@@ -113,8 +113,7 @@ else
   upgrading=true
 fi
 
-# A real origin must be selected before creating credentials or changing Helm state.
-# Never silently replace an existing identity's origin or bootstrap mode.
+# An existing identity is preserved; a new one needs a single gateway DNS label.
 identity_enabled=false
 if $upgrading; then
   identity_state=$(helm get values home-platform --namespace platform --all -o json | python3 -c '
@@ -133,19 +132,20 @@ print("true" if values.get("authorization", {}).get("enabled") is True else "fal
   fi
   if [[ $identity_enabled == true ]]; then
     [[ -n $existing_origin ]] || { echo 'Existing authentik origin is missing; inspect the release.' >&2; exit 1; }
-    if [[ -n $authentik_origin && $authentik_origin != "$existing_origin" ]]; then
+    if [[ -n $gateway_name && $existing_origin != "https://$gateway_name."* ]]; then
       echo 'Changing an existing authentik origin requires a separately reviewed Helm upgrade.' >&2; exit 1
     fi
-    authentik_origin=$existing_origin
   fi
 fi
-if [[ -z $authentik_origin ]]; then
-  [[ -t 0 ]] || { echo 'Set HOME_PLATFORM_AUTHENTIK_ORIGIN to the exact HTTPS gateway origin.' >&2; exit 1; }
-  read -r -p 'Future authentik HTTPS origin (for example https://platform.example.ts.net): ' authentik_origin
+if [[ $identity_enabled != true ]]; then
+  if [[ -z $gateway_name ]]; then
+    [[ -t 0 ]] || { echo 'Set HOME_PLATFORM_GATEWAY_NAME to the gateway name.' >&2; exit 1; }
+    read -r -p 'Gateway name (for example gugum): ' gateway_name
+  fi
+  [[ ${#gateway_name} -le 63 && $gateway_name =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] || {
+    echo 'Gateway name must be a lowercase DNS label of up to 63 letters, digits, or hyphens.' >&2; exit 1;
+  }
 fi
-[[ $authentik_origin =~ ^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ && $authentik_origin != *..* ]] || {
-  echo 'Authentik origin must be a lowercase HTTPS hostname without a port, path, or trailing slash.' >&2; exit 1;
-}
 
 if $create_marker; then
   kubectl create namespace platform --dry-run=client -o yaml | kubectl apply -f - >/dev/null
@@ -211,6 +211,23 @@ if $upgrading; then
   helm_args+=(--reset-then-reuse-values)
 fi
 if [[ $identity_enabled != true ]]; then
+  # The operator must exist before its Tailscale DNS name can be discovered.
+  operator_deployment=$(kubectl -n tailscale get deployment operator --ignore-not-found -o name)
+  if ! $upgrading || [[ -z $operator_deployment ]]; then
+    helm "${helm_args[@]}" --set tailscaleOperator.enabled=true --wait --timeout 10m
+    if ! $upgrading; then
+      upgrading=true
+      helm_args+=(--reset-then-reuse-values)
+    fi
+  fi
+  for ((attempt=0; attempt<120; attempt++)); do
+    [[ -n $(kubectl -n tailscale get deployment operator --ignore-not-found -o name) ]] && break
+    sleep 5
+  done
+  kubectl -n tailscale rollout status deployment/operator --timeout=10m
+  tailnet_domain=$(python3 "$SCRIPT_DIR/tailscale-domain.py") || exit 1
+  authentik_origin="https://$gateway_name.$tailnet_domain"
+  echo "Using future Authentik origin $authentik_origin; verify the assigned gateway address before exposing it."
   helm_args+=(--set identity.authentik.enabled=true --set identity.authentik.bootstrap.automated=true
     --set-string "identity.authentik.baseUrl=$authentik_origin")
 fi

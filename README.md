@@ -19,15 +19,19 @@ initialized server. Setup installs or upgrades the managed release to the latest
 the chart, it prompts for a GitHub username and a classic personal access token with `read:packages`; the token is
 stored base64-encoded, not encrypted, in root-only Helm registry configuration. Organization policy or SSO may also
 require authorization. The GitHub token is separate from the Tailscale token used by platform setup. Setup also initializes
-experimental authentik in the same Helm deployment, while leaving the authorization gateway disabled. On first use,
-enter the exact future HTTPS origin at the prompt, or provide the non-secret origin explicitly:
+experimental authentik using Helm, while leaving the authorization gateway disabled. On first use,
+enter a gateway name at the prompt, or provide it explicitly:
 
 ```bash
-sudo env HOME_PLATFORM_AUTHENTIK_ORIGIN=https://platform.example.ts.net bash scripts/setup-home-platform.sh
+sudo env HOME_PLATFORM_GATEWAY_NAME=gugum bash scripts/setup-home-platform.sh
 ```
 
-Replace the example with your own hostname. Setup waits for the bootstrap Jobs and authentik deployments; it does
-not create an HTTPS endpoint or validate the gateway. Existing authentik settings are preserved and an origin change
+Replace the example with your own single DNS label. Setup reads the tailnet suffix from the registered operator using
+its existing restricted OAuth client; failure to discover an unambiguous suffix stops identity setup. On a fresh install
+it first installs the base release and operator, then performs a second Helm upgrade to initialize authentik. If
+discovery fails, the base release remains installed and setup can be retried. It waits for the bootstrap Jobs and
+authentik deployments, but does not create an HTTPS endpoint or validate the gateway. Check the actual address assigned
+by Tailscale before enabling it: name collisions can change that address. Existing authentik settings are preserved and an origin change
 requires a separately reviewed upgrade. The chart also supports direct Helm deployment with explicit identity values;
 see [AUTHORIZATION.md](helm/home-platform/AUTHORIZATION.md). Protect the generated `platform-authentik` Secret,
 installation identity and PostgreSQL data together for recovery.
