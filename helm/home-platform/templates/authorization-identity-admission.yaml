@@ -1,3 +1,4 @@
+{{- $auto := and .Values.identity.authentik.enabled (index (.Values.identity.authentik.bootstrap | default dict) "automated" | default false) }}
 {{- if .Values.authorization.enabled }}
 {{- $context := dict "Values" .Values.authorization "Release" .Release "Chart" .Chart "Capabilities" .Capabilities }}
 {{- with $context }}
@@ -76,7 +77,11 @@ spec:
     - name: protected-namespace
       expression: {{ printf "request.namespace in [%q, %q]" .Release.Namespace .Values.applicationNamespace | quote }}
   validations:
+    {{- if $auto }}
+    - expression: {{ printf "request.userInfo.groups.exists(g, g in %s) || (request.namespace == %q && request.name == 'gugum-platform-secret' && request.operation != 'DELETE' && request.userInfo.username in %s) || (request.namespace == 'platform' && request.operation == 'CREATE' && object.metadata.name == 'platform-authentik' && request.userInfo.username == 'system:serviceaccount:platform:platform-authentik-bootstrap')" (toJson .Values.gatewayAdminGroups) .Values.applicationNamespace (toJson .Values.credentialProvisionerUsers) | quote }}
+    {{- else }}
     - expression: {{ printf "request.userInfo.groups.exists(g, g in %s) || (request.namespace == %q && request.name == 'gugum-platform-secret' && request.operation != 'DELETE' && request.userInfo.username in %s)" (toJson .Values.gatewayAdminGroups) .Values.applicationNamespace (toJson .Values.credentialProvisionerUsers) | quote }}
+    {{- end }}
       message: Only platform administrators or the dedicated provisioning identity may change protected credentials
 ---
 apiVersion: admissionregistration.k8s.io/v1

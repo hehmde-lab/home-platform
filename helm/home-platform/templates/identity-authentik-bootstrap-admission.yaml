@@ -1,0 +1,99 @@
+{{- $auto := and .Values.identity.authentik.enabled (index (.Values.identity.authentik.bootstrap | default dict) "automated" | default false) }}
+{{- if $auto }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: { name: platform-authentik-bootstrap-restrict }
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE]
+        resources: [secrets, configmaps]
+  validations:
+    - expression: "request.userInfo.username != 'system:serviceaccount:platform:platform-authentik-bootstrap' || (request.namespace == 'platform' && ((request.resource.resource == 'secrets' && object.metadata.name == 'platform-authentik') || (request.resource.resource == 'configmaps' && object.metadata.name == 'platform-bootstrap')))"
+      message: Authentik bootstrap may create only its named Secret and platform identity
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: { name: platform-authentik-bootstrap-restrict }
+spec: { policyName: platform-authentik-bootstrap-restrict, validationActions: [Deny] }
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: { name: platform-authentik-bootstrap-identity }
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods, pods/ephemeralcontainers]
+      - apiGroups: [batch]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [jobs]
+  matchConditions:
+    - name: bootstrap-service-account
+      expression: "request.namespace == 'platform' && (request.resource.resource == 'pods' ? (has(object.spec.serviceAccountName) && object.spec.serviceAccountName == 'platform-authentik-bootstrap') : (has(object.spec.template.spec.serviceAccountName) && object.spec.template.spec.serviceAccountName == 'platform-authentik-bootstrap'))"
+  validations:
+    - expression: {{ printf "request.userInfo.groups.exists(g, g in %s) || (request.resource.resource == 'pods' && request.userInfo.username in ['system:kube-controller-manager','system:serviceaccount:kube-system:job-controller'])" (toJson .Values.authorization.gatewayAdminGroups) | quote }}
+      message: Only platform administrators may create bootstrap jobs or direct bootstrap pods
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: { name: platform-authentik-bootstrap-identity }
+spec: { policyName: platform-authentik-bootstrap-identity, validationActions: [Deny] }
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: { name: platform-authentik-bootstrap-connect }
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CONNECT]
+        resources: [pods/exec, pods/attach, pods/portforward, pods/proxy]
+  matchConditions:
+    - name: bootstrap-pod
+      expression: "request.namespace == 'platform' && request.name.startsWith('platform-authentik-bootstrap-')"
+  validations:
+    - expression: {{ printf "request.userInfo.groups.exists(g, g in %s)" (toJson .Values.authorization.gatewayAdminGroups) | quote }}
+      message: Only platform administrators may connect to bootstrap pods
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: { name: platform-authentik-bootstrap-connect }
+spec: { policyName: platform-authentik-bootstrap-connect, validationActions: [Deny] }
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: { name: platform-authentik-bootstrap-rbac }
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [serviceaccounts]
+      - apiGroups: [rbac.authorization.k8s.io]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [roles, rolebindings]
+  matchConditions:
+    - name: bootstrap-rbac
+      expression: "request.namespace == 'platform' && (request.operation == 'DELETE' ? oldObject.metadata.name : object.metadata.name) == 'platform-authentik-bootstrap'"
+  validations:
+    - expression: {{ printf "request.userInfo.groups.exists(g, g in %s)" (toJson .Values.authorization.gatewayAdminGroups) | quote }}
+      message: Only platform administrators may change bootstrap RBAC
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: { name: platform-authentik-bootstrap-rbac }
+spec: { policyName: platform-authentik-bootstrap-rbac, validationActions: [Deny] }
+{{- end }}

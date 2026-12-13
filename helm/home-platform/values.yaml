@@ -112,6 +112,11 @@ identity:
     enabled: false
     # Do not route through an unconfigured identity provider.
     policyConfigured: false
+    # Opt in only after reviewing the bootstrap ServiceAccount/RBAC boundary.
+    bootstrap:
+      automated: false
+      # Normally discovered from the Kubernetes Service and Endpoints at install time.
+      apiEndpoints: []
     baseUrl: ""
     smtp:
       host: ""

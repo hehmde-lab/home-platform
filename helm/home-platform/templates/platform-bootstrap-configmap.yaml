@@ -1,7 +1,10 @@
 {{- $subject := index (.Values.platformBootstrap | default dict) "administratorSubject" | default "" }}
-{{- if and $subject (not (regexMatch "^[0-9a-f]{64}$" $subject)) }}{{ fail "invalid platform administrator subject" }}{{ end }}
 {{- if and $subject (ne .Release.Namespace "platform") }}{{ fail "platform bootstrap requires the platform namespace" }}{{ end }}
 {{- $current := lookup "v1" "ConfigMap" "platform" "platform-bootstrap" }}
+{{- if and $current (not $subject) .Values.identity.authentik.enabled (index (.Values.identity.authentik.bootstrap | default dict) "automated" | default false) }}
+  {{- $subject = index ($current.data | default dict) "administratorSubject" | default "" }}
+{{- end }}
+{{- if and $subject (not (regexMatch "^[0-9a-f]{64}$" $subject)) }}{{ fail "invalid platform administrator subject" }}{{ end }}
 {{- if $current }}
   {{- if not $subject }}{{ fail "platform administrator subject cannot be removed; follow the identity recovery procedure" }}{{ end }}
   {{- if not $current.immutable }}{{ fail "existing platform bootstrap configuration must be immutable" }}{{ end }}

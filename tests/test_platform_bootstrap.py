@@ -20,7 +20,7 @@ class FakeApi(http.server.BaseHTTPRequestHandler):
         path = urllib.parse.urlsplit(self.path).path
         def resource(name, kind):
             return {'name': name, 'singularName': '', 'namespaced': True, 'kind': kind, 'verbs': ['get', 'list']}
-        resources = [resource('configmaps', 'ConfigMap'), resource('serviceaccounts', 'ServiceAccount'), resource('services', 'Service'), resource('persistentvolumeclaims', 'PersistentVolumeClaim'), dict(resource('persistentvolumes', 'PersistentVolume'), namespaced=False)]
+        resources = [resource('configmaps', 'ConfigMap'), resource('serviceaccounts', 'ServiceAccount'), resource('services', 'Service'), resource('endpoints', 'Endpoints'), resource('persistentvolumeclaims', 'PersistentVolumeClaim'), dict(resource('persistentvolumes', 'PersistentVolume'), namespaced=False)]
         groups = ['apps', 'batch', 'rbac.authorization.k8s.io', 'networking.k8s.io', 'admissionregistration.k8s.io', 'storage.k8s.io']
         kinds = {'apps': [resource('deployments', 'Deployment')], 'batch': [resource('jobs', 'Job')],
                  'rbac.authorization.k8s.io': [resource('roles', 'Role'), resource('rolebindings', 'RoleBinding')],
@@ -31,6 +31,8 @@ class FakeApi(http.server.BaseHTTPRequestHandler):
                 '/api': {'kind': 'APIVersions', 'versions': ['v1']},
                 '/apis': {'kind': 'APIGroupList', 'apiVersion': 'v1', 'groups': [{'name': g, 'versions': [{'groupVersion': g + '/v1', 'version': 'v1'}], 'preferredVersion': {'groupVersion': g + '/v1', 'version': 'v1'}} for g in groups]},
                 '/api/v1': {'kind': 'APIResourceList', 'apiVersion': 'v1', 'groupVersion': 'v1', 'resources': resources},
+                '/api/v1/namespaces/default/services/kubernetes': {'apiVersion': 'v1', 'kind': 'Service', 'metadata': {'name': 'kubernetes', 'namespace': 'default'}, 'spec': {'clusterIP': '10.43.0.1', 'ports': [{'port': 443}]}},
+                '/api/v1/namespaces/default/endpoints/kubernetes': {'apiVersion': 'v1', 'kind': 'Endpoints', 'metadata': {'name': 'kubernetes', 'namespace': 'default'}, 'subsets': [{'addresses': [{'ip': '192.0.2.1'}], 'ports': [{'port': 6443}]}]},
                 '/api/v1/namespaces/platform/configmaps/platform-bootstrap': self.bootstrap}
         docs.update({f'/apis/{g}/v1': {'kind': 'APIResourceList', 'apiVersion': 'v1', 'groupVersion': g + '/v1', 'resources': kinds[g]} for g in groups})
         docs['/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicies/platform-protect-bootstrap'] = {'apiVersion': 'admissionregistration.k8s.io/v1', 'kind': 'ValidatingAdmissionPolicy', 'metadata': {'name': 'platform-protect-bootstrap', 'labels': {'app.kubernetes.io/managed-by': 'Helm'}, 'annotations': {'meta.helm.sh/release-name': 'home-platform', 'meta.helm.sh/release-namespace': 'platform'}}, 'spec': {'failurePolicy': 'Fail'}}
@@ -87,6 +89,21 @@ users:
         self.assertEqual(cm['metadata']['namespace'], 'gugum')
         self.assertTrue(cm['immutable'])
         self.assertEqual(cm['data']['administratorSubject'], 'a' * 64)
+
+    def test_authentik_network_discovers_service_and_control_plane(self):
+        FakeApi.bootstrap = None
+        result = subprocess.run(['helm', 'template', 'home-platform', str(ROOT / 'helm/home-platform'),
+                                 '--namespace', 'platform', '--set', 'identity.authentik.enabled=true',
+                                 '--set', 'identity.authentik.bootstrap.automated=true',
+                                 '--set', 'identity.authentik.baseUrl=https://integration.invalid',
+                                 '-s', 'templates/identity-authentik-bootstrap-network.yaml',
+                                 '--dry-run=server', '--disable-openapi-validation', '--kubeconfig', str(self.kube)],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        policy = next(o for o in yaml.safe_load_all(result.stdout) if o)
+        destinations = {(entry['to'][0]['ipBlock']['cidr'], entry['ports'][0]['port'])
+                        for entry in policy['spec']['egress'] if 'ipBlock' in entry['to'][0]}
+        self.assertEqual(destinations, {('10.43.0.1/32', 443), ('192.0.2.1/32', 6443)})
     def test_missing_mutable_or_invalid_source_fails_closed(self):
         for value in (None, {'immutable': False, 'data': {'administratorSubject': 'a'*64}},
                       {'immutable': True, 'data': {'administratorSubject': 'invalid'}}):

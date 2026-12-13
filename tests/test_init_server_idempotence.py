@@ -14,7 +14,7 @@ class InitServerTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
-        for directory in ('bin', 'scripts', 'etc-k3s', 'data/mysql', 'data/silo'):
+        for directory in ('bin', 'scripts', 'etc-k3s', 'data/mysql', 'data/silo', 'data/authentik-postgres'):
             (self.root / directory).mkdir(parents=True, exist_ok=True)
         (self.root / 'etc-k3s/k3s.yaml').touch()
         shutil.copy(ROOT / 'scripts/k3s-encryption-check.sh', self.root / 'scripts')

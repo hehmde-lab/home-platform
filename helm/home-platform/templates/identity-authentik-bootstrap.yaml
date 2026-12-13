@@ -1,0 +1,75 @@
+{{- $id := .Values.identity.authentik }}
+{{- $auto := index ($id.bootstrap | default dict) "automated" | default false }}
+{{- if and $id.enabled $auto }}
+{{- if ne .Release.Namespace "platform" }}{{ fail "automated authentik bootstrap requires platform namespace" }}{{ end }}
+{{- if ne $id.credentialsSecret "platform-authentik" }}{{ fail "automated authentik bootstrap requires platform-authentik Secret" }}{{ end }}
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: platform-authentik-bootstrap-code, namespace: platform }
+data:
+  bootstrap.py: |
+{{ .Files.Get "files/authentik-bootstrap.py" | indent 4 }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: platform-authentik-bootstrap, namespace: platform }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: platform-authentik-bootstrap, namespace: platform }
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [platform-authentik]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [platform-bootstrap]
+    verbs: [get]
+  # Kubernetes RBAC cannot scope create to a name. Admission restricts this SA.
+  - apiGroups: [""]
+    resources: [secrets, configmaps]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: platform-authentik-bootstrap, namespace: platform }
+subjects: [{ kind: ServiceAccount, name: platform-authentik-bootstrap, namespace: platform }]
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: platform-authentik-bootstrap }
+---
+apiVersion: batch/v1
+kind: Job
+metadata: { name: "platform-authentik-bootstrap-{{ .Release.Revision }}", namespace: platform }
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 1200
+  template:
+    metadata: { labels: { app: platform-authentik-bootstrap } }
+    spec:
+      serviceAccountName: platform-authentik-bootstrap
+      restartPolicy: Never
+      securityContext: { runAsNonRoot: true, runAsUser: 999, fsGroup: 999 }
+      containers:
+        - name: bootstrap
+          image: {{ $id.image | quote }}
+          command: [python3, /bootstrap/bootstrap.py]
+          env:
+            - { name: POD_NAMESPACE, valueFrom: { fieldRef: { fieldPath: metadata.namespace } } }
+            - { name: HELM_RELEASE, value: {{ .Release.Name | quote }} }
+            - { name: AUTHENTIK_WEB__BASE_URL, value: {{ $id.baseUrl | quote }} }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+            seccompProfile: { type: RuntimeDefault }
+          volumeMounts:
+            - { name: code, mountPath: /bootstrap, readOnly: true }
+            - { name: data, mountPath: /authentik-data, readOnly: true }
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 1Gi }
+      volumes:
+        - name: code
+          configMap: { name: platform-authentik-bootstrap-code }
+        - name: data
+          persistentVolumeClaim: { claimName: platform-authentik-postgres, readOnly: true }
+{{- end }}

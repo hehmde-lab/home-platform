@@ -7,7 +7,7 @@ spec:
   policyTypes: [Ingress, Egress]
   ingress:
     - from:
-        - podSelector: { matchExpressions: [{ key: app, operator: In, values: [platform-authentik-server, platform-authentik-worker] }] }
+        - podSelector: { matchExpressions: [{ key: app, operator: In, values: [platform-authentik-server, platform-authentik-worker, platform-authentik-bootstrap] }] }
       ports: [{ protocol: TCP, port: 5432 }]
   egress: []
 ---

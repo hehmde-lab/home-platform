@@ -114,6 +114,12 @@ for path in /var/lib/platform/mysql /var/lib/platform/silo; do
   [[ ! -L $path ]] || { echo "Refusing symlink: $path" >&2; exit 1; }
   [[ -d $path ]] || install -d -m 0755 "$path"
 done
+# Create a new identity data directory without altering any existing directory.
+authentik_data=/var/lib/platform/authentik-postgres
+[[ ! -L $authentik_data ]] || { echo "Refusing symlink: $authentik_data" >&2; exit 1; }
+if [[ ! -d $authentik_data ]]; then
+  install -d -m 0700 -o 999 -g 999 "$authentik_data"
+fi
 export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 for ((attempt=0; attempt<60; attempt++)); do
   kubectl get node "$(hostname)" -o name >/dev/null 2>&1 && break

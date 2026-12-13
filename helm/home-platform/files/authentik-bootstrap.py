@@ -1,0 +1,171 @@
+"""One-time authentik credentials and platform administrator bootstrap.
+
+Runs only as the restricted platform bootstrap service account. Never writes secrets
+into Helm values or logs; refuses to generate replacements over retained data.
+"""
+import base64
+import hashlib
+import json
+import os
+import re
+import secrets
+import ssl
+import subprocess
+import time
+import urllib.error
+import urllib.request
+
+NAMESPACE = os.environ.get('POD_NAMESPACE', '')
+if NAMESPACE != 'platform':
+    raise SystemExit('Bootstrap requires the platform namespace')
+HOST = os.environ['KUBERNETES_SERVICE_HOST']
+if ':' in HOST:
+    HOST = '[' + HOST + ']'
+API = 'https://' + HOST + ':' + os.environ.get('KUBERNETES_SERVICE_PORT_HTTPS', '443')
+SERVICE = '/var/run/secrets/kubernetes.io/serviceaccount'
+
+def request(method, path, payload=None):
+    token = open(SERVICE + '/token', encoding='utf-8').read().strip()
+    context = ssl.create_default_context(cafile=SERVICE + '/ca.crt')
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context))
+    data = None if payload is None else json.dumps(payload).encode()
+    req = urllib.request.Request(API + path, data=data, method=method,
+                                 headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
+    try:
+        with opener.open(req, timeout=10) as response:
+            raw = response.read(1024 * 1024 + 1)
+            if len(raw) > 1024 * 1024:
+                raise RuntimeError('Kubernetes response too large')
+            return json.loads(raw)
+    except urllib.error.HTTPError as exc:
+        code = exc.code
+        exc.close()
+        if code == 404 and method == 'GET':
+            return None
+        if code == 409 and method == 'POST':
+            return None
+        raise RuntimeError('Kubernetes request failed') from None
+
+def require_guard(path, payload, policy, message):
+    """A dry-run must be denied before this service account writes any data."""
+    token = open(SERVICE + '/token', encoding='utf-8').read().strip()
+    context = ssl.create_default_context(cafile=SERVICE + '/ca.crt')
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context))
+    req = urllib.request.Request(API + path + '?dryRun=All', data=json.dumps(payload).encode(), method='POST',
+                                 headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
+    try:
+        with opener.open(req, timeout=10):
+            raise RuntimeError('Bootstrap admission guard is not enforcing restrictions')
+    except urllib.error.HTTPError as exc:
+        code = exc.code
+        try:
+            status = json.load(exc)
+        except (ValueError, OSError):
+            status = {}
+        exc.close()
+        if not isinstance(status, dict):
+            status = {}
+        expected = f"ValidatingAdmissionPolicy '{policy}'"
+        detail = status.get('message', '')
+        if code != 422 or status.get('reason') != 'Invalid' or expected not in detail or message not in detail:
+            raise RuntimeError(f'Cannot verify bootstrap admission guard (HTTP {code})') from None
+
+def verify_guards():
+    require_guard('/api/v1/namespaces/platform/secrets',
+                  {'apiVersion': 'v1', 'kind': 'Secret', 'metadata': {'name': 'bootstrap-denied-probe', 'namespace': 'platform'}},
+                  'platform-authentik-bootstrap-restrict', 'Authentik bootstrap may create only its named Secret and platform identity')
+    require_guard('/api/v1/namespaces/platform/configmaps',
+                  {'apiVersion': 'v1', 'kind': 'ConfigMap', 'metadata': {'name': 'platform-bootstrap', 'namespace': 'platform'},
+                   'immutable': True, 'data': {'administratorSubject': 'invalid'}},
+                  'platform-protect-bootstrap', 'Only platform administrators may change platform bootstrap identity')
+
+SECRET_PATH = '/api/v1/namespaces/platform/secrets/platform-authentik'
+CONFIG_PATH = '/api/v1/namespaces/platform/configmaps/platform-bootstrap'
+
+def decode(secret, key):
+    try:
+        value = base64.b64decode(secret['data'][key], validate=True).decode()
+        if not value:
+            raise ValueError()
+        return value
+    except (KeyError, TypeError, ValueError, UnicodeError):
+        raise RuntimeError('Existing authentik Secret is incomplete') from None
+
+def generate_secret(data_path):
+    if os.listdir(data_path):
+        raise RuntimeError('Retained authentik data exists but its Secret is missing; restore credentials')
+    password = secrets.token_urlsafe(32)
+    salt = secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac('sha256', password.encode(), salt.encode(), 1000000)
+    password_hash = 'pbkdf2_sha256$1000000$' + salt + '$' + base64.b64encode(digest).decode()
+    values = {'postgres-password': secrets.token_hex(32), 'secret-key': secrets.token_hex(32),
+              'bootstrap-password-hash': password_hash, 'bootstrap-admin-password': password}
+    payload = {'apiVersion': 'v1', 'kind': 'Secret', 'metadata': {'name': 'platform-authentik', 'namespace': 'platform'},
+               'type': 'Opaque', 'data': {key: base64.b64encode(value.encode()).decode() for key, value in values.items()}}
+    return request('POST', '/api/v1/namespaces/platform/secrets', payload) or request('GET', SECRET_PATH)
+
+def credentials(data_path):
+    secret = request('GET', SECRET_PATH)
+    if secret is None:
+        secret = generate_secret(data_path)
+    if not secret:
+        raise RuntimeError('Unable to create or read authentik Secret')
+    decode(secret, 'bootstrap-password-hash')
+    return decode(secret, 'postgres-password'), decode(secret, 'secret-key')
+
+def authentik_uid(db_password, secret_key):
+    env = os.environ.copy()
+    env.update({'AUTHENTIK_POSTGRESQL__HOST': 'platform-authentik-postgres',
+                'AUTHENTIK_POSTGRESQL__NAME': 'authentik', 'AUTHENTIK_POSTGRESQL__USER': 'authentik',
+                'AUTHENTIK_POSTGRESQL__PASSWORD': db_password, 'AUTHENTIK_SECRET_KEY': secret_key})
+    query = 'from authentik.core.models import User; print(User.objects.get(username="akadmin").uid)'
+    for _ in range(120):
+        try:
+            result = subprocess.run(['ak', 'shell', '-c', query], env=env, capture_output=True, text=True, timeout=20)
+            lines = [line.strip() for line in result.stdout.splitlines() if re.fullmatch('[0-9a-f]{64}', line.strip())]
+            if result.returncode == 0 and len(lines) == 1:
+                return lines[0]
+        except subprocess.TimeoutExpired:
+            pass
+        time.sleep(5)
+    raise RuntimeError('Authentik administrator did not become available')
+
+def subject_matches(current, uid, release):
+    metadata = current.get('metadata', {})
+    labels = metadata.get('labels', {})
+    annotations = metadata.get('annotations', {})
+    return (current.get('immutable') is True and current.get('data', {}).get('administratorSubject') == uid
+            and labels.get('app.kubernetes.io/managed-by') == 'Helm'
+            and annotations.get('meta.helm.sh/release-name') == release
+            and annotations.get('meta.helm.sh/release-namespace') == 'platform')
+
+def configure_subject(uid, release):
+    current = request('GET', CONFIG_PATH)
+    if current is not None:
+        if not subject_matches(current, uid, release):
+            raise RuntimeError('Existing platform administrator configuration differs; use recovery procedure')
+        return
+    payload = {'apiVersion': 'v1', 'kind': 'ConfigMap', 'metadata': {'name': 'platform-bootstrap', 'namespace': 'platform',
+               'labels': {'app.kubernetes.io/managed-by': 'Helm'}, 'annotations': {
+                   'meta.helm.sh/release-name': release, 'meta.helm.sh/release-namespace': 'platform',
+                   'helm.sh/resource-policy': 'keep'}}, 'immutable': True,
+               'data': {'administratorSubject': uid}}
+    created = request('POST', '/api/v1/namespaces/platform/configmaps', payload)
+    if created is None:
+        current = request('GET', CONFIG_PATH)
+        if not current or not subject_matches(current, uid, release):
+            raise RuntimeError('Concurrent administrator identity differs; use recovery procedure')
+
+def main():
+    verify_guards()
+    db_password, secret_key = credentials('/authentik-data')
+    uid = authentik_uid(db_password, secret_key)
+    configure_subject(uid, os.environ['HELM_RELEASE'])
+    print('Authentik administrator bootstrap complete')
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception as error:
+        print('Authentik bootstrap failed: ' + str(error), file=__import__('sys').stderr)
+        raise SystemExit(1)

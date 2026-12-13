@@ -1,3 +1,4 @@
+{{- $auto := and .Values.identity.authentik.enabled (index (.Values.identity.authentik.bootstrap | default dict) "automated" | default false) }}
 {{- if not .Values.authorization.gatewayAdminGroups }}{{ fail "platform administrator groups are required" }}{{ end }}
 {{- range .Values.authorization.gatewayAdminGroups }}{{- if not . }}{{ fail "platform administrator group must not be empty" }}{{ end }}{{- end }}
 apiVersion: admissionregistration.k8s.io/v1
@@ -13,9 +14,13 @@ spec:
         resources: [configmaps]
   matchConditions:
     - name: reserved-name
-      expression: "(request.operation == 'DELETE' ? oldObject.metadata.name : object.metadata.name) == 'platform-bootstrap'"
+      expression: "(request.operation == 'DELETE' ? oldObject.metadata.name : object.metadata.name) in ['platform-bootstrap', 'platform-authentik-bootstrap-code']"
   validations:
+    {{- if $auto }}
+    - expression: {{ printf "request.userInfo.groups.exists(g, g in %s) || (request.userInfo.username == 'system:serviceaccount:platform:platform-authentik-bootstrap' && request.namespace == 'platform' && request.operation == 'CREATE' && object.metadata.name == 'platform-bootstrap' && has(object.immutable) && object.immutable && has(object.data) && size(object.data) == 1 && 'administratorSubject' in object.data && object.data.administratorSubject.matches('^[0-9a-f]{64}$') && has(object.metadata.labels) && object.metadata.labels['app.kubernetes.io/managed-by'] == 'Helm' && has(object.metadata.annotations) && object.metadata.annotations['meta.helm.sh/release-name'] == %q && object.metadata.annotations['meta.helm.sh/release-namespace'] == 'platform' && object.metadata.annotations['helm.sh/resource-policy'] == 'keep')" (toJson .Values.authorization.gatewayAdminGroups) .Release.Name | quote }}
+    {{- else }}
     - expression: {{ printf "request.userInfo.groups.exists(g, g in %s)" (toJson .Values.authorization.gatewayAdminGroups) | quote }}
+    {{- end }}
       message: Only platform administrators may change platform bootstrap identity
 ---
 apiVersion: admissionregistration.k8s.io/v1

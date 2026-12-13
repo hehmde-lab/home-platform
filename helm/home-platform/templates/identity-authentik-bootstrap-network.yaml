@@ -1,0 +1,44 @@
+{{- $bootstrap := .Values.identity.authentik.bootstrap | default dict }}
+{{- if and .Values.identity.authentik.enabled ($bootstrap.automated | default false) }}
+{{- $api := $bootstrap.apiEndpoints | default list }}
+{{- if not $api }}
+  {{- $service := lookup "v1" "Service" "default" "kubernetes" }}
+  {{- $endpoints := lookup "v1" "Endpoints" "default" "kubernetes" }}
+  {{- if or (not $service) (not $endpoints) }}
+    {{- fail "automated authentik bootstrap requires Kubernetes API Service and Endpoints discovery, or explicit bootstrap.apiEndpoints" }}
+  {{- end }}
+  {{- range $service.spec.ports }}
+    {{- $api = append $api (dict "address" $service.spec.clusterIP "port" .port) }}
+  {{- end }}
+  {{- range $endpoints.subsets }}
+    {{- $subset := . }}
+    {{- range .addresses }}
+      {{- $address := .ip }}
+      {{- range $subset.ports }}
+        {{- $api = append $api (dict "address" $address "port" .port) }}
+      {{- end }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+{{- if not $api }}{{ fail "automated authentik bootstrap requires at least one Kubernetes API endpoint" }}{{ end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: platform-authentik-bootstrap, namespace: {{ .Release.Namespace }} }
+spec:
+  podSelector: { matchLabels: { app: platform-authentik-bootstrap } }
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to: [{ podSelector: { matchLabels: { app: platform-authentik-postgres } } }]
+      ports: [{ protocol: TCP, port: 5432 }]
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+          podSelector: { matchLabels: { k8s-app: kube-dns } }
+      ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+    {{- range $api }}
+    {{- $address := required "Kubernetes API address is required" .address }}
+    {{- $port := required "Kubernetes API port is required" .port }}
+    - to: [{ ipBlock: { cidr: {{ printf "%s/%s" $address (ternary "128" "32" (contains ":" $address)) | quote }} } }]
+      ports: [{ protocol: TCP, port: {{ $port }} }]
+    {{- end }}
+{{- end }}

@@ -19,6 +19,7 @@ class SetupOciTests(unittest.TestCase):
         (self.root / 'scripts').mkdir()
         (self.root / 'data/mysql').mkdir(parents=True)
         (self.root / 'data/silo').mkdir(parents=True)
+        (self.root / 'data/authentik-postgres').mkdir(parents=True)
         self.kubeconfig = self.root / 'kubeconfig'
         self.kubeconfig.touch()
         self.trace = self.root / 'trace'
@@ -36,8 +37,10 @@ class SetupOciTests(unittest.TestCase):
             printf '{}\\n' > "$HELM_REGISTRY_CONFIG"
             touch "$AUTH_FILE" ;;
           'status home-platform')
-            [[ ${TEST_EXISTING:-} ]] || exit 1
-            echo '{"info":{"status":"deployed"}}' ;;
+            [[ ${TEST_EXISTING:-} || -f $AUTH_FILE.installed ]] || exit 1
+            echo '{"version":1,"info":{"status":"deployed"}}' ;;
+          'get values') echo '{"authorization":{"enabled":false}}' ;;
+          'upgrade --install') touch "$AUTH_FILE.installed" ;;
         esac''')
         self.stub('kubectl', '''echo "kubectl $*" >> "$TRACE"
         if [[ $* == *'get configmap home-platform-fresh-install'* ]]; then
@@ -45,7 +48,9 @@ class SetupOciTests(unittest.TestCase):
         fi
         if [[ $* == *'get deployment operator'* ]]; then echo deployment/operator; fi
         exit 0''')
-        self.stub('python3', '''if [[ $1 == -c ]]; then exit 0; fi
+        self.stub('python3', '''if [[ $1 == -c ]]; then
+          if [[ $2 == *'values.get'* && ${TEST_GATEWAY_ON:-} ]]; then exit 1; fi
+          [[ $2 == *'"version"'* ]] && echo 1; exit 0; fi
         echo 'tailscale bootstrap' >> "$TRACE"''')
         self.stub('openssl', 'printf abcdef0123456789')
         self.stub('k3s', 'exit 0')
@@ -86,6 +91,12 @@ class SetupOciTests(unittest.TestCase):
         self.assertNotIn('kubectl', trace)
         self.assertNotIn('helm', trace)
 
+    def test_bootstrap_password_never_prints_to_nonterminal(self):
+        result, trace = self.run_setup(args=('--show-authentik-bootstrap-password',))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('terminal is required', result.stderr)
+        self.assertNotIn('kubectl', trace)
+
     def test_fresh_setup_logs_in_and_installs_resolved_oci_chart(self):
         result, trace = self.run_setup()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -95,6 +106,23 @@ class SetupOciTests(unittest.TestCase):
         self.assertNotIn('test-token', trace + result.stdout + result.stderr)
         self.assertTrue((self.root / 'config/helm/registry/config.json').is_file())
 
+    def test_fresh_setup_can_initialize_authentik_without_gateway(self):
+        result, trace = self.run_setup(input_text='tester\ntest-token\ny\nhttps://platform.example.ts.net\n')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('--set identity.authentik.enabled=true', trace)
+        self.assertIn('--set identity.authentik.bootstrap.automated=true', trace)
+        self.assertIn('--set-string identity.authentik.baseUrl=https://platform.example.ts.net', trace)
+        self.assertIn('wait --for=condition=complete job/platform-authentik-bootstrap-1', trace)
+        self.assertNotIn('authorization.enabled=true', trace)
+        self.assertNotIn('test-token', trace + result.stdout + result.stderr)
+
+    def test_invalid_authentik_origin_fails_before_platform_creation(self):
+        result, trace = self.run_setup(input_text='tester\ntest-token\ny\nhttps://example.test/path\n')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('HTTPS origin', result.stderr)
+        self.assertNotIn('kubectl create', trace)
+        self.assertNotIn('helm upgrade', trace)
+
     def test_existing_release_reuses_credentials_and_never_upgrades(self):
         self.auth.touch()
         result, trace = self.run_setup(TEST_EXISTING='1')
@@ -103,6 +131,33 @@ class SetupOciTests(unittest.TestCase):
         self.assertNotIn('helm upgrade', trace)
         self.assertNotIn('kubectl create', trace)
         self.assertNotIn('tailscale bootstrap', trace)
+
+    def test_explicit_authentik_upgrade_preserves_values_and_gateway_state(self):
+        self.auth.touch()
+        self.script.write_text(self.script.read_text().replace('[[ -t 0 && -t 1 ]]', 'true'), encoding='utf8')
+        result, trace = self.run_setup(args=('--enable-authentik',), input_text='https://platform.example.ts.net\n', TEST_EXISTING='1')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('helm upgrade home-platform', trace)
+        self.assertIn('--reuse-values', trace)
+        self.assertIn('--set identity.authentik.bootstrap.automated=true', trace)
+        self.assertNotIn('authorization.enabled=true', trace)
+        self.assertNotIn('tailscale bootstrap', trace)
+
+    def test_explicit_authentik_upgrade_requires_terminal(self):
+        self.auth.touch()
+        result, trace = self.run_setup(args=('--enable-authentik',), TEST_EXISTING='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('terminal is required', result.stderr)
+        self.assertNotIn('helm upgrade', trace)
+
+    def test_explicit_authentik_upgrade_rejects_enabled_gateway(self):
+        self.auth.touch()
+        self.script.write_text(self.script.read_text().replace('[[ -t 0 && -t 1 ]]', 'true'), encoding='utf8')
+        result, trace = self.run_setup(args=('--enable-authentik',), input_text='https://platform.example.ts.net\n',
+                                       TEST_EXISTING='1', TEST_GATEWAY_ON='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Disable the authorization gateway', result.stderr)
+        self.assertNotIn('helm upgrade', trace)
 
     def test_failed_login_stops_before_creating_platform_state(self):
         result, trace = self.run_setup(TEST_LOGIN_FAIL='1')
