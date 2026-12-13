@@ -91,11 +91,13 @@ class SetupOciTests(unittest.TestCase):
         self.assertNotIn('kubectl', trace)
         self.assertNotIn('helm', trace)
 
-    def test_bootstrap_password_never_prints_to_nonterminal(self):
-        result, trace = self.run_setup(args=('--show-authentik-bootstrap-password',))
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('terminal is required', result.stderr)
-        self.assertNotIn('kubectl', trace)
+    def test_removed_authentik_modes_fail_without_mutation(self):
+        for mode in ('--enable-authentik', '--show-authentik-bootstrap-password'):
+            with self.subTest(mode=mode):
+                result, trace = self.run_setup(args=(mode,))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn('kubectl', trace)
+                self.assertNotIn('helm', trace)
 
     def test_fresh_setup_logs_in_and_installs_resolved_oci_chart(self):
         result, trace = self.run_setup()
@@ -106,23 +108,6 @@ class SetupOciTests(unittest.TestCase):
         self.assertNotIn('test-token', trace + result.stdout + result.stderr)
         self.assertTrue((self.root / 'config/helm/registry/config.json').is_file())
 
-    def test_fresh_setup_can_initialize_authentik_without_gateway(self):
-        result, trace = self.run_setup(input_text='tester\ntest-token\ny\nhttps://platform.example.ts.net\n')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('--set identity.authentik.enabled=true', trace)
-        self.assertIn('--set identity.authentik.bootstrap.automated=true', trace)
-        self.assertIn('--set-string identity.authentik.baseUrl=https://platform.example.ts.net', trace)
-        self.assertIn('wait --for=condition=complete job/platform-authentik-bootstrap-1', trace)
-        self.assertNotIn('authorization.enabled=true', trace)
-        self.assertNotIn('test-token', trace + result.stdout + result.stderr)
-
-    def test_invalid_authentik_origin_fails_before_platform_creation(self):
-        result, trace = self.run_setup(input_text='tester\ntest-token\ny\nhttps://example.test/path\n')
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('HTTPS origin', result.stderr)
-        self.assertNotIn('kubectl create', trace)
-        self.assertNotIn('helm upgrade', trace)
-
     def test_existing_release_reuses_credentials_and_never_upgrades(self):
         self.auth.touch()
         result, trace = self.run_setup(TEST_EXISTING='1')
@@ -132,31 +117,24 @@ class SetupOciTests(unittest.TestCase):
         self.assertNotIn('kubectl create', trace)
         self.assertNotIn('tailscale bootstrap', trace)
 
-    def test_explicit_authentik_upgrade_preserves_values_and_gateway_state(self):
+    def test_existing_data_without_credentials_refuses_regeneration(self):
         self.auth.touch()
-        self.script.write_text(self.script.read_text().replace('[[ -t 0 && -t 1 ]]', 'true'), encoding='utf8')
-        result, trace = self.run_setup(args=('--enable-authentik',), input_text='https://platform.example.ts.net\n', TEST_EXISTING='1')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('helm upgrade home-platform', trace)
-        self.assertIn('--reuse-values', trace)
-        self.assertIn('--set identity.authentik.bootstrap.automated=true', trace)
-        self.assertNotIn('authorization.enabled=true', trace)
-        self.assertNotIn('tailscale bootstrap', trace)
-
-    def test_explicit_authentik_upgrade_requires_terminal(self):
-        self.auth.touch()
-        result, trace = self.run_setup(args=('--enable-authentik',), TEST_EXISTING='1')
+        (self.root / 'data/postgres/PG_VERSION').write_text('17')
+        result, trace = self.run_setup()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('terminal is required', result.stderr)
+        self.assertIn('restore credentials first', result.stderr)
+        self.assertFalse((self.root / 'credentials/POSTGRES_PASSWORD').exists())
+        self.assertNotIn('tailscale bootstrap', trace)
         self.assertNotIn('helm upgrade', trace)
 
-    def test_explicit_authentik_upgrade_rejects_enabled_gateway(self):
+    def test_missing_data_directory_refuses_credential_generation(self):
         self.auth.touch()
-        self.script.write_text(self.script.read_text().replace('[[ -t 0 && -t 1 ]]', 'true'), encoding='utf8')
-        result, trace = self.run_setup(args=('--enable-authentik',), input_text='https://platform.example.ts.net\n',
-                                       TEST_EXISTING='1', TEST_GATEWAY_ON='1')
+        (self.root / 'data/postgres').rmdir()
+        result, trace = self.run_setup()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('Disable the authorization gateway', result.stderr)
+        self.assertIn('Missing or unsafe data directory', result.stderr)
+        self.assertFalse((self.root / 'credentials/POSTGRES_PASSWORD').exists())
+        self.assertNotIn('tailscale bootstrap', trace)
         self.assertNotIn('helm upgrade', trace)
 
     def test_failed_login_stops_before_creating_platform_state(self):

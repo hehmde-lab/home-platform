@@ -18,7 +18,8 @@ For initial setup, obtain trusted copies of the scripts and run `sudo bash scrip
 initialized server. Setup installs the latest published private Home Platform chart. If Helm cannot already access
 the chart, it prompts for a GitHub username and a classic personal access token with `read:packages`; the token is
 stored base64-encoded, not encrypted, in root-only Helm registry configuration. Organization policy or SSO may also
-require authorization. The GitHub token is separate from the Tailscale token used by platform setup.
+require authorization. The GitHub token is separate from the Tailscale token used by platform setup. Setup installs the base platform;
+initialize experimental authentik separately with the Helm procedure in [AUTHORIZATION.md](helm/home-platform/AUTHORIZATION.md).
 
 After the experimental authentik service has been initialized, obtain and verify the platform administrator's
 64-character lowercase authentik UID. Set the non-secret `platformBootstrap.administratorSubject` Helm value in
