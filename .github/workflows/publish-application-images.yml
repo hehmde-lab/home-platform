@@ -1,75 +1,49 @@
 name: Publish application images
 
 on:
-  workflow_dispatch:
-    inputs:
-      project:
-        description: Application to build
-        type: string
-        required: true
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: application-images-${{ inputs.project }}
+  group: application-images-${{ github.repository_id }}
   cancel-in-progress: false
 
 jobs:
   prepare:
-    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.components.outputs.matrix }}
-      repository: ${{ steps.project.outputs.repository }}
-      sha: ${{ steps.revision.outputs.sha }}
+      repository: ${{ steps.caller.outputs.repository }}
+      sha: ${{ steps.caller.outputs.sha }}
       cache_epoch: ${{ steps.cache-epoch.outputs.value }}
     steps:
-      - name: Check credentials are configured
+      - name: Validate caller
+        id: caller
         env:
-          SOURCE_TOKEN: ${{ secrets.APPLICATION_SOURCE_TOKEN }}
-        run: |
-          if [ -z "$SOURCE_TOKEN" ]; then echo 'APPLICATION_SOURCE_TOKEN is not configured' >&2; exit 1; fi
-      - name: Select approved application
-        id: project
-        env:
-          PROJECT: ${{ inputs.project }}
-          APPROVED_REPOSITORIES: ${{ vars.APPLICATION_IMAGE_ALLOWED_REPOSITORIES }}
+          CALLER_REPOSITORY: ${{ github.repository }}
+          CALLER_EVENT: ${{ github.event_name }}
+          CALLER_REF: ${{ github.ref }}
+          CALLER_SHA: ${{ github.sha }}
         run: |
           python - <<'PY'
-          import json, os, re, sys
-          try:
-              raw = os.environ.get('APPROVED_REPOSITORIES', '').strip()
-              if not raw:
-                  raise ValueError('APPLICATION_IMAGE_ALLOWED_REPOSITORIES Actions variable is missing or empty; configure an approved project-to-repository JSON map')
-              try:
-                  approved = json.loads(raw)
-              except json.JSONDecodeError:
-                  raise ValueError('APPLICATION_IMAGE_ALLOWED_REPOSITORIES Actions variable must contain valid JSON') from None
-              if not isinstance(approved, dict) or not approved:
-                  raise ValueError('allowlist must be a nonempty JSON object')
-              if any(not isinstance(k, str) or not re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*', k)
-                     or not isinstance(v, str) or not re.fullmatch(r'hehmde-lab/[a-z0-9]+(?:[-._][a-z0-9]+)*', v)
-                     for k, v in approved.items()):
-                  raise ValueError('allowlist contains an invalid project or repository')
-              project = os.environ['PROJECT']
-              repository = approved.get(project)
-              if repository is None:
-                  raise ValueError('application is not approved')
-              with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-                  output.write('repository=' + repository + '\n')
-          except (ValueError, KeyError, TypeError) as error:
-              sys.exit(str(error))
+          import os, re, sys
+          repository = os.environ.get('CALLER_REPOSITORY', '')
+          sha = os.environ.get('CALLER_SHA', '')
+          if not re.fullmatch(r'hehmde-lab/[a-z0-9]+(?:-[a-z0-9]+)*', repository):
+              sys.exit('caller must be a simple-named hehmde-lab application repository')
+          if os.environ.get('CALLER_EVENT') != 'workflow_dispatch' or os.environ.get('CALLER_REF') != 'refs/heads/main':
+              sys.exit('publication requires a manual run from the caller main branch')
+          if not re.fullmatch(r'[0-9a-f]{40}', sha):
+              sys.exit('caller source commit must be a full SHA')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write(f'repository={repository}\nsha={sha}\n')
           PY
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          repository: ${{ steps.project.outputs.repository }}
-          ref: main
-          token: ${{ secrets.APPLICATION_SOURCE_TOKEN }}
+          ref: ${{ steps.caller.outputs.sha }}
           persist-credentials: false
-      - name: Record source commit
-        id: revision
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Set weekly build cache epoch
         id: cache-epoch
         run: echo "value=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
@@ -77,7 +51,7 @@ jobs:
       - id: components
         env:
           VALUES_FILE: platform-values.yaml
-          REPOSITORY: ${{ steps.project.outputs.repository }}
+          REPOSITORY: ${{ steps.caller.outputs.repository }}
         shell: bash
         run: |
           python - <<'PY'
@@ -144,30 +118,28 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          repository: ${{ needs.prepare.outputs.repository }}
           ref: ${{ needs.prepare.outputs.sha }}
-          token: ${{ secrets.APPLICATION_SOURCE_TOKEN }}
           persist-credentials: false
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build and push candidate
         id: build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.dockerfile }}
           platforms: linux/arm64
           pull: true
           push: true
-          cache-from: type=gha,scope=app-${{ inputs.project }}-${{ matrix.name }}-${{ needs.prepare.outputs.cache_epoch }}
-          cache-to: type=gha,mode=max,scope=app-${{ inputs.project }}-${{ matrix.name }}-${{ needs.prepare.outputs.cache_epoch }}
+          cache-from: type=gha,scope=app-${{ github.repository_id }}-${{ matrix.name }}-${{ needs.prepare.outputs.cache_epoch }}
+          cache-to: type=gha,mode=max,scope=app-${{ github.repository_id }}-${{ matrix.name }}-${{ needs.prepare.outputs.cache_epoch }}
           labels: org.opencontainers.image.source=${{ github.server_url }}/${{ needs.prepare.outputs.repository }}
           tags: ${{ matrix.image }}:run-${{ github.run_id }}-${{ github.run_attempt }}
       - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567
@@ -184,7 +156,7 @@ jobs:
           trivy image --platform linux/arm64 --scanners vuln --severity HIGH,CRITICAL --format json --output scan-reports/arm64.json --exit-code 0 "$IMAGE@$DIGEST"
           test -s scan-reports/arm64.json
           jq -r '.Results[]? | .Target as $target | .Vulnerabilities[]? | [$target, .PkgName, .InstalledVersion, .VulnerabilityID, .Severity, (.FixedVersion // "no fix listed")] | @tsv' scan-reports/arm64.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !cancelled() && steps.scan.outcome != 'skipped' }}
         with:
           name: trivy-${{ matrix.name }}
@@ -200,7 +172,7 @@ jobs:
         run: |
           mkdir -p component
           jq -n --arg name "$NAME" --arg image "$IMAGE" --arg digest "$DIGEST" '{name:$name,repository:$image,digest:$digest}' > component/component.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: component-${{ matrix.name }}
           path: component/component.json
@@ -213,7 +185,7 @@ jobs:
     permissions:
       packages: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: component-*
           path: components
@@ -241,8 +213,8 @@ jobs:
               json.dump(manifest, output, indent=2, sort_keys=True)
               output.write('\n')
           PY
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -259,7 +231,7 @@ jobs:
           image="ghcr.io/${REPOSITORY,,}/release"
           printf 'FROM scratch\nCOPY release.json /release.json\n' > Dockerfile.release
           docker buildx build --platform linux/arm64 --push --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$REPOSITORY" -f Dockerfile.release -t "$image:$RELEASE" .
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-manifest
           path: release.json

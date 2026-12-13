@@ -30,27 +30,47 @@ class ApplicationImageWorkflowTest(unittest.TestCase):
         env = dict(os.environ, VALUES_FILE="platform-values.yaml", REPOSITORY="hehmde-lab/example", GITHUB_OUTPUT=str(self.root / "output"))
         return subprocess.run([sys.executable, "-c", self.script], cwd=self.root, env=env, text=True, capture_output=True)
 
-    def test_approved_repository_variable_diagnostics(self):
+    def test_caller_identity_is_organization_scoped_and_manual_main_only(self):
         content = WORKFLOW.read_text(encoding="utf-8")
-        start = content.index("          import json, os, re, sys")
+        start = content.index("          import os, re, sys")
         end = content.index("          PY", start)
         script = textwrap.dedent(content[start:end])
         output = self.root / "selection"
-        def select(value, project="gugum"):
-            env = dict(os.environ, APPROVED_REPOSITORIES=value, PROJECT=project, GITHUB_OUTPUT=str(output))
+        base = {"CALLER_REPOSITORY": "hehmde-lab/gugum", "CALLER_EVENT": "workflow_dispatch", "CALLER_REF": "refs/heads/main", "CALLER_SHA": "a" * 40}
+        def validate(**changes):
+            output.unlink(missing_ok=True)
+            env = dict(os.environ, **{**base, **changes}, GITHUB_OUTPUT=str(output))
             return subprocess.run([sys.executable, "-c", script], cwd=self.root, env=env, text=True, capture_output=True)
-        for value in ("", "  "):
-            result = select(value)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("APPLICATION_IMAGE_ALLOWED_REPOSITORIES Actions variable is missing or empty", result.stderr)
-        result = select("not JSON")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("APPLICATION_IMAGE_ALLOWED_REPOSITORIES Actions variable must contain valid JSON", result.stderr)
-        for value in ("{}", "[]", '{"gugum":"someone/untrusted"}', '{"other":"hehmde-lab/other"}'):
-            self.assertNotEqual(select(value).returncode, 0)
-        result = select('{"gugum":"hehmde-lab/gugum","other":"hehmde-lab/other"}')
+        result = validate()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(output.read_text().strip(), "repository=hehmde-lab/gugum")
+        self.assertEqual(output.read_text().splitlines(), ["repository=hehmde-lab/gugum", "sha=" + "a" * 40])
+        for change in ({"CALLER_REPOSITORY": "other/gugum"}, {"CALLER_REPOSITORY": "hehmde-lab/gugum\nother/repo"},
+                       {"CALLER_REPOSITORY": "hehmde-lab/gugum/other"}, {"CALLER_EVENT": "pull_request"},
+                       {"CALLER_REF": "refs/heads/feature"}, {"CALLER_SHA": "not-a-sha"}):
+            self.assertNotEqual(validate(**change).returncode, 0, change)
+            self.assertFalse(output.exists(), change)
+
+    def test_reusable_workflow_pins_source_and_minimizes_checkout_credentials(self):
+        workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+        self.assertIn("workflow_call", workflow[True])
+        prepare = workflow["jobs"]["prepare"]
+        checkout = next(step for step in prepare["steps"] if step.get("uses", "").startswith("actions/checkout@"))
+        self.assertEqual(checkout["with"]["ref"], "${{ steps.caller.outputs.sha }}")
+        self.assertNotIn("repository", checkout["with"])
+        self.assertNotIn("token", checkout["with"])
+        self.assertFalse(checkout["with"]["persist-credentials"])
+        build = workflow["jobs"]["build"]
+        self.assertEqual(build["needs"], "prepare")
+        checkout = next(step for step in build["steps"] if step.get("uses", "").startswith("actions/checkout@"))
+        self.assertEqual(checkout["with"]["ref"], "${{ needs.prepare.outputs.sha }}")
+        self.assertNotIn("repository", checkout["with"])
+        self.assertNotIn("token", checkout["with"])
+        self.assertFalse(checkout["with"]["persist-credentials"])
+        self.assertNotIn("APPLICATION_SOURCE_TOKEN", WORKFLOW.read_text(encoding="utf-8"))
+        for job in workflow["jobs"].values():
+            for step in job.get("steps", []):
+                if "uses" in step:
+                    self.assertRegex(step["uses"], r"@[0-9a-f]{40}$")
 
     def test_derived_and_explicit_repositories(self):
         result = self.run_step()
