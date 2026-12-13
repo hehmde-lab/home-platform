@@ -39,7 +39,13 @@ jobs:
           python - <<'PY'
           import json, os, re, sys
           try:
-              approved = json.loads(os.environ['APPROVED_REPOSITORIES'])
+              raw = os.environ.get('APPROVED_REPOSITORIES', '').strip()
+              if not raw:
+                  raise ValueError('APPLICATION_IMAGE_ALLOWED_REPOSITORIES Actions variable is missing or empty; configure an approved project-to-repository JSON map')
+              try:
+                  approved = json.loads(raw)
+              except json.JSONDecodeError:
+                  raise ValueError('APPLICATION_IMAGE_ALLOWED_REPOSITORIES Actions variable must contain valid JSON') from None
               if not isinstance(approved, dict) or not approved:
                   raise ValueError('allowlist must be a nonempty JSON object')
               if any(not isinstance(k, str) or not re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*', k)
