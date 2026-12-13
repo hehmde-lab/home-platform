@@ -25,7 +25,7 @@
 {{- $rules := $guard.spec.matchConstraints.resourceRules | default list -}}
 {{- if ne (len $rules) 1 -}}{{ fail "platform registration guard has unexpected rules" }}{{- end -}}
 {{- $rule := index $rules 0 -}}
-{{- if or (ne (toJson ($rule.apiGroups | default list)) `[""]`) (ne (toJson ($rule.apiVersions | default list)) `["v1"]`) (ne (toJson ($rule.resources | default list)) `["configmaps"]`) (ne (toJson ($rule.operations | default list)) `["CREATE","UPDATE","DELETE"]`) (ne ($rule.scope | default "*") "*") -}}{{ fail "platform registration guard has unexpected rules" }}{{- end -}}
+{{- if or (ne (toJson ($rule.apiGroups | default list)) `[""]`) (ne (toJson ($rule.apiVersions | default list)) `["v1"]`) (ne (toJson ($rule.resources | default list)) `["configmaps"]`) (ne (toJson ($rule.operations | default list)) `["CREATE","UPDATE","DELETE"]`) (ne ($rule.scope | default "*") "*") $rule.resourceNames -}}{{ fail "platform registration guard has unexpected rules" }}{{- end -}}
 {{- $worker := lookup "apps/v1" "Deployment" "platform" "platform-authentik-worker" -}}
 {{- if not $worker -}}{{ fail "application registration requires the platform Authentik worker" }}{{- end -}}
 {{- if or (lt (int ($worker.status.availableReplicas | default 0)) 1) (ne (int ($worker.status.updatedReplicas | default 0)) (int ($worker.spec.replicas | default 1))) (ne (int ($worker.status.observedGeneration | default 0)) (int ($worker.metadata.generation | default 1))) -}}{{ fail "application registration requires a fully updated Authentik worker" }}{{- end -}}

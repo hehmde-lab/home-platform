@@ -38,6 +38,39 @@ ConfigMaps, platform workloads and privileged roles through Kubernetes RBAC. Tru
 platform administrators with ability to modify the registration slot, because imported
 blueprints have platform-wide Authentik privileges.
 
+`scripts/application-gateway-deploy.py` is an interactive operator entry point for
+this sequence. It requires Python 3.12 or newer with PyYAML, Git, Helm and kubectl;
+an explicit kubeconfig and context; a trusted `system:masters` identity; the
+application namespace and any needed image-pull Secrets; and a bootstrapped shared
+platform with Authentik and verified Tailscale isolation. It archives both charts
+from an explicit full Git commit, keeping uncommitted checkout changes out of a
+deployment. It supplies the single application values file only to the application
+chart. Supply every component image digest, the exact gateway origin, and only
+non-secret application configuration overrides. Before changing the platform, it
+checks that the effective image-pull Secret references exist in the application and
+provisioning namespaces, that enabled provisioning administrator Secrets exist,
+and that any required platform administrator ConfigMap is immutable and populated.
+These checks return resource names only; they do not validate Secret contents, registry
+access, or credentials. An offline Helm render also checks application configuration
+before any platform upgrade; registration and bootstrap lookups are checked later
+against the live cluster.
+
+The command can install the guard and slot on an otherwise prepared platform, or
+resume after either step. Explicit `--enable-shared-gateway` is required to enable
+a currently disabled but already isolated shared gateway; an installed platform
+chart version mismatch requires `--allow-platform-chart-change` after review. It
+refuses old platform-owned application resources, which require a separate reviewed
+migration. It stops if a release is failed or pending, a guard is altered, or the
+slot belongs to another release. It pauses for an administrator to verify Authentik
+import, bindings, membership, MFA and additive outpost assignment, then enables
+routes with a hash of the verified live blueprint. An already active route keeps
+its previous acknowledgment and Helm rejects a changed blueprint; the command does
+not disable it during an ordinary image update. It does not call the Authentik API
+or continuously monitor authorization state. Its guard checks compare Kubernetes
+policy and binding definitions; they do not prove admission propagation, RBAC or
+network enforcement. A failed Helm operation can leave a partial release; inspect
+and recover it before retrying.
+
 The Tailscale HTTPS mode depends on the configured proxy, Traefik ingress isolation and admission protections. Verify NetworkPolicy enforcement and RBAC in the actual cluster, reject forged identity headers, and test direct Pod, Service and LAN bypass attempts. Tailnet access is not application authorization. No Funnel is configured by this chart.
 
 ## Bootstrap and administrator recovery

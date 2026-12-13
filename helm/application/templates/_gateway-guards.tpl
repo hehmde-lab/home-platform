@@ -10,7 +10,7 @@
 {{- if ne (len $rules) (len $wantRules) -}}{{ fail (printf "gateway guard %s has unexpected resource rules" $name) }}{{- end -}}
 {{- range $index, $want := $wantRules -}}
 {{- $got := index $rules $index -}}
-{{- if or (ne (toJson ($got.apiGroups | default list)) (toJson ($want.apiGroups | default list))) (ne (toJson ($got.apiVersions | default list)) (toJson ($want.apiVersions | default list))) (ne (toJson ($got.operations | default list)) (toJson ($want.operations | default list))) (ne (toJson ($got.resources | default list)) (toJson ($want.resources | default list))) (ne ($got.scope | default "*") "*") -}}{{ fail (printf "gateway guard %s has unexpected resource rules" $name) }}{{- end -}}
+{{- if or (ne (toJson ($got.apiGroups | default list)) (toJson ($want.apiGroups | default list))) (ne (toJson ($got.apiVersions | default list)) (toJson ($want.apiVersions | default list))) (ne (toJson ($got.operations | default list)) (toJson ($want.operations | default list))) (ne (toJson ($got.resources | default list)) (toJson ($want.resources | default list))) (ne ($got.scope | default "*") "*") $got.resourceNames -}}{{ fail (printf "gateway guard %s has unexpected resource rules" $name) }}{{- end -}}
 {{- end -}}
 {{- if ne (toJson ($actual.spec.matchConditions | default list)) (toJson ($expected.spec.matchConditions | default list)) -}}{{ fail (printf "gateway guard %s has unexpected match conditions" $name) }}{{- end -}}
 {{- $validations := $actual.spec.validations | default list -}}{{- $wantValidations := $expected.spec.validations | default list -}}

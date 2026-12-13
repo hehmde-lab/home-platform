@@ -87,6 +87,8 @@ class AuthentikWorkloadTest(unittest.TestCase):
             self.assertNotEqual(render(guard=bad).returncode, 0)
             bad = copy.deepcopy(policy); bad['spec']['matchConstraints']['resourceRules'][0]['operations'] = ['CREATE']
             self.assertNotEqual(render(guard=bad).returncode, 0)
+            bad = copy.deepcopy(policy); bad['spec']['matchConstraints']['resourceRules'][0]['resourceNames'] = ['unrelated']
+            self.assertNotEqual(render(guard=bad).returncode, 0)
             bad_binding = copy.deepcopy(binding); bad_binding['spec']['matchResources'] = {'namespaceSelector': {'matchLabels': {'skip': 'yes'}}}
             self.assertNotEqual(render(guard_binding=bad_binding).returncode, 0)
 

@@ -17,7 +17,7 @@
 {{- $rules := $guard.spec.matchConstraints.resourceRules | default list }}
 {{- if ne (len $rules) 1 }}{{ fail "application registration guard has unexpected resource rules" }}{{ end }}
 {{- $rule := index $rules 0 }}
-{{- if or (ne (toJson ($rule.apiGroups | default list)) `[""]`) (ne (toJson ($rule.apiVersions | default list)) `["v1"]`) (ne (toJson ($rule.resources | default list)) `["configmaps"]`) (ne (toJson ($rule.operations | default list)) `["CREATE","UPDATE","DELETE"]`) (ne ($rule.scope | default "*") "*") }}{{ fail "application registration guard has unexpected resource rules" }}{{ end }}
+{{- if or (ne (toJson ($rule.apiGroups | default list)) `[""]`) (ne (toJson ($rule.apiVersions | default list)) `["v1"]`) (ne (toJson ($rule.resources | default list)) `["configmaps"]`) (ne (toJson ($rule.operations | default list)) `["CREATE","UPDATE","DELETE"]`) (ne ($rule.scope | default "*") "*") $rule.resourceNames }}{{ fail "application registration guard has unexpected resource rules" }}{{ end }}
 {{- $ga := $guard.metadata.annotations | default dict }}
 {{- $ba := $binding.metadata.annotations | default dict }}
 {{- if or (ne (index $ga "meta.helm.sh/release-name" | default "") .Release.Name) (ne (index $ga "meta.helm.sh/release-namespace" | default "") .Release.Namespace) (ne (index $ba "meta.helm.sh/release-name" | default "") .Release.Name) (ne (index $ba "meta.helm.sh/release-namespace" | default "") .Release.Namespace) }}{{ fail "application registration guard must be owned by the platform release" }}{{ end }}

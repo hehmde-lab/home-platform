@@ -89,6 +89,8 @@ class RegistrationTest(unittest.TestCase):
         self.assertEqual(okay.returncode, 0, okay.stderr)
         altered = copy.deepcopy(policy); altered["spec"]["validations"][0]["expression"] = "true"
         self.assertNotEqual(run(guard=altered).returncode, 0)
+        altered = copy.deepcopy(policy); altered["spec"]["matchConstraints"]["resourceRules"][0]["resourceNames"] = ["unrelated"]
+        self.assertNotEqual(run(guard=altered).returncode, 0)
         altered = copy.deepcopy(binding); altered["spec"]["matchResources"] = {"namespaceSelector": {"matchLabels": {"skip": "yes"}}}
         self.assertNotEqual(run(guard_binding=altered).returncode, 0)
         altered = copy.deepcopy(worker); altered["status"]["observedGeneration"] = 1
@@ -207,6 +209,7 @@ class RegistrationTest(unittest.TestCase):
         x = copy.deepcopy(actual); x["spec"]["validations"][0]["expression"] = "true"; changes.append(x)
         x = copy.deepcopy(actual); x["spec"]["matchConditions"][0]["expression"] = "false"; changes.append(x)
         x = copy.deepcopy(actual); x["spec"]["matchConstraints"]["resourceRules"][0]["resources"] = ["pods"]; changes.append(x)
+        x = copy.deepcopy(actual); x["spec"]["matchConstraints"]["resourceRules"][0]["resourceNames"] = ["unrelated"]; changes.append(x)
         x = copy.deepcopy(actual); x["spec"]["matchConstraints"]["namespaceSelector"] = {"matchLabels": {"bypass": "yes"}}; changes.append(x)
         for changed in changes:
             self.assertNotEqual(verify(changed).returncode, 0)
