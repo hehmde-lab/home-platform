@@ -1,0 +1,75 @@
+{{- $rec := .Values.identity.authentik.reconciler }}
+{{- if $rec.enabled }}
+{{- if or (ne .Release.Namespace "platform") (not .Values.identity.authentik.enabled) (not .Values.authorization.enabled) (not .Values.authorization.applicationOwnedGateway) (not .Values.identity.authentik.applicationRegistrationGuardEnabled) }}{{ fail "reconciler requires protected app-owned platform gateway" }}{{ end }}
+{{- $api := $rec.apiEndpoints | default list }}
+{{- if not $api }}
+{{- $service := lookup "v1" "Service" "default" "kubernetes" }}
+{{- $endpoints := lookup "v1" "Endpoints" "default" "kubernetes" }}
+{{- if or (not $service) (not $endpoints) }}{{ fail "reconciler requires Kubernetes API endpoint discovery or explicit apiEndpoints" }}{{ end }}
+{{- range $service.spec.ports }}{{- $api = append $api (dict "address" $service.spec.clusterIP "port" .port) }}{{- end }}
+{{- range $endpoints.subsets }}{{- $subset := . }}{{- range .addresses }}{{- $address := .ip }}{{- range $subset.ports }}{{- $api = append $api (dict "address" $address "port" .port) }}{{- end }}{{- end }}{{- end }}
+{{- end }}
+{{- if not $api }}{{ fail "reconciler needs at least one Kubernetes API endpoint" }}{{ end }}
+{{- $common := .Files.Get "files/authentik_gateway.py" }}
+{{- $runner := .Files.Get "files/authentik_gateway_incluster.py" }}
+{{- if or (not $common) (not $runner) }}{{ fail "reconciler executable files are missing from chart" }}{{ end }}
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: platform-authentik-reconciler-code, namespace: platform }
+data:
+  authentik_gateway.py: |-{{ $common | nindent 4 }}
+  authentik_gateway_incluster.py: |-{{ $runner | nindent 4 }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: platform-authentik-reconciler, namespace: platform }
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: platform-authentik-reconciler, namespace: platform }
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [platform-application-registration, platform-authentik-outpost-writer-lock, platform-authentik-reconciler-evidence]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [platform-authentik-outpost-writer-lock]
+    verbs: [delete]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [platform-authentik-reconciler-evidence]
+    verbs: [update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: platform-authentik-reconciler, namespace: platform }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: platform-authentik-reconciler }
+subjects:
+  - { kind: ServiceAccount, name: platform-authentik-reconciler, namespace: platform }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: platform-authentik-reconciler, namespace: platform }
+spec:
+  podSelector: { matchLabels: { home-platform.hehmde.dev/authentik-reconciler: "true" } }
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to: [{ podSelector: { matchLabels: { app: platform-authentik-server } } }]
+      ports: [{ protocol: TCP, port: 9000 }]
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+          podSelector: { matchLabels: { k8s-app: kube-dns } }
+      ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+    {{- range $api }}
+    {{- $address := required "reconciler API address is required" .address }}
+    {{- $port := required "reconciler API port is required" .port }}
+    - to: [{ ipBlock: { cidr: {{ printf "%s/%s" $address (ternary "128" "32" (contains ":" $address)) | quote }} } }]
+      ports: [{ protocol: TCP, port: {{ $port }} }]
+    {{- end }}
+{{- end }}

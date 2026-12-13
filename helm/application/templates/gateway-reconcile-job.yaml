@@ -1,0 +1,58 @@
+{{- if .Values.gateway.automaticReconciliation }}
+{{- if not .Values.gateway.registration.enabled }}{{ fail "automatic reconciliation requires gateway registration" }}{{ end }}
+{{- include "application.requireReconcilerPlatform" . }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: platform-authentik-reconcile
+  namespace: platform
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 420
+  template:
+    metadata:
+      labels:
+        home-platform.hehmde.dev/authentik-reconciler: "true"
+    spec:
+      serviceAccountName: platform-authentik-reconciler
+      automountServiceAccountToken: true
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: reconciler
+          image: ghcr.io/goauthentik/server:2026.8.5@sha256:c0ce79a3fc4533045bfd203254d0c2f71a871d8607a3412f181da247b542e3a1
+          command: [python, /opt/reconciler/authentik_gateway_incluster.py]
+          args:
+            - --slug
+            - {{ default .Release.Name .Values.nameOverride | quote }}
+            - --origin
+            - {{ include "application.gatewayOrigin" . | quote }}
+            - --blueprint-sha256
+            - {{ include "application.gatewayBlueprint" . | replace "\r\n" "\n" | sha256sum | quote }}
+            - --release
+            - {{ .Release.Name | quote }}
+            - --namespace
+            - {{ .Release.Namespace | quote }}
+            - --revision
+            - {{ .Release.Revision | quote }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: code, mountPath: /opt/reconciler, readOnly: true }
+            - { name: token, mountPath: /var/run/authentik, readOnly: true }
+      volumes:
+        - name: code
+          configMap: { name: platform-authentik-reconciler-code }
+        - name: token
+          secret: { secretName: platform-authentik-reconciler, defaultMode: 288 }
+{{- end }}

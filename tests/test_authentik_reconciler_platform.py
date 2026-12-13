@@ -1,0 +1,88 @@
+import subprocess
+import unittest
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def render(*extra):
+    args = ["helm", "template", "home-platform", "helm/home-platform", "-n", "platform",
+            "--set", "identity.authentik.enabled=true",
+            "--set", "identity.authentik.baseUrl=https://auth.test.example",
+            "--set", "identity.authentik.applicationRegistrationGuardEnabled=true",
+            "--set", "authorization.enabled=true",
+            "--set", "authorization.applicationOwnedGateway=true",
+            "--set", "authorization.applicationOwnedGatewayMigrationAcknowledged=true",
+            "--set", "authorization.domain=test.example",
+            "--set", "authorization.authHost=auth.test.example",
+            "--set", "authorization.tlsSecretName=test",
+            "--set", "identity.authentik.policyConfigured=true", *extra]
+    result = subprocess.run(args, cwd=ROOT, capture_output=True, text=True, check=False)
+    if result.returncode:
+        raise AssertionError(result.stderr)
+    return [r for r in yaml.safe_load_all(result.stdout) if isinstance(r, dict)]
+
+
+class ReconcilerPlatformTest(unittest.TestCase):
+    def test_opt_in_requires_platform_gateway_and_api_endpoints(self):
+        result = subprocess.run(["helm", "template", "home-platform", "helm/home-platform", "-n", "platform",
+                                 "--set", "identity.authentik.reconciler.enabled=true"],
+                                cwd=ROOT, capture_output=True, text=True, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("requires protected app-owned platform gateway", result.stderr)
+
+    def test_disabled_does_not_create_privileged_resources(self):
+        resources = render()
+        self.assertFalse(any(r.get("metadata", {}).get("name") == "platform-authentik-reconciler" for r in resources))
+        guard = next(r for r in resources if r.get("kind") == "ValidatingAdmissionPolicy" and r["metadata"]["name"] == "platform-protect-workloads")
+        self.assertNotIn("platform-authentik-reconciler", guard["spec"]["validations"][0]["expression"])
+
+    def test_opt_in_restricts_rbac_lock_and_network(self):
+        resources = render("--set", "identity.authentik.reconciler.enabled=true",
+                           "--set", "identity.authentik.reconciler.apiEndpoints[0].address=10.0.0.1",
+                           "--set", "identity.authentik.reconciler.apiEndpoints[0].port=443")
+        def get(kind, name):
+            return next(r for r in resources if r.get("kind") == kind and r.get("metadata", {}).get("name") == name)
+        sa = get("ServiceAccount", "platform-authentik-reconciler")
+        self.assertFalse(sa["automountServiceAccountToken"])
+        rules = get("Role", "platform-authentik-reconciler")["rules"]
+        self.assertEqual(rules[0]["resourceNames"], ["platform-application-registration", "platform-authentik-outpost-writer-lock", "platform-authentik-reconciler-evidence"])
+        self.assertEqual(rules[1]["verbs"], ["create"])
+        self.assertEqual(rules[2]["resourceNames"], ["platform-authentik-outpost-writer-lock"])
+        self.assertEqual(rules[3]["resourceNames"], ["platform-authentik-reconciler-evidence"])
+        self.assertEqual(rules[3]["verbs"], ["update"])
+        self.assertFalse(any("secrets" in rule["resources"] for rule in rules))
+        guard = get("ValidatingAdmissionPolicy", "platform-protect-authentik-reconciler")
+        self.assertEqual(guard["spec"]["failurePolicy"], "Fail")
+        expr = guard["spec"]["validations"][0]["expression"]
+        self.assertIn("system:masters", expr)
+        self.assertIn("system:serviceaccount:platform:platform-authentik-reconciler", expr)
+        self.assertIn("platform-authentik-outpost-writer-lock", expr)
+        self.assertIn("request.operation == 'UPDATE' && request.name == 'platform-authentik-reconciler-evidence'", expr)
+        match = guard["spec"]["matchConditions"][0]["expression"]
+        self.assertIn("request.resource.resource == 'configmaps' && request.userInfo.username == 'system:serviceaccount:platform:platform-authentik-reconciler'", match)
+        binding = get("ValidatingAdmissionPolicyBinding", "platform-protect-authentik-reconciler")
+        self.assertEqual(binding["spec"]["validationActions"], ["Deny"])
+        evidence = get("ValidatingAdmissionPolicy", "platform-protect-authentik-reconciler-evidence")
+        self.assertEqual(evidence["spec"]["failurePolicy"], "Fail")
+        self.assertIn("size(object.data) == 13", evidence["spec"]["validations"][0]["expression"])
+        self.assertIn("runner-sha256", evidence["spec"]["validations"][0]["expression"])
+        self.assertEqual(get("ValidatingAdmissionPolicyBinding", "platform-protect-authentik-reconciler-evidence")["spec"]["validationActions"], ["Deny"])
+        for name in ("platform-protect-authentik-reconciler-pods", "platform-protect-authentik-reconciler-token", "platform-protect-authentik-reconciler-network"):
+            self.assertEqual(get("ValidatingAdmissionPolicy", name)["spec"]["failurePolicy"], "Fail")
+            self.assertEqual(get("ValidatingAdmissionPolicyBinding", name)["spec"]["validationActions"], ["Deny"])
+        workload = get("ValidatingAdmissionPolicy", "platform-protect-workloads")
+        self.assertIn("platform-authentik-outpost-writer-lock", workload["spec"]["validations"][0]["expression"])
+        policy = get("NetworkPolicy", "platform-authentik-reconciler")["spec"]
+        self.assertEqual(policy["ingress"], [])
+        self.assertEqual(policy["podSelector"]["matchLabels"], {"home-platform.hehmde.dev/authentik-reconciler": "true"})
+        self.assertEqual(len(policy["egress"]), 3)
+        self.assertEqual(policy["egress"][2]["to"][0]["ipBlock"]["cidr"], "10.0.0.1/32")
+        server = get("NetworkPolicy", "platform-authentik-server")["spec"]
+        self.assertTrue(any(rule.get("from", [{}])[0].get("podSelector", {}).get("matchLabels", {}).get("home-platform.hehmde.dev/authentik-reconciler") == "true" for rule in server["ingress"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

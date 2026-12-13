@@ -189,6 +189,28 @@ class RegistrationTest(unittest.TestCase):
         altered = copy.deepcopy(values); altered["testSlot"]["data"]["application.yaml"] += "\n# changed"
         self.assertNotEqual(activate(altered).returncode, 0)
 
+        # Exercise the complete activation path with the installed platform checks
+        # separately covered by test_application_reconciler_hook.
+        validation = chart / "templates/gateway-validation.yaml"
+        text = validation.read_text(encoding="utf-8").replace('{{- if .Values.gateway.automaticReconciliation }}{{ fail "automatic reconciliation activation is pending security verification" }}{{ end }}', '')
+        text = text.replace('lookup "v1" "ConfigMap" "platform" "platform-authentik-reconciler-evidence"', 'index .Values "testEvidence"')
+        text = text.replace('"revision" .Release.Revision', '"revision" 2')
+        validation.write_text(text, encoding="utf-8")
+        job = chart / "templates/gateway-reconcile-job.yaml"
+        job.write_text(job.read_text(encoding="utf-8").replace('{{- include "application.requireReconcilerPlatform" . }}', ''), encoding="utf-8")
+        automatic = copy.deepcopy(values)
+        automatic["gateway"]["automaticReconciliation"] = True
+        automatic["testSlot"]["metadata"].update({"uid": "slot-uid", "resourceVersion": "10"})
+        automatic["testEvidence"] = {"data": {"state": "verified", "sha256": values["gateway"]["acknowledgedBlueprintSha256"], "slug": "example", "origin": origin, "slot-uid": "slot-uid", "slot-resource-version": "10", "release": "example", "namespace": "example", "revision": "1"}}
+        automatic["testEvidence"]["data"].update({"runner-sha256": "d91ea72676bb19d0b51521c420c76ca2aa6f0ba66c8d180921c43903a88b7957", "verifier-sha256": "8cc2ed0fad9cf015199b8dfbcb43ab026198685c05073a7cc733972389cc2ddc", "provider-id": "42", "outpost-id": "01234567-89ab-cdef-0123-456789abcdef"})
+        okay = activate(automatic)
+        self.assertEqual(okay.returncode, 0, okay.stderr)
+        self.assertIn("name: application-ui", okay.stdout)
+        for field, value in (("state", "pending"), ("revision", "0"), ("slot-resource-version", "9"), ("origin", "https://wrong.ts.net")):
+            altered = copy.deepcopy(automatic)
+            altered["testEvidence"]["data"][field] = value
+            self.assertNotEqual(activate(altered).returncode, 0, field)
+
     def test_policy_verifier_rejects_tampering(self):
         rendered = self.render()
         self.assertEqual(rendered.returncode, 0, rendered.stderr)

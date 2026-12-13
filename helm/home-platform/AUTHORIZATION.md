@@ -114,6 +114,38 @@ The exact import-hash and outpost-list behavior are based on the pinned 2026.8.5
 and [outpost API](https://raw.githubusercontent.com/goauthentik/authentik/version/2026.8.5/authentik/outposts/api/outposts.py)
 sources. Recheck and test these assumptions before changing the Authentik version.
 
+The in-cluster reconciliation Job uses two application Helm operations. First, a
+platform administrator enables the shared registration guard and slot, sets
+`identity.authentik.reconciler.enabled=true` in the platform release, and creates
+the namespace-local Secret `platform/platform-authentik-reconciler` with key `token`
+containing the scoped service-account API token. Enabling reconciliation affirms
+complete policy-binding visibility and the exclusive-writer agreement below. The
+administrator then installs or upgrades the application with
+`gateway.automaticReconciliation=true` and `gateway.routes.enabled=false`. The
+post-install or post-upgrade Job verifies the registration and records protected
+evidence. A second upgrade sets `gateway.routes.enabled=true` and explicitly confirms
+`gateway.policyConfigured=true` after the administrator has checked membership,
+MFA and recovery. It verifies the evidence for the immediately preceding Helm
+revision before creating routes. Supply the same application values and image
+digests on both operations; never put credentials in Helm values.
+
+Evidence describes the state at verification time; it cannot detect later Authentik
+changes or writers that do not honor the lock. Active routes remain in place if a
+later verification Job fails. A skipped hook, failed revision or rollback can leave
+evidence stale and block a later upgrade. After checking the saved hook, confirming
+that no writer or in-flight request remains and resolving any retained lock, a platform
+administrator can rerun the saved hook for the current release revision. For example,
+review `helm get hooks RELEASE -n NAMESPACE`, then pipe that reviewed manifest to
+`kubectl create -f -` using the same trusted cluster administrator context and wait
+for the `platform/platform-authentik-reconcile` Job to complete. Do not rerun an
+unreviewed hook or clear a lock while a writer may still be running.
+
+The Job reads the scoped Authentik token from a mounted Secret and reaches Authentik's
+internal Service over HTTP. The token and API requests therefore require a trusted
+cluster network and appropriate network isolation; this connection is not encrypted
+in transit. Kubernetes API requests use TLS and the projected service-account CA.
+The transport does not itself enforce the outpost exclusive-writer agreement.
+
 The Tailscale HTTPS mode depends on the configured proxy, Traefik ingress isolation and admission protections. Verify NetworkPolicy enforcement and RBAC in the actual cluster, reject forged identity headers, and test direct Pod, Service and LAN bypass attempts. Tailnet access is not application authorization. No Funnel is configured by this chart.
 
 ## Bootstrap and administrator recovery

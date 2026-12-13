@@ -114,6 +114,11 @@ identity:
     # Install the admission guard first, then enable the fixed registration slot.
     applicationRegistrationGuardEnabled: false
     applicationRegistrationSlotEnabled: false
+    # Trusted platform-owned reconciliation infrastructure; provision its scoped token separately.
+    reconciler:
+      enabled: false
+      # API Service and endpoint addresses; discovered when omitted.
+      apiEndpoints: []
     # Opt in only after reviewing the bootstrap ServiceAccount/RBAC boundary.
     bootstrap:
       automated: false

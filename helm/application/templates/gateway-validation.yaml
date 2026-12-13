@@ -40,5 +40,12 @@
 {{- if not $slot }}{{ fail "gateway routes require an installed application registration" }}{{ end }}
 {{- $owner := $slot.metadata.annotations | default dict }}
 {{- if or (ne (index $owner "meta.helm.sh/release-name" | default "") .Release.Name) (ne (index $owner "meta.helm.sh/release-namespace" | default "") .Release.Namespace) }}{{ fail "application registration slot is not owned by this release" }}{{ end }}
-{{- include "application.verifyBlueprintAcknowledgment" (dict "ack" .Values.gateway.acknowledgedBlueprintSha256 "live" (index $slot.data "application.yaml") "desired" (include "application.gatewayBlueprint" . | replace "\r\n" "\n")) }}
+{{- $desired := include "application.gatewayBlueprint" . | replace "\r\n" "\n" }}
+{{- $ack := .Values.gateway.acknowledgedBlueprintSha256 }}
+{{- if .Values.gateway.automaticReconciliation }}
+{{- $ack = sha256sum $desired }}
+{{- $evidence := lookup "v1" "ConfigMap" "platform" "platform-authentik-reconciler-evidence" }}
+{{- include "application.verifyReconcilerEvidence" (dict "slot" $slot "evidence" $evidence "revision" .Release.Revision "sha256" $ack "slug" $app "origin" $origin "release" .Release.Name "namespace" .Release.Namespace) }}
+{{- end }}
+{{- include "application.verifyBlueprintAcknowledgment" (dict "ack" $ack "live" (index $slot.data "application.yaml") "desired" $desired) }}
 {{- end }}

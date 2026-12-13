@@ -12,8 +12,10 @@ When upgrading with reused Helm values, previously stored explicit lists, includ
 clear those overrides to inherit it. The legacy application gateway transformer does not pass these settings to the platform chart.
 
 The app-owned gateway mode generates registration and routes from this chart's values;
-it does not need a gateway transformer step. It requires staged platform-admin setup,
-manual Authentik import and outpost verification, and a separate route activation.
+it does not need a gateway transformer step. It requires staged platform-admin setup
+and a separate route activation. With `gateway.automaticReconciliation=true`, the
+platform-owned verifier checks Authentik import and reconciles the outpost; without
+it, administrators perform those checks manually.
 See `helm/home-platform/AUTHORIZATION.md` and the application gateway runbook for the
 one-slot limitation, migration prerequisites and security boundaries.
 

@@ -20,6 +20,7 @@ gateway:
   origin: ""
   originConfigKey: ""
   registration: { enabled: false }
+  automaticReconciliation: false
   policyConfigured: false
   acknowledgedBlueprintSha256: ""
   apiErrorsImage: ghcr.io/nginx/nginx-unprivileged:1.30.9-alpine
