@@ -68,3 +68,17 @@ sudo env KUBECONFIG=/etc/rancher/k3s/k3s.yaml HELM_REGISTRY_CONFIG=/root/.config
 This selects the latest successfully published chart, which can lag behind `main` if its publication is pending or
 fails. Helm does not encrypt its stored registry credential; protect the server account and rotate the token when
 needed. The upgrade is an explicit operator action and preserves the release's existing values. Verify prerequisites and rehearse stateful changes before upgrading.
+
+### Recover a failed Helm upgrade
+
+An upgrade can partially apply resources before it fails. Inspect `helm -n platform history home-platform`, the failed
+release's status and values, and the health and ownership of affected resources before retrying. Do not automatically
+roll back or use `--force-conflicts`, `--force-replace`, or `--take-ownership`: these can affect unrelated resources.
+The setup script intentionally stops for a failed or pending release.
+
+For the observed `platform-local` StorageClass conflict on only the `helm.sh/chart` label owned by
+`kubectl-client-side-apply`, a retry with Helm's client-side apply (`--server-side=false`) recovered the release.
+Before choosing that remedy, verify the target chart version, release values, other field ownership, and storage
+and service health; client-side apply changes update behavior for the upgrade and is not a universal conflict fix.
+After an operator-reviewed retry, verify the release status, PostgreSQL and Silo rollouts, bound volumes, and
+Tailscale operator. A Helm dry run does not establish that applying the upgrade will succeed.

@@ -83,7 +83,7 @@ else
     echo 'Cannot inspect the managed Home Platform release; use the documented recovery procedure.' >&2; exit 1;
   }
   if ! python3 -c 'import json,sys; sys.exit(json.load(sys.stdin)["info"]["status"] != "deployed")' <<<"$release_status"; then
-    echo 'Home Platform is not deployed; resolve the failed or pending release first.' >&2; exit 1
+    echo 'Home Platform is not deployed; inspect the failed or pending release before retrying (see README recovery guidance).' >&2; exit 1
   fi
   installed_chart=$(helm list --namespace platform --filter '^home-platform$' -o json | python3 -c 'import json,sys; a=[x["chart"] for x in json.load(sys.stdin) if x["name"] == "home-platform"]; sys.exit(1) if len(a)!=1 else print(a[0])') || {
     echo 'Cannot determine the installed chart version.' >&2; exit 1;
