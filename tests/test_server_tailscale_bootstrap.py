@@ -56,7 +56,8 @@ class BootstrapTests(unittest.TestCase):
         policy_request = next(r for r in requests if r.full_url.endswith('/acl') and r.method == 'POST')
         self.assertEqual(policy_request.headers.get('If-match'), 'same')
         self.assertIn('// preserve this comment', policy)
-        self.assertIn('"tag:gugum": ["tag:k8s-operator"]', policy)
+        self.assertIn('"tag:k8s": ["tag:k8s-operator"]', policy)
+        self.assertNotIn('tag:gugum', policy)
         post = next(r for r in requests if r.full_url.endswith('/keys'))
         payload = json.loads(post.data)
         self.assertEqual(payload['scopes'], ['services', 'devices:core', 'auth_keys'])
@@ -74,8 +75,8 @@ class BootstrapTests(unittest.TestCase):
         def urlopen(request, timeout):
             requests.append(request)
             if request.headers.get('Accept') == 'application/hujson':
-                return Response('{"tagOwners":{"tag:gugum":[]}}')
-            return Response('{"tagOwners":{"tag:gugum":[]}}')
+                return Response('{"tagOwners":{"tag:k8s":[]}}')
+            return Response('{"tagOwners":{"tag:k8s":[]}}')
 
         with patch('getpass.getpass', return_value='bootstrap'), patch('urllib.request.urlopen', side_effect=urlopen), self.assertRaises(SystemExit):
             exec(PYTHON, {})

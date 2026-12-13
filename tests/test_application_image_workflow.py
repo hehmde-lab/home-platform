@@ -28,9 +28,11 @@ class ImageWorkflowTests(unittest.TestCase):
         # PyYAML 1.1 treats the workflow key 'on' as a boolean.
         event = workflow[True]
         self.assertEqual(set(event), {'workflow_dispatch'})
-        self.assertEqual(event['workflow_dispatch']['inputs']['project']['options'], ['gugum'])
+        self.assertEqual(event['workflow_dispatch']['inputs']['project']['type'], 'string')
         prepare = workflow['jobs']['prepare']
-        self.assertIn('hehmde-lab/gugum', next(s['run'] for s in prepare['steps'] if s.get('id') == 'project'))
+        selector = next(s for s in prepare['steps'] if s.get('id') == 'project')
+        self.assertEqual(selector['env']['APPROVED_REPOSITORIES'], '${{ vars.APPLICATION_IMAGE_ALLOWED_REPOSITORIES }}')
+        self.assertNotIn('${{ inputs.project }}', selector['run'])
         checkout = next(s for s in workflow['jobs']['build']['steps'] if s.get('uses', '').startswith('actions/checkout@'))
         self.assertEqual(checkout['with']['repository'], '${{ needs.prepare.outputs.repository }}')
         self.assertEqual(checkout['with']['ref'], '${{ needs.prepare.outputs.sha }}')
@@ -72,6 +74,23 @@ class ImageWorkflowTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.output = self.root / 'output'
+
+    def test_repository_allowlist_rejects_unknown_or_invalid_sources(self):
+        workflow = yaml.safe_load(WORKFLOW.read_text(encoding='utf-8'))
+        command = next(step['run'] for step in workflow['jobs']['prepare']['steps'] if step.get('id') == 'project')
+        selector = command.split("python - <<'PY'\n", 1)[1].rsplit('\nPY', 1)[0]
+        def run(project, approved):
+            env = dict(os.environ, PROJECT=project, APPROVED_REPOSITORIES=approved, GITHUB_OUTPUT=str(self.output))
+            return subprocess.run(['python', '-c', selector], env=env, capture_output=True, text=True)
+        good = run('sample', '{"sample":"hehmde-lab/sample"}')
+        self.assertEqual(good.returncode, 0, good.stderr)
+        self.assertEqual(self.output.read_text().strip(), 'repository=hehmde-lab/sample')
+        for project, approved in [('other', '{"sample":"hehmde-lab/sample"}'),
+                                  ('sample', '{}'), ('sample', 'not-json'),
+                                  ('sample', '{"sample":"other/sample"}'),
+                                  ('sample', '{"sample":"hehmde-lab/sample\\nrepository=evil"}'),
+                                  ('sample', '{"sample":"hehmde-lab/../bad"}')]:
+            self.assertNotEqual(run(project, approved).returncode, 0)
 
     def make_dockerfile(self, path):
         file = self.root / path

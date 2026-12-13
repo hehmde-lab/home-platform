@@ -10,6 +10,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 CHART = ROOT / 'helm' / 'home-platform'
 ARGS = [
     '--namespace', 'platform',
+    '-f', str(ROOT / 'tests' / 'gateway-neutral-values.yaml'),
     '--set', 'authorization.enabled=true',
     '--set', 'authorization.domain=lab.example',
     '--set', 'authorization.authHost=auth.lab.example',
@@ -48,7 +49,7 @@ class GatewayChartTest(unittest.TestCase):
         self.assertEqual(gateway['spec']['ingressClassName'], 'tailscale')
         self.assertEqual(gateway['spec']['tls'][0]['hosts'], ['platform-gateway'])
         self.assertEqual(gateway['spec']['rules'][0]['http']['paths'][0]['backend']['service']['name'], 'traefik')
-        for name in ('gugum-ui', 'gugum-api', 'platform-authelia-portal', 'platform-signed-media'):
+        for name in ('application-ui', 'application-api', 'platform-authelia-portal', 'platform-signed-media'):
             route = resource('Ingress', name)
             self.assertEqual(route['spec']['rules'][0]['host'], 'platform-gateway.tail1234.ts.net')
             self.assertNotIn('tls', route['spec'])
@@ -83,16 +84,16 @@ class GatewayChartTest(unittest.TestCase):
         self.assertNotEqual(wrong.returncode, 0)
 
     def test_protected_routes_are_authorized_before_rewrite(self):
-        for name in ('gugum-ui', 'gugum-api'):
+        for name in ('application-ui', 'application-api'):
             route = self.resource('Ingress', name)
             chain = route['metadata']['annotations']['traefik.ingress.kubernetes.io/router.middlewares']
             self.assertLess(chain.index('platform-clear-identity'), chain.index('platform-forward-auth'))
-            self.assertLess(chain.index('platform-forward-auth'), chain.index('platform-strip-gugum'))
+            self.assertLess(chain.index('platform-forward-auth'), chain.index('platform-strip-application'))
             self.assertEqual(route['spec']['ingressClassName'], 'traefik')
-            self.assertEqual(route['metadata']['namespace'], 'gugum')
+            self.assertEqual(route['metadata']['namespace'], 'example')
             self.assertEqual(route['spec']['rules'][0]['host'], 'lab.example')
             self.assertEqual(route['spec']['tls'][0]['secretName'], 'platform-tls')
-        route = self.resource('Ingress', 'gugum-api')
+        route = self.resource('Ingress', 'application-api')
         chain = route['metadata']['annotations']['traefik.ingress.kubernetes.io/router.middlewares']
         self.assertLess(chain.index('platform-api-errors'), chain.index('platform-forward-auth'))
         self.assertLess(chain.index('platform-api-request'), chain.index('platform-forward-auth'))
@@ -134,7 +135,7 @@ class GatewayChartTest(unittest.TestCase):
         self.assertEqual(connect['spec']['matchConstraints']['resourceRules'][0]['operations'], ['CONNECT'])
         self.assertIn('services/proxy', connect['spec']['matchConstraints']['resourceRules'][0]['resources'])
         secrets = self.resource('ValidatingAdmissionPolicy', 'platform-protect-credentials')
-        self.assertIn('gugum-platform-secret', secrets['spec']['validations'][0]['expression'])
+        self.assertIn('example-platform-secret', secrets['spec']['validations'][0]['expression'])
 
     def test_tailscale_reaches_only_traefik_and_workloads_only_accept_traefik(self):
         service = self.resource('Service', 'platform-tailscale-gateway')
@@ -143,7 +144,7 @@ class GatewayChartTest(unittest.TestCase):
         policy = self.resource('NetworkPolicy', 'platform-gateway-only')
         peer = policy['spec']['ingress'][0]['from'][0]
         self.assertEqual(peer['podSelector']['matchLabels']['app.kubernetes.io/name'], 'traefik')
-        egress = self.resource('NetworkPolicy', 'platform-gugum-egress')
+        egress = self.resource('NetworkPolicy', 'platform-application-egress')
         self.assertEqual({p['ports'][0]['port'] for p in egress['spec']['egress']}, {53, 5432, 9000})
 
     def test_policy_allows_known_api_operations_and_denies_unknown(self):
@@ -160,18 +161,18 @@ class GatewayChartTest(unittest.TestCase):
 
         asset = '13d205ed-0047-47c6-9ba9-b74edeb35150'
         for method, path in [
-            ('GET', '/gugum/api/auth/csrf'),
-            ('GET', f'/gugum/api/collections/4/memories/2/assets/{asset}/download-url'),
-            ('POST', f'/gugum/api/collections/4/memories/2/assets/{asset}/complete'),
-            ('PUT', f'/gugum/api/collections/4/memories/2/assets/{asset}/upload'),
-            ('DELETE', '/gugum/api/collections/4/access/9'),
-            ('PATCH', '/gugum/api/collections/4/memories/2'),
+            ('GET', '/example/api/auth/csrf'),
+            ('GET', f'/example/api/collections/4/memories/2/assets/{asset}/download-url'),
+            ('POST', f'/example/api/collections/4/memories/2/assets/{asset}/complete'),
+            ('PUT', f'/example/api/collections/4/memories/2/assets/{asset}/upload'),
+            ('DELETE', '/example/api/collections/4/access/9'),
+            ('PATCH', '/example/api/collections/4/memories/2'),
         ]:
             self.assertEqual(decision(method, path), 'two_factor', path)
-        for method, path in [('GET', '/gugum/api/admin'), ('PUT', '/gugum/api/users'),
-                             ('POST', f'/gugum/api/collections/4/memories/2/assets/{asset}/upload'),
-                             ('PUT', f'/gugum/api/collections/4/memories/2/assets/{asset}/upload/extra'),
-                             ('POST', '/gugum/api/auth/login')]:
+        for method, path in [('GET', '/example/api/admin'), ('PUT', '/example/api/users'),
+                             ('POST', f'/example/api/collections/4/memories/2/assets/{asset}/upload'),
+                             ('PUT', f'/example/api/collections/4/memories/2/assets/{asset}/upload/extra'),
+                             ('POST', '/example/api/auth/login')]:
             self.assertEqual(decision(method, path), 'deny', path)
 
     def test_missing_required_configuration_fails(self):
@@ -195,31 +196,31 @@ class GatewayChartTest(unittest.TestCase):
 
     def test_application_provisioning_opens_shared_service_ingress(self):
         args = [
-            '--namespace', 'gugum',
-            '--set', 'infrastructure.name=gugum', '--set', 'infrastructure.namespace=gugum',
-            '--set', 'infrastructure.credentialsSecretName=gugum-platform-secret',
-            '--set', 'infrastructure.provisionerServiceAccountName=gugum-provisioner',
+            '--namespace', 'example',
+            '--set', 'infrastructure.name=example', '--set', 'infrastructure.namespace=example',
+            '--set', 'infrastructure.credentialsSecretName=example-platform-secret',
+            '--set', 'infrastructure.provisionerServiceAccountName=example-provisioner',
             '--set', 'infrastructure.database.enabled=true',
             '--set', 'infrastructure.database.name=family_service',
-            '--set', 'infrastructure.database.username=gugum_app',
+            '--set', 'infrastructure.database.username=example_app',
             '--set', 'infrastructure.database.collation=utf8mb4_0900_ai_ci',
             '--set', 'infrastructure.database.clientPodSelectors[0].app=backend',
-            '--set', 'infrastructure.media.enabled=true', '--set', 'infrastructure.media.bucket=gugum-media',
-            '--set', 'infrastructure.media.policyName=gugum-media', '--set', 'infrastructure.media.quota=1GB',
+            '--set', 'infrastructure.media.enabled=true', '--set', 'infrastructure.media.bucket=example-media',
+            '--set', 'infrastructure.media.policyName=example-media', '--set', 'infrastructure.media.quota=1GB',
             '--set', 'infrastructure.media.clientPodSelectors[0].app=backend',
             '--set', 'infrastructure.media.clientPodSelectors[1].app=frontend',
         ]
-        output = subprocess.run(['helm', 'template', 'gugum', str(ROOT / 'helm' / 'application'), *args],
+        output = subprocess.run(['helm', 'template', 'example', str(ROOT / 'helm' / 'application'), *args],
                                 check=True, capture_output=True, text=True).stdout
         rendered = [p for p in yaml.safe_load_all(output) if p]
         policies = [p for p in rendered if p['kind'] == 'NetworkPolicy']
-        self.assertEqual({p['metadata']['name'] for p in policies}, {'gugum-postgres-access', 'gugum-silo-access'})
+        self.assertEqual({p['metadata']['name'] for p in policies}, {'example-postgres-access', 'example-silo-access'})
         for policy in policies:
             peers = policy['spec']['ingress'][0]['from']
-            self.assertEqual(peers[0]['namespaceSelector']['matchLabels']['kubernetes.io/metadata.name'], 'gugum')
+            self.assertEqual(peers[0]['namespaceSelector']['matchLabels']['kubernetes.io/metadata.name'], 'example')
             self.assertEqual(peers[0]['podSelector']['matchLabels'], {'app': 'backend'})
-            self.assertEqual(len(peers), 1 if policy['metadata']['name'] == 'gugum-postgres-access' else 2)
-        silo = next(p for p in policies if p['metadata']['name'] == 'gugum-silo-access')
+            self.assertEqual(len(peers), 1 if policy['metadata']['name'] == 'example-postgres-access' else 2)
+        silo = next(p for p in policies if p['metadata']['name'] == 'example-silo-access')
         self.assertEqual(silo['spec']['ingress'][0]['from'][1]['podSelector']['matchLabels'], {'app': 'frontend'})
         for job in (p for p in rendered if p['kind'] == 'Job'):
             spec = job['spec']['template']['spec']

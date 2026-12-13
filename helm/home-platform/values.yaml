@@ -105,6 +105,8 @@ identity:
     enabled: false
     # Do not route through an unconfigured identity provider.
     policyConfigured: false
+    # Optional application-owned ConfigMap in the release namespace.
+    applicationBlueprintConfigMap: ""
     # Opt in only after reviewing the bootstrap ServiceAccount/RBAC boundary.
     bootstrap:
       automated: false
@@ -134,11 +136,23 @@ authorization:
     sender: ""
     username: ""
     port: 465
-  applicationNamespace: gugum
-  frontendService: gugum-frontend
+  applicationNamespace: ""
+  frontendService: ""
   frontendPort: 80
-  backendService: gugum-backend
+  backendService: ""
   backendPort: 80
+  protectedPrefix: ""
+  apiPrefix: ""
+  workloadPodSelector: {}
+  workloadPort: 8080
+  applicationCredentialsSecret: ""
+  autheliaRules: []
+  defaultRedirectPath: /
+  signedMedia:
+    enabled: false
+    path: ""
+    serviceName: ""
+    servicePort: 0
   # Members of these Kubernetes groups may manage protected routing resources.
   gatewayAdminGroups: [system:masters]
   # Only administrators may manage workloads in these namespaces via Kubernetes RBAC.
@@ -153,8 +167,7 @@ authorization:
     - system:serviceaccount:kube-system:statefulset-controller
     - system:serviceaccount:kube-system:daemon-set-controller
     - system:serviceaccount:kube-system:replication-controller
-  credentialProvisionerUsers:
-    - system:serviceaccount:platform:gugum-provisioner
+  credentialProvisionerUsers: []
   tailscale:
     enabled: false
     hostname: platform-gateway

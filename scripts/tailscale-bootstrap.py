@@ -68,7 +68,7 @@ try:
     policy = json.loads(normalized)
     tagowners = policy.get('tagOwners', policy.get('tagowners', {}))
     if not isinstance(tagowners, dict): raise RuntimeError('Policy tagOwners must be an object')
-    required = {'tag:k8s-operator': [], 'tag:k8s': ['tag:k8s-operator'], 'tag:gugum': ['tag:k8s-operator']}
+    required = {'tag:k8s-operator': [], 'tag:k8s': ['tag:k8s-operator']}
     missing = {}
     for tag, owners in required.items():
         if tag not in tagowners: missing[tag] = owners
@@ -90,7 +90,7 @@ try:
     print('HTTPS certificates publish machine and tailnet DNS names in certificate transparency logs.')
     api('POST', 'dns/preferences', {'magicDNS': True})
     api('PATCH', 'settings', {'httpsEnabled': True})
-    print('Existing access grants are preserved; review them before exposing Gugum.')
+    print('Existing access grants are preserved; review them before exposing a service.')
     existing = subprocess.run(['kubectl', '-n', 'tailscale', 'get', 'secret', 'operator-oauth', '-o', 'name', '--ignore-not-found'], capture_output=True, text=True)
     if existing.returncode:
         raise RuntimeError('Unable to inspect existing operator OAuth Secret')

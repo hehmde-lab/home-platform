@@ -1,4 +1,22 @@
 {{- define "authorization.validate" -}}
+{{- $_ := required "applicationNamespace is required" .Values.applicationNamespace -}}
+{{- $_ := required "frontendService is required" .Values.frontendService -}}
+{{- $_ := required "backendService is required" .Values.backendService -}}
+{{- $prefix := required "protectedPrefix is required" .Values.protectedPrefix -}}
+{{- $api := required "apiPrefix is required" .Values.apiPrefix -}}
+{{- if or (not (hasPrefix "/" $prefix)) (eq $prefix "/") (not (hasPrefix (printf "%s/" $prefix) $api)) -}}{{ fail "apiPrefix must be a child of a non-root protectedPrefix" }}{{- end -}}
+{{- if not .Values.workloadPodSelector -}}{{ fail "workloadPodSelector is required" }}{{- end -}}
+{{- $_ := required "applicationCredentialsSecret is required" .Values.applicationCredentialsSecret -}}
+{{- if not .Values.credentialProvisionerUsers -}}{{ fail "credentialProvisionerUsers is required" }}{{- end -}}
+{{- range .Values.autheliaRules -}}
+{{- if not (has .policy (list "deny" "two_factor")) -}}{{ fail "Authelia rules may only deny or require two_factor" }}{{- end -}}
+{{- end -}}
+{{- if .Values.signedMedia.enabled -}}
+{{- $mediaPath := required "signedMedia.path is required" .Values.signedMedia.path -}}
+{{- if or (not (hasPrefix "/" $mediaPath)) (eq $mediaPath "/") (hasPrefix (printf "%s/" $prefix) $mediaPath) (eq $prefix $mediaPath) -}}{{ fail "signedMedia.path must be distinct from the protected application path" }}{{- end -}}
+{{- $_ := required "signedMedia.serviceName is required" .Values.signedMedia.serviceName -}}
+{{- if not (gt (int .Values.signedMedia.servicePort) 0) -}}{{ fail "signedMedia.servicePort is required" }}{{- end -}}
+{{- end -}}
 {{- $domain := required "domain is required" .Values.domain -}}
 {{- $auth := required "authHost is required" .Values.authHost -}}
 {{- if .Values.tailscale.httpsIngress -}}

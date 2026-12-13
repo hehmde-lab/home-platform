@@ -5,10 +5,8 @@ on:
     inputs:
       project:
         description: Application to build
-        type: choice
+        type: string
         required: true
-        options:
-          - gugum
 
 permissions:
   contents: read
@@ -36,11 +34,27 @@ jobs:
         id: project
         env:
           PROJECT: ${{ inputs.project }}
+          APPROVED_REPOSITORIES: ${{ vars.APPLICATION_IMAGE_ALLOWED_REPOSITORIES }}
         run: |
-          case "$PROJECT" in
-            gugum) echo 'repository=hehmde-lab/gugum' >> "$GITHUB_OUTPUT" ;;
-            *) echo 'Unknown application' >&2; exit 1 ;;
-          esac
+          python - <<'PY'
+          import json, os, re, sys
+          try:
+              approved = json.loads(os.environ['APPROVED_REPOSITORIES'])
+              if not isinstance(approved, dict) or not approved:
+                  raise ValueError('allowlist must be a nonempty JSON object')
+              if any(not isinstance(k, str) or not re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*', k)
+                     or not isinstance(v, str) or not re.fullmatch(r'hehmde-lab/[a-z0-9]+(?:[-._][a-z0-9]+)*', v)
+                     for k, v in approved.items()):
+                  raise ValueError('allowlist contains an invalid project or repository')
+              project = os.environ['PROJECT']
+              repository = approved.get(project)
+              if repository is None:
+                  raise ValueError('application is not approved')
+              with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+                  output.write('repository=' + repository + '\n')
+          except (ValueError, KeyError, TypeError) as error:
+              sys.exit(str(error))
+          PY
       - uses: actions/checkout@v4
         with:
           repository: ${{ steps.project.outputs.repository }}

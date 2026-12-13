@@ -1,5 +1,7 @@
 # Home platform
 
+The manually dispatched application image workflow requires the repository administrator to set the `APPLICATION_IMAGE_ALLOWED_REPOSITORIES` Actions variable to a JSON map of approved project keys to trusted source repositories, for example `{"sample":"hehmde-lab/sample"}`. Only lowercase repository names under `hehmde-lab` are accepted; missing, malformed or unlisted entries fail before checkout. Dispatch the workflow with the configured project key. Review and authorize each source before adding it: its Dockerfiles run in a job that can publish packages. Scope `APPLICATION_SOURCE_TOKEN` to read only approved source repositories and grant the workflow token package write access only to intended destination packages. Changing the map is an access-control change. Existing installations must configure this variable before their next application image publication.
+
 Agent instructions and architecture are maintained in the shared [agent-team documentation](../gugum/agent-team/docs/home-platform/instructions.md).
 
 Reusable Raspberry Pi infrastructure for family services. The platform owns the host baseline, K3s, shared PostgreSQL,
@@ -23,7 +25,7 @@ experimental authentik using Helm, while leaving the authorization gateway disab
 enter a gateway name at the prompt, or provide it explicitly:
 
 ```bash
-sudo env HOME_PLATFORM_GATEWAY_NAME=gugum bash scripts/setup-home-platform.sh
+sudo env HOME_PLATFORM_GATEWAY_NAME=platform-gateway bash scripts/setup-home-platform.sh
 ```
 
 Replace the example with your own single DNS label. Setup reads the tailnet suffix from the registered operator using

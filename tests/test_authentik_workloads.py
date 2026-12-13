@@ -6,6 +6,7 @@ import yaml
 
 
 CHART = pathlib.Path(__file__).resolve().parents[1] / 'helm' / 'home-platform'
+FIXTURE = pathlib.Path(__file__).resolve().parent / 'gateway-neutral-values.yaml'
 
 
 class AuthentikWorkloadTest(unittest.TestCase):
@@ -34,31 +35,22 @@ class AuthentikWorkloadTest(unittest.TestCase):
                              for r in resources))
         server = resource('NetworkPolicy', 'platform-authentik-server')['spec']
         self.assertFalse(any(port.get('port') == 8443 for rule in server['ingress'] for port in rule['ports']))
-        blueprint = resource('ConfigMap', 'platform-authentik-blueprint')['data']['gugum.yaml']
-        for value in ('authentik_policies.policybinding', 'group: !KeyOf gugum-users', 'gugum-forward-auth',
-                      'not_configured_action: configure', 'default-authenticator-totp-setup'):
-            self.assertIn(value, blueprint)
+        blueprint = resource('ConfigMap', 'platform-authentik-blueprint')['data']['platform-mfa.yaml']
+        self.assertNotIn('gugum', blueprint.lower())
+        self.assertIn('not_configured_action: configure', blueprint)
         class BlueprintLoader(yaml.SafeLoader):
             pass
         BlueprintLoader.add_multi_constructor('!', lambda loader, tag, node:
             loader.construct_sequence(node) if isinstance(node, yaml.SequenceNode) else loader.construct_scalar(node))
         parsed = yaml.load(blueprint, Loader=BlueprintLoader)
         self.assertEqual(parsed['version'], 1)
-        binding = next(entry for entry in parsed['entries'] if entry['model'] == 'authentik_policies.policybinding')
-        self.assertEqual(binding['attrs']['group'], 'gugum-users')
-        self.assertEqual(binding['identifiers']['target'], 'gugum-app')
-        provider = next(entry for entry in parsed['entries'] if entry['model'] == 'authentik_providers_proxy.proxyprovider')
-        self.assertEqual(provider['attrs']['mode'], 'forward_single')
-        self.assertEqual(provider['attrs']['external_host'], 'https://platform-gateway.tail1234.ts.net')
-        outpost = next(entry for entry in parsed['entries'] if entry['model'] == 'authentik_outposts.outpost')
-        self.assertEqual(outpost['attrs']['providers'], ['gugum-provider'])
         mfa = next(entry for entry in parsed['entries'] if entry['model'] == 'authentik_stages_authenticator_validate.authenticatorvalidatestage')
         self.assertEqual(mfa['attrs']['not_configured_action'], 'configure')
         self.assertEqual(mfa['attrs']['configuration_stages'][0][1][1], 'default-authenticator-totp-setup')
         server_env = resource('Deployment', 'platform-authentik-server')['spec']['template']['spec']['containers'][0]['env']
         self.assertFalse(any(item['name'].startswith('AUTHENTIK_BOOTSTRAP_') for item in server_env))
         worker = resource('Deployment', 'platform-authentik-worker')['spec']['template']['spec']
-        self.assertEqual(worker['volumes'][0]['configMap']['name'], 'platform-authentik-blueprint')
+        self.assertEqual(worker['volumes'][0]['projected']['sources'][0]['configMap']['name'], 'platform-authentik-blueprint')
         env = {item['name']: item for item in worker['containers'][0]['env']}
         for name, key in [('AUTHENTIK_BOOTSTRAP_PASSWORD_HASH', 'bootstrap-password-hash'),
                           ('AUTHENTIK_BOOTSTRAP_EMAIL', 'bootstrap-email')]:
@@ -110,7 +102,7 @@ class AuthentikWorkloadTest(unittest.TestCase):
 
     def test_gateway_requires_explicit_policy_setup_and_replaces_identity_headers(self):
         args = ['helm', 'template', 'platform', str(CHART), '--namespace', 'platform',
-                '--set', 'identity.authentik.enabled=true', '--set', 'authorization.enabled=true',
+                '-f', str(FIXTURE), '--set', 'identity.authentik.enabled=true', '--set', 'authorization.enabled=true',
                 '--set', 'identity.authentik.baseUrl=https://platform-gateway.tail1234.ts.net',
                 '--set', 'authorization.domain=platform-gateway.tail1234.ts.net',
                 '--set', 'authorization.authHost=platform-gateway.tail1234.ts.net',
@@ -145,7 +137,7 @@ class AuthentikWorkloadTest(unittest.TestCase):
                 '--set', 'identity.authentik.bootstrap.apiEndpoints[0].address=10.43.0.1',
                 '--set', 'identity.authentik.bootstrap.apiEndpoints[0].port=443',
                 '--set', 'identity.authentik.baseUrl=https://platform-gateway.tail1234.ts.net',
-                '--set', 'identity.authentik.policyConfigured=true', '--set', 'authorization.enabled=true',
+                '-f', str(FIXTURE), '--set', 'identity.authentik.policyConfigured=true', '--set', 'authorization.enabled=true',
                 '--set', 'authorization.domain=platform-gateway.tail1234.ts.net',
                 '--set', 'authorization.authHost=platform-gateway.tail1234.ts.net',
                 '--set', 'authorization.tailscale.enabled=true', '--set', 'authorization.tailscale.httpsIngress=true',

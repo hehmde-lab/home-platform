@@ -73,7 +73,7 @@ users:
         cls.server.server_close()
         cls.temp.cleanup()
     def render(self, *extra):
-        return subprocess.run(['helm', 'template', 'app', str(ROOT / 'helm/application'), '--namespace', 'gugum',
+        return subprocess.run(['helm', 'template', 'app', str(ROOT / 'helm/application'), '--namespace', 'sample',
                                '--set', 'platformBootstrap.enabled=true', '--dry-run=server',
                                '--disable-openapi-validation', '--kubeconfig', str(self.kube), *extra],
                               capture_output=True, text=True)
@@ -86,7 +86,7 @@ users:
         self.assertEqual(result.returncode, 0, result.stderr)
         objects = [o for o in yaml.safe_load_all(result.stdout) if o]
         cm = next(o for o in objects if o['kind'] == 'ConfigMap' and o['metadata']['name'] == 'platform-bootstrap')
-        self.assertEqual(cm['metadata']['namespace'], 'gugum')
+        self.assertEqual(cm['metadata']['namespace'], 'sample')
         self.assertTrue(cm['immutable'])
         self.assertEqual(cm['data']['administratorSubject'], 'a' * 64)
 

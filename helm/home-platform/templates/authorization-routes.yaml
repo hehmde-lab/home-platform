@@ -70,17 +70,19 @@ spec:
 ---
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
-metadata: { name: platform-strip-gugum, namespace: {{ .Values.applicationNamespace }} }
+metadata: { name: platform-strip-application, namespace: {{ .Values.applicationNamespace }} }
 spec:
-  stripPrefix: { prefixes: [/gugum] }
+  stripPrefix: { prefixes: [{{ .Values.protectedPrefix | quote }}] }
 ---
+{{- if .Values.signedMedia.enabled }}
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
 metadata: { name: platform-strip-media, namespace: {{ .Release.Namespace }} }
 spec:
-  stripPrefix: { prefixes: [/media] }
+  stripPrefix: { prefixes: [{{ .Values.signedMedia.path | quote }}] }
 ---
-{{- range $name, $service := dict "gugum-ui" (dict "path" "/gugum" "service" .Values.frontendService "port" .Values.frontendPort) "gugum-api" (dict "path" "/gugum/api" "service" .Values.backendService "port" .Values.backendPort) }}
+{{- end }}
+{{- range $name, $service := dict "application-ui" (dict "path" .Values.protectedPrefix "service" .Values.frontendService "port" .Values.frontendPort) "application-api" (dict "path" .Values.apiPrefix "service" .Values.backendService "port" .Values.backendPort) }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -88,7 +90,7 @@ metadata:
   namespace: {{ $authValues.applicationNamespace }}
   annotations:
     traefik.ingress.kubernetes.io/router.entrypoints: {{ if $authValues.tailscale.httpsIngress }}web{{ else }}websecure{{ end }}
-    traefik.ingress.kubernetes.io/router.middlewares: {{ if eq $name "gugum-api" }}{{ printf "%s-platform-api-errors@kubernetescrd,%s-platform-clear-identity@kubernetescrd,%s-platform-api-request@kubernetescrd,%s-platform-forward-auth@kubernetescrd,%s-platform-strip-gugum@kubernetescrd" $authValues.applicationNamespace $authValues.applicationNamespace $authValues.applicationNamespace $authValues.applicationNamespace $authValues.applicationNamespace | quote }}{{ else }}{{ printf "%s-platform-clear-identity@kubernetescrd,%s-platform-forward-auth@kubernetescrd,%s-platform-strip-gugum@kubernetescrd" $authValues.applicationNamespace $authValues.applicationNamespace $authValues.applicationNamespace | quote }}{{ end }}
+    traefik.ingress.kubernetes.io/router.middlewares: {{ if eq $name "application-api" }}{{ printf "%s-platform-api-errors@kubernetescrd,%s-platform-clear-identity@kubernetescrd,%s-platform-api-request@kubernetescrd,%s-platform-forward-auth@kubernetescrd,%s-platform-strip-application@kubernetescrd" $authValues.applicationNamespace $authValues.applicationNamespace $authValues.applicationNamespace $authValues.applicationNamespace $authValues.applicationNamespace | quote }}{{ else }}{{ printf "%s-platform-clear-identity@kubernetescrd,%s-platform-forward-auth@kubernetescrd,%s-platform-strip-application@kubernetescrd" $authValues.applicationNamespace $authValues.applicationNamespace $authValues.applicationNamespace | quote }}{{ end }}
 spec:
   ingressClassName: traefik
   {{- if not $authValues.tailscale.httpsIngress }}
@@ -127,6 +129,7 @@ spec:
             pathType: Prefix
             backend: { service: { name: {{ if $.Values.identity.authentik.enabled }}platform-authentik, port: { number: 9000 }{{ else }}platform-authelia, port: { number: 9091 }{{ end }} } }
 ---
+{{- if .Values.signedMedia.enabled }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -144,9 +147,10 @@ spec:
     - host: {{ .Values.domain | quote }}
       http:
         paths:
-          - path: /media
+          - path: {{ .Values.signedMedia.path | quote }}
             pathType: Prefix
-            backend: { service: { name: silo, port: { number: 9000 } } }
+            backend: { service: { name: {{ .Values.signedMedia.serviceName | quote }}, port: { number: {{ .Values.signedMedia.servicePort }} } } }
+{{- end }}
 
 {{- end }}
 {{- end }}
