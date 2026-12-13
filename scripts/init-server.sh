@@ -41,7 +41,7 @@ if $erase; then
   fi
   [[ ! -L /var/lib/platform ]] || { echo 'Platform storage is a symlink; refusing reset.' >&2; exit 1; }
   mounts=$(findmnt -rn -o TARGET) || { echo 'Cannot inspect mounts; refusing reset.' >&2; exit 1; }
-  for path in /var/lib/platform/mysql /var/lib/platform/silo /var/lib/platform/minio /var/lib/platform/authentik-postgres /root/home-platform-credentials; do
+  for path in /var/lib/platform/postgres /var/lib/platform/mysql /var/lib/platform/silo /var/lib/platform/minio /var/lib/platform/authentik-postgres /root/home-platform-credentials; do
     [[ ! -L $path ]] || { echo "Refusing symlink: $path" >&2; exit 1; }
     if awk -v dir="$path" '$0 == dir || index($0, dir "/") == 1 {found=1} END {exit !found}' <<<"$mounts"; then
       echo "Refusing mounted storage under $path" >&2; exit 1
@@ -56,12 +56,12 @@ if $erase; then
   if command -v k3s >/dev/null || [[ -e /etc/rancher/k3s || -e /var/lib/rancher/k3s || -e /etc/systemd/system/k3s.service ]]; then
     echo 'K3s removal is incomplete; platform data was not erased.' >&2; exit 1
   fi
-  rm -rf -- /var/lib/platform/mysql /var/lib/platform/silo /var/lib/platform/minio \
+  rm -rf -- /var/lib/platform/postgres /var/lib/platform/mysql /var/lib/platform/silo /var/lib/platform/minio \
     /var/lib/platform/authentik-postgres /root/home-platform-credentials
 fi
 
 [[ ! -L /var/lib/platform ]] || { echo 'Platform storage is a symlink; refusing initialization.' >&2; exit 1; }
-for path in /var/lib/platform/mysql /var/lib/platform/silo; do
+for path in /var/lib/platform/postgres /var/lib/platform/silo; do
   [[ ! -L $path ]] || { echo "Refusing symlink: $path" >&2; exit 1; }
 done
 if command -v k3s >/dev/null; then
@@ -94,9 +94,11 @@ else
   apt-get update
   apt-get upgrade -y
   apt-get install -y ca-certificates curl openssl python3 tar
-  for path in /var/lib/platform/mysql /var/lib/platform/silo; do
+  for path in /var/lib/platform/postgres /var/lib/platform/silo; do
     [[ ! -L $path ]] || { echo "Refusing symlink: $path" >&2; exit 1; }
-    [[ -d $path ]] || install -d -m 0755 "$path"
+    if [[ ! -d $path ]]; then
+      if [[ $path == /var/lib/platform/postgres ]]; then install -d -m 0700 -o 999 -g 999 "$path"; else install -d -m 0755 "$path"; fi
+    fi
   done
 
   # Only enable scheduled trim when the filesystem accepts a real discard.
@@ -110,16 +112,12 @@ else
     sh -s - server --write-kubeconfig-mode 0600 --tls-san "$(hostname -f)" \
     --secrets-encryption --secrets-encryption-provider secretbox
 fi
-for path in /var/lib/platform/mysql /var/lib/platform/silo; do
+for path in /var/lib/platform/postgres /var/lib/platform/silo; do
   [[ ! -L $path ]] || { echo "Refusing symlink: $path" >&2; exit 1; }
-  [[ -d $path ]] || install -d -m 0755 "$path"
+  if [[ ! -d $path ]]; then
+    if [[ $path == /var/lib/platform/postgres ]]; then install -d -m 0700 -o 999 -g 999 "$path"; else install -d -m 0755 "$path"; fi
+  fi
 done
-# Create a new identity data directory without altering any existing directory.
-authentik_data=/var/lib/platform/authentik-postgres
-[[ ! -L $authentik_data ]] || { echo "Refusing symlink: $authentik_data" >&2; exit 1; }
-if [[ ! -d $authentik_data ]]; then
-  install -d -m 0700 -o 999 -g 999 "$authentik_data"
-fi
 export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 for ((attempt=0; attempt<60; attempt++)); do
   kubectl get node "$(hostname)" -o name >/dev/null 2>&1 && break

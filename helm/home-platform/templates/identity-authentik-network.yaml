@@ -1,18 +1,6 @@
 {{- if .Values.identity.authentik.enabled }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
-metadata: { name: platform-authentik-postgres, namespace: {{ .Release.Namespace }} }
-spec:
-  podSelector: { matchLabels: { app: platform-authentik-postgres } }
-  policyTypes: [Ingress, Egress]
-  ingress:
-    - from:
-        - podSelector: { matchExpressions: [{ key: app, operator: In, values: [platform-authentik-server, platform-authentik-worker, platform-authentik-bootstrap] }] }
-      ports: [{ protocol: TCP, port: 5432 }]
-  egress: []
----
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
 metadata: { name: platform-authentik-server, namespace: {{ .Release.Namespace }} }
 spec:
   podSelector: { matchLabels: { app: platform-authentik-server } }
@@ -24,7 +12,7 @@ spec:
             matchLabels: {{- toYaml .Values.authorization.tailscale.traefikSelector | nindent 14 }}
       ports: [{ protocol: TCP, port: 9000 }]
   egress:
-    - to: [{ podSelector: { matchLabels: { app: platform-authentik-postgres } } }]
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: postgres } } }]
       ports: [{ protocol: TCP, port: 5432 }]
     - to:
         - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
@@ -42,7 +30,7 @@ spec:
   policyTypes: [Ingress, Egress]
   ingress: []
   egress:
-    - to: [{ podSelector: { matchLabels: { app: platform-authentik-postgres } } }]
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: postgres } } }]
       ports: [{ protocol: TCP, port: 5432 }]
     - to:
         - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }

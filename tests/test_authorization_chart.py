@@ -128,7 +128,7 @@ class GatewayChartTest(unittest.TestCase):
         peer = policy['spec']['ingress'][0]['from'][0]
         self.assertEqual(peer['podSelector']['matchLabels']['app.kubernetes.io/name'], 'traefik')
         egress = self.resource('NetworkPolicy', 'platform-gugum-egress')
-        self.assertEqual({p['ports'][0]['port'] for p in egress['spec']['egress']}, {53, 3306, 9000})
+        self.assertEqual({p['ports'][0]['port'] for p in egress['spec']['egress']}, {53, 5432, 9000})
 
     def test_policy_allows_known_api_operations_and_denies_unknown(self):
         config = self.resource('ConfigMap', 'platform-authelia-config')['data']['configuration.yml']
@@ -170,9 +170,9 @@ class GatewayChartTest(unittest.TestCase):
         self.assertEqual([r['metadata']['name'] for r in resources if r['kind'] == 'ValidatingAdmissionPolicy'], ['platform-protect-bootstrap'])
 
     def test_mismatched_platform_contract_fails_closed(self):
-        for override in ('platform.namespace.name=other', 'mysql.name=other',
+        for override in ('platform.namespace.name=other', 'postgres.name=other',
                          'silo.name=other', 'networkPolicy.enabled=false',
-                         'mysql.adminSecret.name=other'):
+                         'postgres.service.port=9999'):
             result = subprocess.run(['helm', 'template', 'platform', str(CHART), *ARGS, '--set', override],
                                     capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0, override)
@@ -197,12 +197,12 @@ class GatewayChartTest(unittest.TestCase):
                                 check=True, capture_output=True, text=True).stdout
         rendered = [p for p in yaml.safe_load_all(output) if p]
         policies = [p for p in rendered if p['kind'] == 'NetworkPolicy']
-        self.assertEqual({p['metadata']['name'] for p in policies}, {'gugum-mysql-access', 'gugum-silo-access'})
+        self.assertEqual({p['metadata']['name'] for p in policies}, {'gugum-postgres-access', 'gugum-silo-access'})
         for policy in policies:
             peers = policy['spec']['ingress'][0]['from']
             self.assertEqual(peers[0]['namespaceSelector']['matchLabels']['kubernetes.io/metadata.name'], 'gugum')
             self.assertEqual(peers[0]['podSelector']['matchLabels'], {'app': 'backend'})
-            self.assertEqual(len(peers), 1 if policy['metadata']['name'] == 'gugum-mysql-access' else 2)
+            self.assertEqual(len(peers), 1 if policy['metadata']['name'] == 'gugum-postgres-access' else 2)
         silo = next(p for p in policies if p['metadata']['name'] == 'gugum-silo-access')
         self.assertEqual(silo['spec']['ingress'][0]['from'][1]['podSelector']['matchLabels'], {'app': 'frontend'})
         for job in (p for p in rendered if p['kind'] == 'Job'):
@@ -226,9 +226,9 @@ class GatewayChartTest(unittest.TestCase):
                                  '-f', str(CHART / 'values-pi.yaml')], check=True, capture_output=True, text=True).stdout
         policies = {r['metadata']['name']: r for r in yaml.safe_load_all(output)
                     if r and r['kind'] == 'NetworkPolicy'}
-        mysql = policies['mysql-clients']['spec']['ingress'][0]['from']
+        postgres = policies['postgres-clients']['spec']['ingress'][0]['from']
         silo = policies['silo-clients']['spec']['ingress'][0]['from']
-        self.assertEqual(mysql, [{'podSelector': {'matchLabels': {'home-platform.hehmde.dev/mysql-client': 'true'}}}])
+        self.assertEqual(postgres, [{'podSelector': {'matchLabels': {'home-platform.hehmde.dev/postgres-client': 'true'}}}])
         self.assertTrue(all('podSelector' in peer for peer in silo))
         self.assertIn({'podSelector': {'matchLabels': {'home-platform.hehmde.dev/silo-client': 'true'}}}, silo)
         self.assertTrue(all(peer['podSelector']['matchLabels'] == {'app.kubernetes.io/name': 'traefik'}

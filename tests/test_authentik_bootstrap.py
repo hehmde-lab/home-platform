@@ -34,13 +34,12 @@ class AuthentikBootstrapSafetyTests(unittest.TestCase):
         self.assertEqual(base64.b64encode(actual).decode(), digest)
         self.assertGreaterEqual(len(values['secret-key']), 64)
         self.assertGreaterEqual(len(values['postgres-password']), 64)
-    def test_retained_data_blocks_credential_regeneration(self):
-        with tempfile.TemporaryDirectory() as data:
-            Path(data, 'pgdata').mkdir()
-            with patch.object(bootstrap, 'request') as request:
-                with self.assertRaisesRegex(RuntimeError, 'Retained authentik data'):
-                    bootstrap.generate_secret(data)
-                request.assert_not_called()
+    def test_missing_secret_does_not_replace_existing_identity(self):
+        with patch.object(bootstrap, 'request', side_effect=[None, {'data': {'administratorSubject': 'existing'}}]), \
+             patch.object(bootstrap, 'generate_secret') as generate:
+            with self.assertRaisesRegex(RuntimeError, 'restore credentials'):
+                bootstrap.credentials(None)
+            generate.assert_not_called()
     def test_existing_credentials_are_reused(self):
         secret = {'data': {key: base64.b64encode(value.encode()).decode() for key, value in
                            {'postgres-password': 'existing-db', 'secret-key': 'existing-key', 'bootstrap-password-hash': 'existing-hash'}.items()}}

@@ -16,14 +16,14 @@ class AuthentikWorkloadTest(unittest.TestCase):
                                 check=True, capture_output=True, text=True)
         resources = [item for item in yaml.safe_load_all(result.stdout) if item]
         resource = lambda kind, name: next(r for r in resources if r['kind'] == kind and r['metadata']['name'] == name)
-        self.assertEqual(resource('PersistentVolume', 'platform-authentik-postgres')['spec']['persistentVolumeReclaimPolicy'], 'Retain')
-        for name in ('platform-authentik-server', 'platform-authentik-worker', 'platform-authentik-postgres'):
+        self.assertEqual(resource('PersistentVolume', 'platform-postgres-data')['spec']['persistentVolumeReclaimPolicy'], 'Retain')
+        for name in ('platform-authentik-server', 'platform-authentik-worker', 'postgres'):
             spec = resource('Deployment', name)['spec']['template']['spec']
             self.assertFalse(spec['automountServiceAccountToken'])
             self.assertFalse(spec['containers'][0]['securityContext']['allowPrivilegeEscalation'])
-        policy = resource('NetworkPolicy', 'platform-authentik-postgres')['spec']
-        self.assertEqual(policy['policyTypes'], ['Ingress', 'Egress'])
-        self.assertEqual(policy['egress'], [])
+        policy = resource('NetworkPolicy', 'postgres-clients')['spec']
+        self.assertEqual(policy['policyTypes'], ['Ingress'])
+        self.assertEqual(len([r for r in resources if r['kind'] == 'Deployment' and r['metadata']['name'] == 'postgres']), 1)
         self.assertFalse(any(r['kind'] == 'Ingress' and 'authentik' in r['metadata']['name'] for r in resources))
         server_pod = resource('Deployment', 'platform-authentik-server')['spec']['template']['spec']
         self.assertEqual([container['name'] for container in server_pod['containers']], ['authentik'])
@@ -83,7 +83,7 @@ class AuthentikWorkloadTest(unittest.TestCase):
         self.assertEqual(network['policyTypes'], ['Ingress', 'Egress'])
         self.assertEqual(network['ingress'], [])
         self.assertEqual(network['egress'][2]['to'][0]['ipBlock']['cidr'], '10.43.0.1/32')
-        self.assertTrue(next(v for v in job['volumes'] if v['name'] == 'data')['persistentVolumeClaim']['readOnly'])
+        self.assertFalse(any(v['name'] == 'data' for v in job['volumes']))
         worker = resource('Deployment', 'platform-authentik-worker')['spec']['template']['spec']['containers'][0]
         env = {entry['name']: entry for entry in worker['env']}
         self.assertFalse(env['AUTHENTIK_BOOTSTRAP_PASSWORD_HASH']['valueFrom']['secretKeyRef']['optional'])

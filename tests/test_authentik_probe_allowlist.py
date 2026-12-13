@@ -34,7 +34,7 @@ class ProbeAllowlistTests(unittest.TestCase):
 
     def test_wrong_namespace_fails_closed(self):
         filtered = [o for o in self.objects if o['kind'] not in ('StorageClass', 'PersistentVolume', 'PersistentVolumeClaim')
-                    and (o['metadata']['name'].startswith('platform-authentik') or o['metadata']['name'] == 'platform-protect-bootstrap')]
+                    and (o['metadata']['name'].startswith('platform-authentik') or o['metadata']['name'] in ('platform-protect-bootstrap', 'postgres', 'postgres-clients'))]
         self.validate(filtered)
         selected = next(o for o in filtered if o['kind'] == 'ServiceAccount')
         selected['metadata']['namespace'] = 'default'

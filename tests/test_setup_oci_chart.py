@@ -17,7 +17,7 @@ class SetupOciTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         (self.root / 'bin').mkdir()
         (self.root / 'scripts').mkdir()
-        (self.root / 'data/mysql').mkdir(parents=True)
+        (self.root / 'data/postgres').mkdir(parents=True)
         (self.root / 'data/silo').mkdir(parents=True)
         (self.root / 'data/authentik-postgres').mkdir(parents=True)
         self.kubeconfig = self.root / 'kubeconfig'

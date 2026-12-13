@@ -4,75 +4,6 @@
 {{- $baseUrl := required "identity.authentik.baseUrl must be the HTTPS gateway origin" $id.baseUrl }}
 {{- if not (regexMatch `^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?$` $baseUrl) }}{{ fail "identity.authentik.baseUrl must be an HTTPS origin without a path" }}{{ end }}
 {{- if and $id.smtp.host (not $id.smtp.useSsl) }}{{ fail "identity.authentik.smtp requires implicit TLS" }}{{ end }}
-apiVersion: v1
-kind: PersistentVolume
-metadata:
-  name: platform-authentik-postgres
-spec:
-  capacity: { storage: {{ $id.storage.size }} }
-  accessModes: [ReadWriteOnce]
-  persistentVolumeReclaimPolicy: Retain
-  storageClassName: {{ .Values.storage.class.name }}
-  local: { path: {{ $id.storage.path | quote }} }
-  nodeAffinity:
-    required:
-      nodeSelectorTerms:
-        - matchExpressions:
-            - key: home-platform/storage
-              operator: In
-              values: ["true"]
----
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata: { name: platform-authentik-postgres, namespace: {{ .Release.Namespace }} }
-spec:
-  accessModes: [ReadWriteOnce]
-  volumeName: platform-authentik-postgres
-  storageClassName: {{ .Values.storage.class.name }}
-  resources: { requests: { storage: {{ $id.storage.size }} } }
----
-apiVersion: apps/v1
-kind: Deployment
-metadata: { name: platform-authentik-postgres, namespace: {{ .Release.Namespace }} }
-spec:
-  replicas: 1
-  strategy: { type: Recreate }
-  selector: { matchLabels: { app: platform-authentik-postgres } }
-  template:
-    metadata: { labels: { app: platform-authentik-postgres } }
-    spec:
-      automountServiceAccountToken: false
-      securityContext: { fsGroup: 999 }
-      containers:
-        - name: postgres
-          image: {{ $id.postgresImage | quote }}
-          env:
-            - { name: POSTGRES_DB, value: authentik }
-            - { name: POSTGRES_USER, value: authentik }
-            - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
-            - name: POSTGRES_PASSWORD
-              valueFrom: { secretKeyRef: { name: {{ $id.credentialsSecret }}, key: postgres-password } }
-          ports: [{ name: postgres, containerPort: 5432 }]
-          volumeMounts: [{ name: data, mountPath: /var/lib/postgresql/data }]
-          readinessProbe: { exec: { command: [pg_isready, -U, authentik, -d, authentik] }, periodSeconds: 10 }
-          securityContext:
-            runAsNonRoot: true
-            runAsUser: 999
-            allowPrivilegeEscalation: false
-            capabilities: { drop: [ALL] }
-            seccompProfile: { type: RuntimeDefault }
-          resources:
-            requests: { cpu: 100m, memory: 256Mi }
-            limits: { memory: 1Gi }
-      volumes: [{ name: data, persistentVolumeClaim: { claimName: platform-authentik-postgres } }]
----
-apiVersion: v1
-kind: Service
-metadata: { name: platform-authentik-postgres, namespace: {{ .Release.Namespace }} }
-spec:
-  selector: { app: platform-authentik-postgres }
-  ports: [{ name: postgres, port: 5432, targetPort: postgres }]
----
 {{- range $component := list "server" "worker" }}
 apiVersion: apps/v1
 kind: Deployment
@@ -89,7 +20,7 @@ spec:
           image: {{ $id.image | quote }}
           args: [{{ $component }}]
           env:
-            - { name: AUTHENTIK_POSTGRESQL__HOST, value: platform-authentik-postgres }
+            - { name: AUTHENTIK_POSTGRESQL__HOST, value: postgres }
             - { name: AUTHENTIK_POSTGRESQL__NAME, value: authentik }
             - { name: AUTHENTIK_POSTGRESQL__USER, value: authentik }
             - { name: AUTHENTIK_WEB__BASE_URL, value: {{ $baseUrl | quote }} }

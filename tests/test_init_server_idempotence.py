@@ -14,7 +14,7 @@ class InitServerTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
-        for directory in ('bin', 'scripts', 'etc-k3s', 'data/mysql', 'data/silo', 'data/authentik-postgres'):
+        for directory in ('bin', 'scripts', 'etc-k3s', 'data/postgres', 'data/silo', 'data/authentik-postgres'):
             (self.root / directory).mkdir(parents=True, exist_ok=True)
         (self.root / 'etc-k3s/k3s.yaml').touch()
         shutil.copy(ROOT / 'scripts/k3s-encryption-check.sh', self.root / 'scripts')
@@ -39,6 +39,9 @@ class InitServerTests(unittest.TestCase):
         script = (ROOT / 'scripts/init-server.sh').read_text(encoding='utf8')
         script = script.replace('[[ $EUID -eq 0 ]]', 'true').replace('[[ -r /etc/os-release ]]', 'true')
         script = script.replace('. /etc/os-release', 'ID=debian; VERSION_ID=13')
+        # Windows cannot apply Linux numeric ownership to the isolated fixture.
+        if os.name == 'nt':
+            script = script.replace('install -d -m 0700 -o 999 -g 999', 'mkdir -p')
         for source, dest in [('/usr/local/bin/k3s-uninstall.sh', self.uninstaller),
                              ('/var/lib/platform', self.root / 'data'),
                              ('/root/home-platform-credentials', self.root / 'credentials'),
@@ -64,10 +67,10 @@ class InitServerTests(unittest.TestCase):
                                self.script.as_posix(), *args], capture_output=True, text=True, env=env)
 
     def test_existing_compatible_cluster_is_reused_and_missing_directory_recreated(self):
-        shutil.rmtree(self.root / 'data/mysql')
+        shutil.rmtree(self.root / 'data/postgres')
         result = self.run_init()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertTrue((self.root / 'data/mysql').is_dir())
+        self.assertTrue((self.root / 'data/postgres').is_dir())
         self.assertEqual((self.root / 'trace').read_text().splitlines(), ['kubectl'] * 4)
 
     def test_incompatible_version_or_encryption_fail_before_changes(self):
@@ -94,7 +97,7 @@ class InitServerTests(unittest.TestCase):
         self.assertIn('K3s data or configuration exists', result.stderr)
 
     def test_erase_rejects_mount_and_only_runs_uninstaller_when_explicit(self):
-        result = self.run_init('--erase', TEST_MOUNT=(self.root / 'data/mysql').as_posix())
+        result = self.run_init('--erase', TEST_MOUNT=(self.root / 'data/postgres').as_posix())
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('Refusing mounted storage', result.stderr)
         self.assertFalse((self.root / 'trace').exists())
@@ -103,9 +106,9 @@ class InitServerTests(unittest.TestCase):
         self.assertEqual((self.root / 'trace').read_text().splitlines(), ['uninstall'])
 
     def test_erase_rejects_symlink(self):
-        shutil.rmtree(self.root / 'data/mysql')
+        shutil.rmtree(self.root / 'data/postgres')
         try:
-            (self.root / 'data/mysql').symlink_to(self.root, target_is_directory=True)
+            (self.root / 'data/postgres').symlink_to(self.root, target_is_directory=True)
         except OSError:
             self.skipTest('Creating symlinks is unavailable')
         result = self.run_init('--erase')
@@ -115,7 +118,7 @@ class InitServerTests(unittest.TestCase):
 
     def test_incomplete_uninstall_preserves_platform_data(self):
         self.uninstaller.write_text('#!/usr/bin/env bash\nexit 0\n', encoding='utf8')
-        marker = self.root / 'data/mysql/preserved'
+        marker = self.root / 'data/postgres/preserved'
         marker.touch()
         result = self.run_init('--erase')
         self.assertNotEqual(result.returncode, 0)

@@ -10,27 +10,30 @@ spec:
   podSelector: {}
   policyTypes: [Ingress]
 {{- end }}
-{{- if .Values.mysql.enabled }}
+{{- if .Values.postgres.enabled }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: mysql-clients
+  name: postgres-clients
   namespace: {{ include "home-platform.namespace" . }}
   labels: {{- include "home-platform.labels" . | nindent 4 }}
 spec:
-  podSelector: { matchLabels: { app.kubernetes.io/name: {{ .Values.mysql.name }} } }
+  podSelector: { matchLabels: { app.kubernetes.io/name: {{ .Values.postgres.name }} } }
   policyTypes: [Ingress]
   ingress:
     - from:
-        - podSelector: { matchLabels: { home-platform.hehmde.dev/mysql-client: "true" } }
+        - podSelector: { matchLabels: { home-platform.hehmde.dev/postgres-client: "true" } }
         {{- if and .Values.authorization.enabled (not .Values.identity.authentik.enabled) }}
         - podSelector: { matchLabels: { app: platform-authelia } }
         {{- end }}
-        {{- range .Values.networkPolicy.mysqlClientNamespaces }}
+        {{- if .Values.identity.authentik.enabled }}
+        - podSelector: { matchExpressions: [{ key: app, operator: In, values: [platform-authentik-server, platform-authentik-worker, platform-authentik-bootstrap, platform-authentik-database] }] }
+        {{- end }}
+        {{- range .Values.networkPolicy.postgresClientNamespaces }}
         - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ . }} } }
         {{- end }}
-      ports: [{ protocol: TCP, port: {{ .Values.mysql.service.port }} }]
+      ports: [{ protocol: TCP, port: {{ .Values.postgres.service.port }} }]
 {{- end }}
 {{- if .Values.silo.enabled }}
 ---

@@ -66,7 +66,7 @@ chart_source=$(awk '/^appVersion:/ {gsub(/"/, "", $2); print $2; exit}' <<<"$cha
 echo "Using platform chart version $chart_version from commit $chart_source."
 
 verify_platform() {
-  kubectl -n platform rollout status deployment/mysql --timeout=5m
+  kubectl -n platform rollout status deployment/postgres --timeout=5m
   kubectl -n platform rollout status deployment/silo --timeout=5m
   for ((attempt=0; attempt<120; attempt++)); do
     [[ -n $(kubectl -n tailscale get deployment operator --ignore-not-found -o name) ]] && break
@@ -85,7 +85,7 @@ if [[ -z $marker ]]; then
     echo 'An existing Home Platform release was found; use the documented upgrade procedure.' >&2
     exit 1
   fi
-  for pv in platform-mysql-data platform-silo-data; do
+  for pv in platform-postgres-data platform-silo-data; do
     if [[ -n $(kubectl get pv "$pv" --ignore-not-found -o name) ]]; then
       echo "Existing volume $pv requires the documented recovery procedure." >&2
       exit 1
@@ -121,9 +121,6 @@ if [[ -n ${initialize_identity:-} ]]; then
     y|Y|yes|YES)
       read -r -p 'Future HTTPS gateway origin (for example https://platform.example.ts.net): ' identity_origin
       [[ $identity_origin =~ ^https://[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]{1,5})?$ ]] || { echo 'Enter an HTTPS origin without a path.' >&2; exit 1; }
-      identity_data=/var/lib/platform/authentik-postgres
-      [[ -d /var/lib/platform && ! -L /var/lib/platform && ! -L $identity_data ]] || { echo 'Platform storage is missing or unsafe.' >&2; exit 1; }
-      if [[ ! -d $identity_data ]]; then install -d -m 0700 -o 999 -g 999 "$identity_data"; fi
       identity_args=(--set identity.authentik.enabled=true --set identity.authentik.bootstrap.automated=true --set-string "identity.authentik.baseUrl=$identity_origin")
       identity_enabled=true ;;
     n|N|no|NO) ;;
@@ -173,7 +170,7 @@ ensure_secret() {
   done
   kubectl -n platform create secret generic "$secret" "${args[@]}" >/dev/null
 }
-ensure_secret platform-mysql-admin /var/lib/platform/mysql MYSQL_ROOT_PASSWORD
+ensure_secret platform-postgres-admin /var/lib/platform/postgres POSTGRES_PASSWORD
 ensure_secret platform-silo-admin /var/lib/platform/silo MINIO_ROOT_USER MINIO_ROOT_PASSWORD
 
 python3 "$SCRIPT_DIR/tailscale-bootstrap.py"

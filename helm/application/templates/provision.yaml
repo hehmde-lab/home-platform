@@ -7,7 +7,6 @@
 {{- if $g.database.enabled }}
 {{- if not (regexMatch "^[a-zA-Z0-9_]{1,32}$" (required "database.name required" $g.database.name)) }}{{ fail "invalid database.name" }}{{ end }}
 {{- if not (regexMatch "^[a-zA-Z0-9_]{1,32}$" (required "database.username required" $g.database.username)) }}{{ fail "invalid database.username" }}{{ end }}
-{{- if not (regexMatch "^[a-zA-Z0-9_]+$" (required "database.collation required" $g.database.collation)) }}{{ fail "invalid database.collation" }}{{ end }}
 {{- end }}
 {{- if $g.media.enabled }}
 {{- if not (regexMatch "^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$" (required "media.bucket required" $g.media.bucket)) }}{{ fail "invalid media.bucket" }}{{ end }}
@@ -16,7 +15,7 @@
 {{- end }}
 {{- if ne $g.namespace .Release.Namespace }}{{ fail "infrastructure.namespace must equal the release namespace" }}{{ end }}
 {{- $pn := .Values.platform.namespace }}
-{{- $mysqlHost := printf "%s.%s.svc.cluster.local" .Values.mysql.name $pn }}
+{{- $postgresHost := printf "%s.%s.svc.cluster.local" .Values.postgres.name $pn }}
 {{- $siloEndpoint := printf "http://%s.%s.svc.cluster.local:%v" .Values.silo.name $pn .Values.silo.service.s3Port }}
 apiVersion: v1
 kind: ServiceAccount
@@ -71,9 +70,9 @@ spec:
             - |
               if kubectl get secret "$TARGET_SECRET_NAME" -n "$TARGET_NAMESPACE" >/dev/null 2>&1; then
                 {{- if $g.database.enabled }}
-                actual_username="$(kubectl get secret "$TARGET_SECRET_NAME" -n "$TARGET_NAMESPACE" -o jsonpath='{.data.MYSQL_USERNAME}' | base64 -d)"
-                test "$actual_username" = "$MYSQL_USERNAME" || { echo 'Existing Secret has missing or mismatched MYSQL_USERNAME' >&2; exit 1; }
-                test -n "$(kubectl get secret "$TARGET_SECRET_NAME" -n "$TARGET_NAMESPACE" -o jsonpath='{.data.MYSQL_PASSWORD}')" || { echo 'Existing Secret lacks MYSQL_PASSWORD' >&2; exit 1; }
+                actual_username="$(kubectl get secret "$TARGET_SECRET_NAME" -n "$TARGET_NAMESPACE" -o jsonpath='{.data.POSTGRES_USERNAME}' | base64 -d)"
+                test "$actual_username" = "$POSTGRES_USERNAME" || { echo 'Existing Secret has missing or mismatched POSTGRES_USERNAME' >&2; exit 1; }
+                test -n "$(kubectl get secret "$TARGET_SECRET_NAME" -n "$TARGET_NAMESPACE" -o jsonpath='{.data.POSTGRES_PASSWORD}')" || { echo 'Existing Secret lacks POSTGRES_PASSWORD' >&2; exit 1; }
                 {{- end }}
                 {{- if $g.media.enabled }}
                 test -n "$(kubectl get secret "$TARGET_SECRET_NAME" -n "$TARGET_NAMESPACE" -o jsonpath='{.data.SILO_ACCESS_KEY}')" || { echo 'Existing Secret lacks SILO_ACCESS_KEY' >&2; exit 1; }
@@ -83,18 +82,18 @@ spec:
               fi
               umask 077; d="$(mktemp -d)"; trap 'rm -rf "$d"' EXIT
               {{- if $g.database.enabled }}
-              tr -dc 'A-Za-z0-9' </dev/urandom | head -c 40 >"$d/MYSQL_PASSWORD"
+              tr -dc 'A-Za-z0-9' </dev/urandom | head -c 40 >"$d/POSTGRES_PASSWORD"
               {{- end }}
               {{- if $g.media.enabled }}
               tr -dc 'A-Za-z0-9' </dev/urandom | head -c 20 >"$d/SILO_ACCESS_KEY"
               tr -dc 'A-Za-z0-9' </dev/urandom | head -c 40 >"$d/SILO_SECRET_KEY"
               {{- end }}
-              kubectl create secret generic "$TARGET_SECRET_NAME" -n "$TARGET_NAMESPACE" {{ if $g.database.enabled }}--from-literal=MYSQL_USERNAME="$MYSQL_USERNAME" --from-file=MYSQL_PASSWORD="$d/MYSQL_PASSWORD"{{ end }} {{ if $g.media.enabled }}--from-file=SILO_ACCESS_KEY="$d/SILO_ACCESS_KEY" --from-file=SILO_SECRET_KEY="$d/SILO_SECRET_KEY"{{ end }}
+              kubectl create secret generic "$TARGET_SECRET_NAME" -n "$TARGET_NAMESPACE" {{ if $g.database.enabled }}--from-literal=POSTGRES_USERNAME="$POSTGRES_USERNAME" --from-file=POSTGRES_PASSWORD="$d/POSTGRES_PASSWORD"{{ end }} {{ if $g.media.enabled }}--from-file=SILO_ACCESS_KEY="$d/SILO_ACCESS_KEY" --from-file=SILO_SECRET_KEY="$d/SILO_SECRET_KEY"{{ end }}
           env:
             - { name: TARGET_NAMESPACE, value: {{ $g.namespace | quote }} }
             - { name: TARGET_SECRET_NAME, value: {{ $g.credentialsSecretName | quote }} }
             {{- if $g.database.enabled }}
-            - { name: MYSQL_USERNAME, value: {{ $g.database.username | quote }} }
+            - { name: POSTGRES_USERNAME, value: {{ $g.database.username | quote }} }
             {{- end }}
 {{- end }}
 {{- if $g.media.enabled }}
@@ -113,12 +112,12 @@ data:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: {{ $g.name }}-mysql-{{ .Release.Revision }}
+  name: {{ $g.name }}-postgres-{{ .Release.Revision }}
   namespace: {{ $pn }}
 spec:
   backoffLimit: 12
   template:
-    metadata: { labels: { home-platform.hehmde.dev/mysql-client: "true" } }
+    metadata: { labels: { home-platform.hehmde.dev/postgres-client: "true" } }
     spec:
       serviceAccountName: {{ $g.provisionerServiceAccountName }}
       {{- with .Values.platform.imagePullSecrets }}
@@ -131,37 +130,45 @@ spec:
           image: {{ if hasPrefix "sha256:" .Values.tooling.kubectlImage.tag }}{{ printf "%s@%s" .Values.tooling.kubectlImage.repository .Values.tooling.kubectlImage.tag | quote }}{{ else }}{{ printf "%s:%s" .Values.tooling.kubectlImage.repository .Values.tooling.kubectlImage.tag | quote }}{{ end }}
           imagePullPolicy: {{ .Values.tooling.kubectlImage.pullPolicy | default "IfNotPresent" }}
           command: ["/bin/sh", "-ec"]
-          args: ["until kubectl get secret $TARGET_SECRET_NAME -n $TARGET_NAMESPACE >/dev/null 2>&1; do sleep 2; done; actual=$(kubectl get secret $TARGET_SECRET_NAME -n $TARGET_NAMESPACE -o jsonpath='{.data.MYSQL_USERNAME}' | base64 -d); test \"$actual\" = \"$MYSQL_USERNAME\"; kubectl get secret $TARGET_SECRET_NAME -n $TARGET_NAMESPACE -o jsonpath='{.data.MYSQL_PASSWORD}' | base64 -d >/credentials/MYSQL_PASSWORD; test -s /credentials/MYSQL_PASSWORD"]
+          args: ["until kubectl get secret $TARGET_SECRET_NAME -n $TARGET_NAMESPACE >/dev/null 2>&1; do sleep 2; done; actual=$(kubectl get secret $TARGET_SECRET_NAME -n $TARGET_NAMESPACE -o jsonpath='{.data.POSTGRES_USERNAME}' | base64 -d); test \"$actual\" = \"$POSTGRES_USERNAME\"; kubectl get secret $TARGET_SECRET_NAME -n $TARGET_NAMESPACE -o jsonpath='{.data.POSTGRES_PASSWORD}' | base64 -d >/credentials/POSTGRES_PASSWORD; test -s /credentials/POSTGRES_PASSWORD"]
           env:
             - { name: TARGET_NAMESPACE, value: {{ $g.namespace | quote }} }
             - { name: TARGET_SECRET_NAME, value: {{ $g.credentialsSecretName | quote }} }
-            - { name: MYSQL_USERNAME, value: {{ $g.database.username | quote }} }
+            - { name: POSTGRES_USERNAME, value: {{ $g.database.username | quote }} }
           volumeMounts: [{ name: credentials, mountPath: /credentials }]
       containers:
         - name: provision
           securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [NET_RAW] } }
-          image: "{{ .Values.mysql.image.repository }}:{{ .Values.mysql.image.tag }}"
+          image: {{ .Values.postgres.image | quote }}
           command: ["/bin/sh", "-ec"]
           args:
             - |
-              until mysqladmin ping -h"$MYSQL_HOST" --port="$MYSQL_PORT" --silent; do sleep 2; done
-              password="$(cat /credentials/MYSQL_PASSWORD)"
+              until pg_isready -h "$PGHOST" -p "$PGPORT" -U postgres; do sleep 2; done
+              password="$(cat /credentials/POSTGRES_PASSWORD)"
               case "$password" in ''|*[!A-Za-z0-9]*) echo 'Unsupported database password format' >&2; exit 1;; esac
-              mysql -h"$MYSQL_HOST" --port="$MYSQL_PORT" -uroot -p"$MYSQL_ROOT_PASSWORD" <<SQL
-              CREATE DATABASE IF NOT EXISTS \`$DATABASE\` CHARACTER SET utf8mb4 COLLATE $COLLATION;
-              CREATE USER IF NOT EXISTS '$USERNAME'@'%' IDENTIFIED BY '$password';
-              ALTER USER '$USERNAME'@'%' IDENTIFIED BY '$password';
-              GRANT ALL PRIVILEGES ON \`$DATABASE\`.* TO '$USERNAME'@'%'; FLUSH PRIVILEGES;
+              export PGPASSWORD="$POSTGRES_ADMIN_PASSWORD"
+              export DB_ROLE_PASSWORD="$password"
+              psql -v ON_ERROR_STOP=1 -U postgres -d postgres -v username="$USERNAME" -v database="$DATABASE" <<'SQL'
+              \getenv password DB_ROLE_PASSWORD
+              SELECT format('CREATE ROLE %I LOGIN PASSWORD %L', :'username', :'password') WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'username') \gexec
+              SELECT 1 / CASE WHEN rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member = pg_roles.oid) THEN 1 ELSE 0 END FROM pg_roles WHERE rolname = :'username';
+              SELECT 1 / CASE WHEN NOT EXISTS (SELECT FROM pg_database WHERE pg_get_userbyid(datdba) = :'username' AND datname <> :'database') THEN 1 ELSE 0 END;
+              SELECT format('CREATE DATABASE %I OWNER %I', :'database', :'username') WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = :'database') \gexec
+              SELECT 1 / CASE WHEN pg_get_userbyid(datdba) = :'username' THEN 1 ELSE 0 END FROM pg_database WHERE datname = :'database';
+              SELECT format('REVOKE CONNECT ON DATABASE %I FROM PUBLIC', :'database') \gexec
+              SELECT format('GRANT CONNECT ON DATABASE %I TO %I', :'database', :'username') \gexec
+              REVOKE CONNECT ON DATABASE postgres FROM PUBLIC;
+              REVOKE CONNECT ON DATABASE template1 FROM PUBLIC;
               SQL
+              PGPASSWORD="$password" psql -v ON_ERROR_STOP=1 -U "$USERNAME" -d "$DATABASE" -c 'SELECT 1' >/dev/null
           env:
-            - { name: MYSQL_HOST, value: {{ $mysqlHost | quote }} }
-            - { name: MYSQL_PORT, value: {{ .Values.mysql.service.port | quote }} }
+            - { name: PGHOST, value: {{ $postgresHost | quote }} }
+            - { name: PGPORT, value: {{ .Values.postgres.service.port | quote }} }
             - { name: DATABASE, value: {{ $g.database.name | quote }} }
             - { name: USERNAME, value: {{ $g.database.username | quote }} }
-            - { name: COLLATION, value: {{ $g.database.collation | quote }} }
-            - name: MYSQL_ROOT_PASSWORD
+            - name: POSTGRES_ADMIN_PASSWORD
               valueFrom:
-                secretKeyRef: { name: {{ .Values.mysql.adminSecret.name }}, key: {{ .Values.mysql.adminSecret.rootPasswordKey }} }
+                secretKeyRef: { name: {{ .Values.postgres.adminSecret.name }}, key: {{ .Values.postgres.adminSecret.passwordKey }} }
           volumeMounts: [{ name: credentials, mountPath: /credentials, readOnly: true }]
       volumes: [{ name: credentials, emptyDir: { medium: Memory } }]
 {{- end }}

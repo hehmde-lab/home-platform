@@ -1,45 +1,42 @@
 {{- if and .Values.authorization.enabled (not .Values.identity.authentik.enabled) }}
-{{- $context := dict "Values" .Values.authorization "Release" .Release "Chart" .Chart "Capabilities" .Capabilities }}
-{{- with $context }}
-{{- include "authorization.validate" . }}
 apiVersion: batch/v1
 kind: Job
-metadata:
-  name: platform-authelia-database-{{ .Release.Revision }}
-  namespace: {{ .Release.Namespace }}
+metadata: { name: platform-authelia-database-{{ .Release.Revision }}, namespace: {{ .Release.Namespace }} }
 spec:
   backoffLimit: 12
   template:
-    metadata: { labels: { home-platform.hehmde.dev/mysql-client: "true" } }
+    metadata: { labels: { home-platform.hehmde.dev/postgres-client: "true" } }
     spec:
       restartPolicy: OnFailure
       automountServiceAccountToken: false
       containers:
         - name: provision
-          image: {{ .Values.mysql.image | quote }}
+          image: {{ .Values.postgres.image | quote }}
           command: [/bin/sh, -ec]
           args:
             - |
-              password="$(cat /credentials/mysql_password)"
-              case "$password" in ''|*[!A-Za-z0-9]*) echo 'MySQL password must be alphanumeric' >&2; exit 1;; esac
-              mysql -h mysql -uroot <<SQL
-              CREATE DATABASE IF NOT EXISTS \`authelia\` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
-              CREATE USER IF NOT EXISTS 'authelia'@'%' IDENTIFIED BY '$password';
-              ALTER USER 'authelia'@'%' IDENTIFIED BY '$password';
-              GRANT ALL PRIVILEGES ON \`authelia\`.* TO 'authelia'@'%';
+              until pg_isready -h postgres -U postgres; do sleep 2; done
+              password="$(cat /credentials/postgres_password)"
+              case "$password" in ''|*[!A-Za-z0-9]*) echo 'Unsupported database password format' >&2; exit 1;; esac
+              export PGHOST=postgres PGPASSWORD="$ADMIN_PASSWORD"
+              export DB_ROLE_PASSWORD="$password"
+              psql -v ON_ERROR_STOP=1 -U postgres -d postgres <<'SQL'
+              \getenv password DB_ROLE_PASSWORD
+              SELECT format('CREATE ROLE authelia LOGIN PASSWORD %L', :'password') WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'authelia') \gexec
+              SELECT 1 / CASE WHEN rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member = pg_roles.oid) THEN 1 ELSE 0 END FROM pg_roles WHERE rolname = 'authelia';
+              SELECT 1 / CASE WHEN NOT EXISTS (SELECT FROM pg_database WHERE pg_get_userbyid(datdba) = 'authelia' AND datname <> 'authelia') THEN 1 ELSE 0 END;
+              SELECT 'CREATE DATABASE authelia OWNER authelia' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'authelia') \gexec
+              SELECT 1 / CASE WHEN pg_get_userbyid(datdba) = 'authelia' THEN 1 ELSE 0 END FROM pg_database WHERE datname = 'authelia';
+              REVOKE CONNECT ON DATABASE authelia FROM PUBLIC;
+              GRANT CONNECT ON DATABASE authelia TO authelia;
+              REVOKE CONNECT ON DATABASE postgres FROM PUBLIC;
+              REVOKE CONNECT ON DATABASE template1 FROM PUBLIC;
               SQL
+              PGPASSWORD="$password" psql -v ON_ERROR_STOP=1 -U authelia -d authelia -c 'SELECT 1' >/dev/null
           env:
-            - name: MYSQL_PWD
-              valueFrom:
-                secretKeyRef: { name: {{ .Values.mysql.adminSecretName }}, key: MYSQL_ROOT_PASSWORD }
+            - name: ADMIN_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ .Values.postgres.adminSecret.name }}, key: {{ .Values.postgres.adminSecret.passwordKey }} } }
           volumeMounts: [{ name: credentials, mountPath: /credentials, readOnly: true }]
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities: { drop: [ALL] }
-            seccompProfile: { type: RuntimeDefault }
-      volumes:
-        - name: credentials
-          secret: { secretName: {{ .Values.authelia.secretsName }} }
-
-{{- end }}
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] }, seccompProfile: { type: RuntimeDefault } }
+      volumes: [{ name: credentials, secret: { secretName: {{ .Values.authorization.authelia.secretsName }} } }]
 {{- end }}

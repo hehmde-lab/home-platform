@@ -36,7 +36,7 @@ class EncryptionGateTests(unittest.TestCase):
         self.assertIn('--secrets-encryption --secrets-encryption-provider secretbox', INIT)
         self.assertLess(INIT.index('require_k3s_secretbox\n'), INIT.index('kubectl label node'))
         self.assertLess(SETUP.index('require_k3s_secretbox\n'), SETUP.index('kubectl create namespace'))
-        self.assertLess(SETUP.index('require_k3s_secretbox\n'), SETUP.index('ensure_secret platform-mysql-admin'))
+        self.assertLess(SETUP.index('require_k3s_secretbox\n'), SETUP.index('ensure_secret platform-postgres-admin'))
 
     def test_shell_syntax(self):
         for name in ('init-server.sh', 'setup-home-platform.sh', 'k3s-encryption-check.sh'):

@@ -12,11 +12,11 @@ tailscaleIngress: { enabled: false }
 platform: { namespace: platform, imagePullSecrets: [] }
 tooling:
   kubectlImage: { repository: ghcr.io/hehmde-lab/home-platform/kubectl, tag: latest, pullPolicy: Always }
-mysql:
-  name: mysql
-  image: { repository: mysql, tag: 8.0.46 }
-  service: { port: 3306 }
-  adminSecret: { name: platform-mysql-admin, rootPasswordKey: MYSQL_ROOT_PASSWORD }
+postgres:
+  name: postgres
+  image: postgres:17.11@sha256:f998bd5067cabb2b023800c6fbf04f24bd22fbb7f8430cfd8c8503a6c3834777
+  service: { port: 5432 }
+  adminSecret: { name: platform-postgres-admin, passwordKey: POSTGRES_PASSWORD }
 silo:
   name: silo
   service: { s3Port: 9000 }

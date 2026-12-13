@@ -28,7 +28,7 @@ cleanup() {
     done < "$work/objects"
   fi
   if [[ -n $namespace_uid ]]; then
-    pv=$(kubectl -n "$namespace" get pvc platform-authentik-postgres -o jsonpath='{.spec.volumeName}' 2>/dev/null || true)
+    pv=$(kubectl -n "$namespace" get pvc platform-postgres-data -o jsonpath='{.spec.volumeName}' 2>/dev/null || true)
     pv_namespace=''
     if [[ -n $pv ]]; then pv_namespace=$(kubectl get pv "$pv" -o jsonpath='{.spec.claimRef.namespace}' 2>/dev/null || true); fi
     current_uid=$(kubectl get namespace "$namespace" -o jsonpath='{.metadata.uid}' 2>/dev/null || true)
@@ -52,16 +52,16 @@ namespace_uid=$(printf '{"apiVersion":"v1","kind":"Namespace","metadata":{"name"
 [[ $namespace_uid =~ ^[0-9a-f-]{36}$ ]] || { echo "Cannot verify namespace: $namespace" >&2; exit 1; }
 export PROBE_NAMESPACE="$namespace" PROBE_SUFFIX="$suffix" PROBE_WORK="$work"
 python3 <<'PY'
-import base64,json,os,pathlib,subprocess,yaml
+import base64,json,os,pathlib,secrets,subprocess,yaml
 ns=os.environ['PROBE_NAMESPACE']; suffix=os.environ['PROBE_SUFFIX']; work=pathlib.Path(os.environ['PROBE_WORK'])
 objects=[o for o in yaml.safe_load_all(base64.b64decode(os.environ['PROBE_RENDER_B64'])) if o]
 allowed={
  ('ServiceAccount','platform-authentik-bootstrap'), ('Role','platform-authentik-bootstrap'),
  ('RoleBinding','platform-authentik-bootstrap'), ('ConfigMap','platform-authentik-blueprint'),
- ('ConfigMap','platform-authentik-bootstrap-code'), ('Job','platform-authentik-bootstrap-1'),
- *{('Deployment',n) for n in ('platform-authentik-postgres','platform-authentik-server','platform-authentik-worker')},
- *{('Service',n) for n in ('platform-authentik-postgres','platform-authentik')},
- *{('NetworkPolicy',n) for n in ('platform-authentik-postgres','platform-authentik-server','platform-authentik-worker','platform-authentik-bootstrap')},
+ ('ConfigMap','platform-authentik-bootstrap-code'), ('Job','platform-authentik-bootstrap-1'), ('Job','platform-authentik-database-1'),
+ *{('Deployment',n) for n in ('postgres','platform-authentik-server','platform-authentik-worker')},
+ *{('Service',n) for n in ('postgres','platform-authentik')},
+ *{('NetworkPolicy',n) for n in ('postgres-clients','platform-authentik-server','platform-authentik-worker','platform-authentik-bootstrap')},
  *{(kind,n) for kind in ('ValidatingAdmissionPolicy','ValidatingAdmissionPolicyBinding') for n in
    ('platform-authentik-bootstrap-restrict','platform-authentik-bootstrap-identity','platform-authentik-bootstrap-connect',
     'platform-authentik-bootstrap-rbac','platform-protect-bootstrap')},
@@ -109,7 +109,8 @@ for obj in objects:
                                         .replace("'platform-authentik-bootstrap-restrict'", repr(policy_names['platform-authentik-bootstrap-restrict']))
                                         .replace("'platform-protect-bootstrap'", repr(policy_names['platform-protect-bootstrap'])))
     resources.append(obj)
-resources.insert(0,{'apiVersion':'v1','kind':'PersistentVolumeClaim','metadata':{'name':'platform-authentik-postgres','namespace':ns},'spec':{'accessModes':['ReadWriteOnce'],'storageClassName':'local-path','resources':{'requests':{'storage':'1Gi'}}}})
+resources.insert(0,{'apiVersion':'v1','kind':'Secret','metadata':{'name':'platform-postgres-admin','namespace':ns},'stringData':{'POSTGRES_PASSWORD':secrets.token_hex(32)}})
+resources.insert(0,{'apiVersion':'v1','kind':'PersistentVolumeClaim','metadata':{'name':'platform-postgres-data','namespace':ns},'spec':{'accessModes':['ReadWriteOnce'],'storageClassName':'local-path','resources':{'requests':{'storage':'1Gi'}}}})
 resources.insert(0,{'apiVersion':'networking.k8s.io/v1','kind':'NetworkPolicy','metadata':{'name':'probe-ingress','namespace':ns},'spec':{'podSelector':{},'policyTypes':['Ingress'],'ingress':[{'from':[{'podSelector':{}}]}]}})
 (work/'resources.yaml').write_text(yaml.safe_dump_all(resources,sort_keys=False))
 # Apply individually and record exact UIDs immediately; bindings are removed first.
@@ -136,7 +137,7 @@ if ! wait_for_job; then
   sleep 90
   exit 1
 fi
-for name in platform-authentik-postgres platform-authentik-worker platform-authentik-server; do
+for name in postgres platform-authentik-worker platform-authentik-server; do
   kubectl -n "$namespace" rollout status "deployment/$name" --timeout=8m
 done
 secret_uid=$(kubectl -n "$namespace" get secret platform-authentik -o jsonpath='{.metadata.uid}')

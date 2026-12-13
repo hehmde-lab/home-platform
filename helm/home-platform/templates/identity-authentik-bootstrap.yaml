@@ -63,13 +63,10 @@ spec:
             seccompProfile: { type: RuntimeDefault }
           volumeMounts:
             - { name: code, mountPath: /bootstrap, readOnly: true }
-            - { name: data, mountPath: /authentik-data, readOnly: true }
           resources:
             requests: { cpu: 100m, memory: 256Mi }
             limits: { memory: 1Gi }
       volumes:
         - name: code
           configMap: { name: platform-authentik-bootstrap-code }
-        - name: data
-          persistentVolumeClaim: { claimName: platform-authentik-postgres, readOnly: true }
 {{- end }}

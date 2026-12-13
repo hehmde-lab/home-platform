@@ -10,9 +10,9 @@ nodes:
         hostPort: 8443
         protocol: TCP
     extraMounts:
-      # Replace with the absolute path to home-platform/local-storage/mysql.
-      - hostPath: C:/replace/with/absolute/path/to/home-platform/local-storage/mysql
-        containerPath: /var/lib/platform/mysql
+      # Replace with the absolute path to home-platform/local-storage/postgres.
+      - hostPath: C:/replace/with/absolute/path/to/home-platform/local-storage/postgres
+        containerPath: /var/lib/platform/postgres
       # Replace with the absolute path to home-platform/local-storage/silo.
       - hostPath: C:/replace/with/absolute/path/to/home-platform/local-storage/silo
         containerPath: /var/lib/platform/silo

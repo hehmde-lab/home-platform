@@ -8,7 +8,7 @@ provisioner: {{ .Values.storage.class.provisioner }}
 volumeBindingMode: {{ .Values.storage.class.volumeBindingMode }}
 reclaimPolicy: {{ .Values.storage.class.reclaimPolicy }}
 {{- end }}
-{{- range $component := list "mysql" "silo" }}
+{{- range $component := list "postgres" "silo" }}
 {{- $storage := index $.Values.storage $component }}
 {{- if $storage.persistentVolume.create }}
 ---

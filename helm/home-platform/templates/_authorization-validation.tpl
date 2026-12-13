@@ -22,8 +22,7 @@
 {{- if and .Values.identity.authentik.enabled (not .Values.identity.authentik.policyConfigured) -}}{{- fail "authentik gateway requires explicit policyConfigured acknowledgement after creating the application, provider, group binding and MFA policy" -}}{{- end -}}
 {{- if and .Values.identity.authentik.enabled (ne .Values.identity.authentik.baseUrl (printf "https://%s" .Values.authorization.authHost)) -}}{{- fail "identity.authentik.baseUrl must match the authorization authHost" -}}{{- end -}}
 {{- if ne .Release.Namespace (include "home-platform.namespace" .) -}}{{- fail "authorization requires the Helm release namespace to match platform.namespace.name" -}}{{- end -}}
-{{- if or (not .Values.mysql.enabled) (ne .Values.mysql.name "mysql") (ne (int .Values.mysql.service.port) 3306) -}}{{- fail "authorization requires the shared mysql service named mysql on port 3306" -}}{{- end -}}
+{{- if or (not .Values.postgres.enabled) (ne .Values.postgres.name "postgres") (ne (int .Values.postgres.service.port) 5432) -}}{{- fail "authorization requires the shared postgres service named postgres on port 5432" -}}{{- end -}}
 {{- if or (not .Values.silo.enabled) (ne .Values.silo.name "silo") (ne (int .Values.silo.service.s3Port) 9000) -}}{{- fail "authorization requires the shared silo service named silo on port 9000" -}}{{- end -}}
-{{- if or (ne .Values.mysql.adminSecret.name .Values.authorization.mysql.adminSecretName) (ne .Values.mysql.adminSecret.rootPasswordKey "MYSQL_ROOT_PASSWORD") -}}{{- fail "authorization mysql admin Secret and password key must match the shared mysql settings" -}}{{- end -}}
 {{- if not .Values.networkPolicy.enabled -}}{{- fail "authorization requires shared network policy enabled" -}}{{- end -}}
 {{- end -}}

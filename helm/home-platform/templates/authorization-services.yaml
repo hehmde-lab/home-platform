@@ -23,8 +23,8 @@ spec:
               value: /secrets/config/session_secret
             - name: AUTHELIA_STORAGE_ENCRYPTION_KEY_FILE
               value: /secrets/config/storage_encryption_key
-            - name: AUTHELIA_STORAGE_MYSQL_PASSWORD_FILE
-              value: /secrets/config/mysql_password
+            - name: AUTHELIA_STORAGE_POSTGRES_PASSWORD_FILE
+              value: /secrets/config/postgres_password
             - name: AUTHELIA_SESSION_REDIS_PASSWORD_FILE
               value: /secrets/config/redis_password
             - name: AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET_FILE

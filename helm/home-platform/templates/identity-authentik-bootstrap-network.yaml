@@ -29,7 +29,7 @@ spec:
   policyTypes: [Ingress, Egress]
   ingress: []
   egress:
-    - to: [{ podSelector: { matchLabels: { app: platform-authentik-postgres } } }]
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: postgres } } }]
       ports: [{ protocol: TCP, port: 5432 }]
     - to:
         - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }

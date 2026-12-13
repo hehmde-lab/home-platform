@@ -92,8 +92,6 @@ def decode(secret, key):
         raise RuntimeError('Existing authentik Secret is incomplete') from None
 
 def generate_secret(data_path):
-    if os.listdir(data_path):
-        raise RuntimeError('Retained authentik data exists but its Secret is missing; restore credentials')
     password = secrets.token_urlsafe(32)
     salt = secrets.token_hex(16)
     digest = hashlib.pbkdf2_hmac('sha256', password.encode(), salt.encode(), 1000000)
@@ -107,6 +105,8 @@ def generate_secret(data_path):
 def credentials(data_path):
     secret = request('GET', SECRET_PATH)
     if secret is None:
+        if request('GET', CONFIG_PATH) is not None:
+            raise RuntimeError('Existing platform identity has no authentik Secret; restore credentials')
         secret = generate_secret(data_path)
     if not secret:
         raise RuntimeError('Unable to create or read authentik Secret')
@@ -115,7 +115,7 @@ def credentials(data_path):
 
 def authentik_uid(db_password, secret_key):
     env = os.environ.copy()
-    env.update({'AUTHENTIK_POSTGRESQL__HOST': 'platform-authentik-postgres',
+    env.update({'AUTHENTIK_POSTGRESQL__HOST': 'postgres',
                 'AUTHENTIK_POSTGRESQL__NAME': 'authentik', 'AUTHENTIK_POSTGRESQL__USER': 'authentik',
                 'AUTHENTIK_POSTGRESQL__PASSWORD': db_password, 'AUTHENTIK_SECRET_KEY': secret_key})
     query = 'from authentik.core.models import User; print(User.objects.get(username="akadmin").uid)'
@@ -158,7 +158,7 @@ def configure_subject(uid, release):
 
 def main():
     verify_guards()
-    db_password, secret_key = credentials('/authentik-data')
+    db_password, secret_key = credentials(None)
     uid = authentik_uid(db_password, secret_key)
     configure_subject(uid, os.environ['HELM_RELEASE'])
     print('Authentik administrator bootstrap complete')
