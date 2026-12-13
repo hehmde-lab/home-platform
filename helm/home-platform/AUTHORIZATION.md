@@ -8,6 +8,7 @@ For applications using the convention-based gateway declaration, run
 `scripts/application-gateway-values.py <application-values> --release <application-release> --origin https://<application-host> [--auth-origin https://<auth-host>]`
 to generate scoped platform values. It derives component service names and ports,
 application paths, the signed-media endpoint, credential references and a blueprint;
+route paths default to `/<app>` and `/<app>/api`, with explicit route overrides allowed;
 it does not enable identity or authorization or acknowledge policy setup. It emits no
 application image-pull configuration. Use the exact Helm release and platform namespace, and pass `--namespace` when the
 application namespace differs from its release name,

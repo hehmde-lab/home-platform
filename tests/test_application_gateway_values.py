@@ -87,6 +87,22 @@ class GatewayValuesTest(unittest.TestCase):
             with self.subTest(origin=origin), self.assertRaises(ValueError):
                 gateway.transform(self.values, origin, "release")
 
+    def test_conventional_routes_and_application_config(self):
+        self.values["applicationConfig"] = {"enabled": True, "data": self.values.pop("configMaps")["contract"]}
+        self.values["gateway"]["media"].pop("configMap")
+        self.values["gateway"]["routes"]["ui"].pop("path")
+        self.values["gateway"]["routes"]["api"].pop("path")
+        auth = gateway.transform(self.values, "https://gateway.example.com", "release")["authorization"]
+        self.assertEqual((auth["protectedPrefix"], auth["apiPrefix"]), ("/example", "/example/api"))
+        self.assertEqual(auth["signedMedia"]["path"], "/media")
+        self.values["gateway"]["routes"]["ui"]["path"] = "/custom"
+        self.values["gateway"]["routes"]["api"]["path"] = "/custom/v2"
+        auth = gateway.transform(self.values, "https://gateway.example.com", "release")["authorization"]
+        self.assertEqual((auth["protectedPrefix"], auth["apiPrefix"]), ("/custom", "/custom/v2"))
+        self.values["applicationConfig"]["enabled"] = False
+        with self.assertRaisesRegex(ValueError, "applicationConfig.enabled"):
+            gateway.transform(self.values, "https://gateway.example.com", "release")
+
     def test_duplicate_yaml_keys_are_rejected(self):
         with self.assertRaisesRegex(ValueError, "duplicate YAML key"):
             yaml.load("gateway:\n  routes: {}\n  routes: {}\n", Loader=gateway.UniqueKeysLoader)

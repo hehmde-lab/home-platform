@@ -105,7 +105,19 @@ jobs:
                   continue
               context = path(build.get('context', f'./{name}'), 'context')
               dockerfile = path(build.get('dockerfile', f'./{name}/Dockerfile'), 'dockerfile')
-              image = component.get('image', {}).get('repository')
+              defaults = values.get('componentDefaults', {})
+              image_defaults = defaults.get('image', {}) if isinstance(defaults, dict) else None
+              image_values = component.get('image', {})
+              if not isinstance(image_defaults, dict) or not isinstance(image_values, dict):
+                  sys.exit(f'invalid image settings for {name}')
+              image = image_values.get('repository', image_defaults.get('repository'))
+              if not image:
+                  image_root, app_name = values.get('imageRepositoryRoot'), values.get('nameOverride')
+                  if not isinstance(image_root, str) or not re.fullmatch(r'[a-z0-9][a-z0-9.-]*(/[a-z0-9]+([._-][a-z0-9]+)*)*', image_root):
+                      sys.exit('invalid imageRepositoryRoot')
+                  if not isinstance(app_name, str) or not re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*', app_name):
+                      sys.exit('nameOverride is required for derived image repositories')
+                  image = f'{image_root}/{app_name}/{name}'
               expected = f"ghcr.io/{os.environ['REPOSITORY'].lower()}/{name}"
               if image != expected:
                   sys.exit(f'{name}: image.repository must be {expected}')

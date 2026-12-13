@@ -87,15 +87,16 @@ def transform(source, origin, release, platform_namespace="platform", auth_origi
     targets = {}
     for role in ("ui", "api"):
         route = mapping(routes[role], f"gateway.routes.{role}")
-        if set(route) != {"component", "path"}:
-            raise ValueError(f"gateway.routes.{role} requires only component and path")
+        if "component" not in route or set(route) - {"component", "path"}:
+            raise ValueError(f"gateway.routes.{role} requires component and optional path")
         component = dns(route["component"], f"{role} component")
         spec = mapping(components.get(component), f"component {component}")
         defaults = mapping(source.get("componentDefaults", {}), "componentDefaults")
         default_service = mapping(defaults.get("service", {}), "componentDefaults.service")
         component_service = mapping(spec.get("service", {}), f"component {component} service")
         service = {**default_service, **component_service}
-        targets[role] = (component, path(route["path"], f"{role} path"),
+        default_path = f"/{name}" if role == "ui" else f"/{name}/api"
+        targets[role] = (component, path(route.get("path", default_path), f"{role} path"),
                          port(service.get("port"), f"{role} service port"),
                          port(service.get("targetPort"), f"{role} target port"))
     ui, api = targets["ui"], targets["api"]
@@ -104,9 +105,17 @@ def transform(source, origin, release, platform_namespace="platform", auth_origi
     if ui[0] == api[0] or not api[1].startswith(ui[1] + "/") or ui[3] != api[3]:
         raise ValueError("routes require distinct components, nested API path and matching workload ports")
     media = mapping(gateway["media"], "gateway.media")
-    if set(media) != {"configMap", "prefixKey", "endpointKey"}:
-        raise ValueError("gateway.media requires configMap, prefixKey and endpointKey")
-    config = mapping(mapping(source.get("configMaps"), "configMaps").get(media["configMap"]), "media configMap")
+    if not {"prefixKey", "endpointKey"} <= set(media) or set(media) - {"configMap", "prefixKey", "endpointKey"}:
+        raise ValueError("gateway.media requires prefixKey and endpointKey and optional configMap")
+    conventional = mapping(source.get("applicationConfig", {}), "applicationConfig")
+    conventional_name = conventional.get("name") or f"{name}-platform-contract"
+    uses_conventional = conventional.get("enabled") is True and media.get("configMap", conventional_name) == conventional_name
+    if uses_conventional:
+        config = mapping(conventional.get("data"), "applicationConfig.data")
+    elif "configMap" in media:
+        config = mapping(mapping(source.get("configMaps"), "configMaps").get(media["configMap"]), "media configMap")
+    else:
+        raise ValueError("gateway.media without configMap requires applicationConfig.enabled")
     media_path = path(config.get(media["prefixKey"]), "media prefix")
     if media_path == ui[1] or media_path.startswith(ui[1] + "/"):
         raise ValueError("media prefix must be distinct from the protected route")

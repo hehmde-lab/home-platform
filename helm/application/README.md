@@ -19,6 +19,18 @@ conventions are enabled, a component environment `secretKeyRef` without a name u
 the restricted Secret; specify `name` to select another Secret. No secret values belong
 in chart values.
 
+With `imageRepositoryRoot`, components without an explicit `image.repository` use
+`<root>/<app>/<component>`. The root is a lowercase registry and optional namespace,
+without a URL scheme. Explicit component repositories override it. The publishing
+workflow still requires each computed repository to match its authorized destination.
+
+Enable `applicationConfig` to create `<app>-platform-contract` from its `data`; set
+`applicationConfig.name` to retain a different existing name. An unnamed component
+`envFrom.configMapRef` then references that ConfigMap. `mediaBucketKey` optionally
+inserts the actual effective media bucket into the chosen data key. It requires media
+to be enabled and rejects a duplicate key; override the bucket under infrastructure,
+not by adding a second value to the ConfigMap. Duplicate ConfigMap names fail.
+
 For either enabled service, specify either `clientPodSelectors` or `clientComponents`,
 not both. Each `clientComponents` entry must name an existing component and becomes a
 selector requiring both the application and component labels in the application

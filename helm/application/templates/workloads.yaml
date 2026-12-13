@@ -44,7 +44,13 @@ spec:
           {{- else }}
           securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [NET_RAW] }, seccompProfile: { type: RuntimeDefault } }
           {{- end }}
-          {{- $repository := required "image.repository is required" $component.image.repository }}
+          {{- $repository := $component.image.repository }}
+          {{- if and (not $repository) $root.Values.imageRepositoryRoot }}
+          {{- if not (regexMatch `^[a-z0-9][a-z0-9.-]*(/[a-z0-9]+([._-][a-z0-9]+)*)*$` $root.Values.imageRepositoryRoot) }}{{ fail "imageRepositoryRoot must be a registry and optional lowercase namespace without a scheme" }}{{ end }}
+          {{- if not (regexMatch `^[a-z0-9]+(-[a-z0-9]+)*$` $app) }}{{ fail "invalid application name for derived image repository" }}{{ end }}
+          {{- $repository = printf "%s/%s/%s" $root.Values.imageRepositoryRoot $app $name }}
+          {{- end }}
+          {{- $repository = required "image.repository or imageRepositoryRoot is required" $repository }}
           {{- if $component.image.digest }}
           {{- if not (regexMatch "^sha256:[a-f0-9]{64}$" $component.image.digest) }}{{ fail (printf "invalid image digest for %s" $name) }}{{ end }}
           image: {{ printf "%s@%s" $repository $component.image.digest | quote }}
@@ -56,7 +62,14 @@ spec:
             - name: http
               containerPort: {{ $component.service.targetPort }}
           {{- with $component.envFrom }}
-          envFrom: {{- toYaml . | nindent 12 }}
+          {{- $envFrom := deepCopy . }}
+          {{- range $item := $envFrom }}
+          {{- if and (hasKey $item "configMapRef") (not (hasKey $item.configMapRef "name")) }}
+          {{- if not $root.Values.applicationConfig.enabled }}{{ fail "unnamed configMapRef requires applicationConfig.enabled" }}{{ end }}
+          {{- $_ := set $item.configMapRef "name" (default (printf "%s-platform-contract" $app) $root.Values.applicationConfig.name) }}
+          {{- end }}
+          {{- end }}
+          envFrom: {{- toYaml $envFrom | nindent 12 }}
           {{- end }}
           {{- with $component.env }}
           {{- $env := deepCopy . }}

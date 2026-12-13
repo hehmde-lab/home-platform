@@ -84,6 +84,45 @@ class ApplicationConventionsTest(unittest.TestCase):
         service = next(r for r in resources if r["kind"] == "Service" and r["metadata"]["name"] == "release-backend")
         self.assertEqual(service["spec"]["ports"][0]["port"], 91)
 
+    def test_derived_images_and_configmap_bucket_follow_overrides(self):
+        self.values["imageRepositoryRoot"] = "ghcr.io/example-org"
+        for component in self.values["components"].values():
+            component["image"].pop("repository")
+        self.values["components"]["backend"]["envFrom"] = [{"configMapRef": {}}]
+        self.values["applicationConfig"] = {"enabled": True, "mediaBucketKey": "BUCKET", "data": {"SETTING": "ok"}}
+        self.values["infrastructure"]["media"]["bucket"] = "retained-bucket"
+        resources = self.render(self.values)
+        deployment = next(r for r in resources if r["kind"] == "Deployment" and r["metadata"]["name"] == "release-backend")
+        container = deployment["spec"]["template"]["spec"]["containers"][0]
+        self.assertEqual(container["image"], "ghcr.io/example-org/example/backend:test")
+        self.assertEqual(container["envFrom"][0]["configMapRef"]["name"], "example-platform-contract")
+        config = next(r for r in resources if r["kind"] == "ConfigMap" and r["metadata"]["name"] == "example-platform-contract")
+        self.assertEqual(config["data"]["BUCKET"], "retained-bucket")
+        self.values["applicationConfig"]["name"] = "legacy-config"
+        self.values["components"]["backend"]["image"]["repository"] = "ghcr.io/other/custom"
+        resources = self.render(self.values)
+        deployment = next(r for r in resources if r["kind"] == "Deployment" and r["metadata"]["name"] == "release-backend")
+        container = deployment["spec"]["template"]["spec"]["containers"][0]
+        self.assertEqual(container["image"], "ghcr.io/other/custom:test")
+        self.assertEqual(container["envFrom"][0]["configMapRef"]["name"], "legacy-config")
+
+    def test_invalid_derived_configurations_fail_closed(self):
+        self.values["imageRepositoryRoot"] = "https://untrusted"
+        self.values["components"]["backend"]["image"].pop("repository")
+        self.assertIn("imageRepositoryRoot", self.render(self.values, ok=False))
+        self.values["imageRepositoryRoot"] = "ghcr.io/example"
+        self.values["applicationConfig"] = {"enabled": True, "mediaBucketKey": "BUCKET", "data": {"BUCKET": "different"}}
+        self.assertIn("must not also be present", self.render(self.values, ok=False))
+        self.values["applicationConfig"]["data"] = {}
+        self.values["configMaps"] = {"example-platform-contract": {}}
+        self.assertIn("collides", self.render(self.values, ok=False))
+        self.values.pop("configMaps")
+        self.values["infrastructure"]["media"]["enabled"] = False
+        self.assertIn("requires enabled media", self.render(self.values, ok=False))
+        self.values["applicationConfig"]["enabled"] = False
+        self.values["components"]["backend"]["envFrom"] = [{"configMapRef": {}}]
+        self.assertIn("requires applicationConfig.enabled", self.render(self.values, ok=False))
+
     def test_secret_references_use_convention_and_honor_explicit_override(self):
         self.values["infrastructure"]["credentialsSecretName"] = "legacy-secret"
         self.values["components"]["backend"]["env"] = [

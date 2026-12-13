@@ -1,5 +1,22 @@
 {{- $root := . }}
-{{- range $name, $data := .Values.configMaps }}
+{{- $maps := deepCopy .Values.configMaps }}
+{{- if .Values.applicationConfig.enabled }}
+{{- $app := default .Release.Name .Values.nameOverride }}
+{{- $config := .Values.applicationConfig }}
+{{- $name := default (printf "%s-platform-contract" $app) $config.name }}
+{{- if or (gt (len $name) 253) (not (regexMatch `^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$` $name)) }}{{ fail "invalid applicationConfig name" }}{{ end }}
+{{- if hasKey $maps $name }}{{ fail "applicationConfig name collides with configMaps" }}{{ end }}
+{{- $data := deepCopy ($config.data | default dict) }}
+{{- if $config.mediaBucketKey }}
+{{- if not (regexMatch `^[A-Za-z0-9._-]+$` $config.mediaBucketKey) }}{{ fail "invalid applicationConfig.mediaBucketKey" }}{{ end }}
+{{- $infra := include "application.infrastructure" . | fromYaml }}
+{{- if not $infra.media.enabled }}{{ fail "applicationConfig.mediaBucketKey requires enabled media" }}{{ end }}
+{{- if hasKey $data $config.mediaBucketKey }}{{ fail "applicationConfig.mediaBucketKey must not also be present in data" }}{{ end }}
+{{- $_ := set $data $config.mediaBucketKey (required "media bucket is required" $infra.media.bucket) }}
+{{- end }}
+{{- $_ := set $maps $name $data }}
+{{- end }}
+{{- range $name, $data := $maps }}
 {{- $renderedData := deepCopy $data }}
 {{- if and $root.Values.tailscaleIngress.enabled (eq $name ($root.Values.tailscaleIngress.endpointConfigMap | default "")) $root.Values.tailscaleIngress.endpointKey }}
 {{- $_ := set $renderedData $root.Values.tailscaleIngress.endpointKey (printf "https://%s" $root.Values.tailscaleIngress.fqdn) }}

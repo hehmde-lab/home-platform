@@ -4,6 +4,10 @@ imagePullSecrets: []
 components: {}
 # Optional explicit defaults merged into each component; component values win.
 componentDefaults: {}
+# Optional registry/namespace prefix for <root>/<app>/<component> image names.
+imageRepositoryRoot: ""
+# Optional application-owned conventional ConfigMap.
+applicationConfig: { enabled: false }
 # Optional shared container security context; components may override it.
 containerSecurityContext: {}
 configMaps: {}
