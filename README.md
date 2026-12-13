@@ -18,8 +18,19 @@ For setup and upgrades, obtain trusted copies of the scripts and run `sudo bash 
 initialized server. Setup installs or upgrades the managed release to the latest published private Home Platform chart, preserving configured values. It refuses unmarked or failed releases, downgrades, legacy MySQL resources, and missing Silo state; use the recovery or migration runbooks for those cases. On reruns it reuses existing credentials and the Tailscale operator OAuth Secret. These checks do not compare all chart resources: an upgrade may change or remove resources. Review the old and target release and verify backups and recovery before upgrading stateful services. If Helm cannot already access
 the chart, it prompts for a GitHub username and a classic personal access token with `read:packages`; the token is
 stored base64-encoded, not encrypted, in root-only Helm registry configuration. Organization policy or SSO may also
-require authorization. The GitHub token is separate from the Tailscale token used by platform setup. Setup installs the base platform;
-initialize experimental authentik separately with the Helm procedure in [AUTHORIZATION.md](helm/home-platform/AUTHORIZATION.md).
+require authorization. The GitHub token is separate from the Tailscale token used by platform setup. Setup also initializes
+experimental authentik in the same Helm deployment, while leaving the authorization gateway disabled. On first use,
+enter the exact future HTTPS origin at the prompt, or provide the non-secret origin explicitly:
+
+```bash
+sudo env HOME_PLATFORM_AUTHENTIK_ORIGIN=https://platform.example.ts.net bash scripts/setup-home-platform.sh
+```
+
+Replace the example with your own hostname. Setup waits for the bootstrap Jobs and authentik deployments; it does
+not create an HTTPS endpoint or validate the gateway. Existing authentik settings are preserved and an origin change
+requires a separately reviewed upgrade. The chart also supports direct Helm deployment with explicit identity values;
+see [AUTHORIZATION.md](helm/home-platform/AUTHORIZATION.md). Protect the generated `platform-authentik` Secret,
+installation identity and PostgreSQL data together for recovery.
 
 After the experimental authentik service has been initialized, obtain and verify the platform administrator's
 64-character lowercase authentik UID. Set the non-secret `platformBootstrap.administratorSubject` Helm value in

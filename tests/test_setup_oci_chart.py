@@ -40,6 +40,7 @@ class SetupOciTests(unittest.TestCase):
             [[ ${TEST_EXISTING:-} || -f $AUTH_FILE.installed ]] || exit 1
             echo '{"version":1,"info":{"status":"deployed"}}' ;;
           'list --namespace') echo '[{"name":"home-platform","chart":"home-platform-'"${TEST_INSTALLED_VERSION:-0.1.1}"'"}]' ;;
+          'get values') echo '{}' ;;
           'upgrade --install') touch "$AUTH_FILE.installed" ;;
         esac''')
         self.stub('kubectl', '''echo "kubectl $*" >> "$TRACE"
@@ -58,6 +59,7 @@ class SetupOciTests(unittest.TestCase):
         exit 0''')
         self.stub('python3', '''if [[ $1 == -c ]]; then
           if [[ $2 == *'x["chart"]'* ]]; then cat >/dev/null; echo home-platform-${TEST_INSTALLED_VERSION:-0.1.1}; exit 0; fi
+          if [[ $2 == *'identity = values.get'* ]]; then cat >/dev/null; printf '%s\\n%s\\n%s\\n' "${TEST_IDENTITY_ENABLED:-false}" "${TEST_IDENTITY_ORIGIN:-}" "${TEST_GATEWAY_ENABLED:-false}"; exit 0; fi
           [[ ${TEST_FAILED_RELEASE:-} ]] && exit 1; exit 0; fi
         echo 'tailscale bootstrap' >> "$TRACE"''')
         self.stub('openssl', 'printf abcdef0123456789')
@@ -85,6 +87,7 @@ class SetupOciTests(unittest.TestCase):
     def run_setup(self, args=(), input_text="tester\ntest-token\n", **extra):
         env = dict(os.environ, TEST_BIN=(self.root / 'bin').as_posix(), TRACE=self.trace.as_posix(),
                    AUTH_FILE=self.auth.as_posix(), **extra)
+        env.setdefault('HOME_PLATFORM_AUTHENTIK_ORIGIN', 'https://platform.example.ts.net')
         prefix = 'TEST_BIN=$(cygpath -u "$TEST_BIN"); ' if os.name == 'nt' else ''
         result = subprocess.run([BASH, '-c', prefix + 'export PATH="$TEST_BIN:$PATH"; script=$1; shift; bash "$script" "$@"',
                                  '_', self.script.as_posix(), *args], input=input_text.encode(),
@@ -113,6 +116,10 @@ class SetupOciTests(unittest.TestCase):
         self.assertIn('helm registry login ghcr.io --username tester --password-stdin', trace)
         self.assertIn('helm upgrade --install home-platform oci://ghcr.io/hehmde-lab/home-platform/charts/home-platform --version 0.1.1', trace)
         self.assertIn('tailscale bootstrap', trace)
+        self.assertIn('--set identity.authentik.enabled=true', trace)
+        self.assertIn('--set identity.authentik.bootstrap.automated=true', trace)
+        self.assertIn('--set-string identity.authentik.baseUrl=https://platform.example.ts.net', trace)
+        self.assertIn('--wait-for-jobs --timeout 25m', trace)
         self.assertNotIn('test-token', trace + result.stdout + result.stderr)
         self.assertTrue((self.root / 'config/helm/registry/config.json').is_file())
 
@@ -126,6 +133,38 @@ class SetupOciTests(unittest.TestCase):
         self.assertIn('--set tailscaleOperator.enabled=true', trace)
         self.assertNotIn('tailscale bootstrap', trace)
         self.assertNotIn('create secret generic platform-silo-admin', trace)
+
+    def test_existing_authentik_keeps_origin_and_bootstrap_mode(self):
+        self.auth.touch()
+        result, trace = self.run_setup(TEST_EXISTING='1', TEST_IDENTITY_ENABLED='true',
+                                       TEST_IDENTITY_ORIGIN='https://platform.example.ts.net',
+                                       HOME_PLATFORM_AUTHENTIK_ORIGIN='')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn('--set identity.authentik.bootstrap.automated=true', trace)
+        self.assertNotIn('--set-string identity.authentik.baseUrl=', trace)
+
+    def test_existing_authentik_rejects_changing_origin(self):
+        self.auth.touch()
+        result, trace = self.run_setup(TEST_EXISTING='1', TEST_IDENTITY_ENABLED='true',
+                                       TEST_IDENTITY_ORIGIN='https://other.example.ts.net')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Changing an existing authentik origin', result.stderr)
+        self.assertNotIn('helm upgrade', trace)
+
+    def test_authentik_initialization_refuses_enabled_gateway(self):
+        self.auth.touch()
+        result, trace = self.run_setup(TEST_EXISTING='1', TEST_GATEWAY_ENABLED='true')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Disable and review the existing authorization gateway', result.stderr)
+        self.assertNotIn('helm upgrade', trace)
+
+    def test_invalid_origin_fails_before_creating_credentials_or_upgrading(self):
+        self.auth.touch()
+        result, trace = self.run_setup(HOME_PLATFORM_AUTHENTIK_ORIGIN='https://bad.example/path')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Authentik origin must be', result.stderr)
+        self.assertNotIn('create secret generic', trace)
+        self.assertNotIn('helm upgrade', trace)
 
     def test_existing_release_refuses_mysql_volume(self):
         self.auth.touch()

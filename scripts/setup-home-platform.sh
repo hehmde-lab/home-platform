@@ -7,6 +7,8 @@ umask 077
 
 [[ $EUID -eq 0 ]] || { echo 'Run as root (sudo bash scripts/setup-home-platform.sh).' >&2; exit 1; }
 [[ $# == 0 ]] || { echo 'Usage: sudo bash scripts/setup-home-platform.sh' >&2; exit 1; }
+# The public origin is not secret; on subsequent runs the deployed value is reused.
+authentik_origin=${HOME_PLATFORM_AUTHENTIK_ORIGIN:-}
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 . "$SCRIPT_DIR/k3s-encryption-check.sh"
 [[ -r "$SCRIPT_DIR/tailscale-bootstrap.py" ]] || { echo 'Tailscale bootstrap script missing.' >&2; exit 1; }
@@ -111,6 +113,40 @@ else
   upgrading=true
 fi
 
+# A real origin must be selected before creating credentials or changing Helm state.
+# Never silently replace an existing identity's origin or bootstrap mode.
+identity_enabled=false
+if $upgrading; then
+  identity_state=$(helm get values home-platform --namespace platform --all -o json | python3 -c '
+import json, sys
+values = json.load(sys.stdin)
+identity = values.get("identity", {}).get("authentik", {})
+print("true" if identity.get("enabled") is True else "false")
+print(identity.get("baseUrl") or "")
+print("true" if values.get("authorization", {}).get("enabled") is True else "false")
+') || { echo 'Cannot inspect existing authentik settings.' >&2; exit 1; }
+  mapfile -t identity_parts <<<"$identity_state"
+  identity_enabled=${identity_parts[0]}
+  existing_origin=${identity_parts[1]}
+  if [[ $identity_enabled != true && ${identity_parts[2]} == true ]]; then
+    echo 'Disable and review the existing authorization gateway before initializing authentik.' >&2; exit 1
+  fi
+  if [[ $identity_enabled == true ]]; then
+    [[ -n $existing_origin ]] || { echo 'Existing authentik origin is missing; inspect the release.' >&2; exit 1; }
+    if [[ -n $authentik_origin && $authentik_origin != "$existing_origin" ]]; then
+      echo 'Changing an existing authentik origin requires a separately reviewed Helm upgrade.' >&2; exit 1
+    fi
+    authentik_origin=$existing_origin
+  fi
+fi
+if [[ -z $authentik_origin ]]; then
+  [[ -t 0 ]] || { echo 'Set HOME_PLATFORM_AUTHENTIK_ORIGIN to the exact HTTPS gateway origin.' >&2; exit 1; }
+  read -r -p 'Future authentik HTTPS origin (for example https://platform.example.ts.net): ' authentik_origin
+fi
+[[ $authentik_origin =~ ^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ && $authentik_origin != *..* ]] || {
+  echo 'Authentik origin must be a lowercase HTTPS hostname without a port, path, or trailing slash.' >&2; exit 1;
+}
+
 if $create_marker; then
   kubectl create namespace platform --dry-run=client -o yaml | kubectl apply -f - >/dev/null
   kubectl -n platform create configmap home-platform-fresh-install >/dev/null
@@ -174,7 +210,13 @@ if $upgrading; then
   echo 'Helm upgrades may change or remove existing resources. Review the release and verify stateful backups and recovery before running setup.' >&2
   helm_args+=(--reset-then-reuse-values)
 fi
-helm "${helm_args[@]}" --set tailscaleOperator.enabled=true --wait --timeout 10m
+if [[ $identity_enabled != true ]]; then
+  helm_args+=(--set identity.authentik.enabled=true --set identity.authentik.bootstrap.automated=true
+    --set-string "identity.authentik.baseUrl=$authentik_origin")
+fi
+helm "${helm_args[@]}" --set tailscaleOperator.enabled=true --wait --wait-for-jobs --timeout 25m
 verify_platform
+kubectl -n platform rollout status deployment/platform-authentik-server --timeout=10m
+kubectl -n platform rollout status deployment/platform-authentik-worker --timeout=10m
 echo 'Platform and Tailscale operator deployments rolled out; verify the operator node in the Tailscale console.'
 echo "Back up $credentials securely outside this server; it contains administrator credentials."
