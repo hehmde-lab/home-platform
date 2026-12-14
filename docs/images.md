@@ -23,7 +23,21 @@ The K3s version selects the bundled Traefik controller. `tailscaleOperator.versi
 
 From the repository root, run `docker build --platform linux/arm64 ./atlas` to test and build the production image locally. The pinned Go builder uses the stable patch available at introduction. Review Go security fixes and rerun the tests when updating it.
 
-The [platform image workflow](../.github/workflows/publish-platform-images.yml) rebuilds all three images on default-branch changes to `atlas/`, `images/` or the workflow itself, as well as weekly and on manual dispatch. Review the `trivy-atlas` artifact and use the digest from its `image.txt` for `ghcr.io/hehmde-lab/home-platform/atlas`. Keep the previous digest for rollback. Publication leaves the running cluster unchanged.
+## Publish changed images
+
+The [platform image workflow](../.github/workflows/publish-platform-images.yml) compares the trees before and after each push to `main`. Each changed directory selects its own image once, even across multiple commits.
+
+| Directory | Image |
+| --- | --- |
+| `atlas/` | `atlas` |
+| `images/mc/` | `mc` |
+| `images/kubectl/` | `kubectl` |
+
+Adding, editing or deleting a file in a directory counts. Moving a file between two image directories selects both. Changes confined to charts, shared documentation or the workflow itself publish no images. A reverted change within the same push leaves no difference to build.
+
+There is no weekly or manual full rebuild. Retry a failed image job from its original GitHub Actions run only if no newer build has superseded it. Rerunning an older job can move `latest` backwards. Review upstream security updates and change the affected Dockerfile or dependency pin to publish a new build.
+
+Review the `trivy-atlas` artifact and use the digest from its `image.txt` for `ghcr.io/hehmde-lab/home-platform/atlas`. Keep the previous digest for rollback. Publication leaves the running cluster unchanged.
 
 ## Select and update a build
 
