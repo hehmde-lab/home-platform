@@ -2,11 +2,15 @@
 import subprocess
 import tempfile
 import unittest
+import os
+import shutil
 from pathlib import Path
 
 import yaml
 
 CHART = Path(__file__).resolve().parents[1] / "helm" / "application"
+GIT_BASH = Path('C:/Program Files/Git/bin/bash.exe')
+BASH = str(GIT_BASH) if GIT_BASH.exists() else shutil.which('bash')
 VALUES = """\
 infrastructure:
   name: demo
@@ -19,6 +23,22 @@ infrastructure:
 
 
 class HandoffRenderTest(unittest.TestCase):
+    @unittest.skipUnless(BASH, 'bash is required for the container shell test')
+    def test_silo_alias_accepts_newline_terminated_legacy_credentials(self):
+        with tempfile.TemporaryDirectory() as directory:
+            values = Path(directory) / 'values.yaml'
+            values.write_text(VALUES, encoding='utf-8')
+            output = subprocess.run(['helm', 'template', 'demo', str(CHART), '--namespace', 'demo',
+                                     '-f', str(values)], check=True, capture_output=True, text=True).stdout
+        jobs = [item for item in yaml.safe_load_all(output)
+                if item and item['kind'] == 'Job' and item['metadata']['name'].startswith('demo-silo-')]
+        script = jobs[0]['spec']['template']['spec']['containers'][0]['args'][0].split('mc mb', 1)[0]
+        stub = 'mc() { [ "$5" = testuser ] && [ "$6" = testpassword ]; }\n'
+        for suffix in ('', '\n'):
+            env = dict(os.environ, SILO_ENDPOINT='http://example', MINIO_ROOT_USER='testuser' + suffix,
+                       MINIO_ROOT_PASSWORD='testpassword' + suffix)
+            subprocess.run([BASH, '-ec', stub + script], env=env, check=True, timeout=5)
+
     def render(self, disable_jobs=False):
         with tempfile.TemporaryDirectory() as directory:
             values = Path(directory) / "values.yaml"
