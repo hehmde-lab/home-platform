@@ -1,6 +1,7 @@
 {{- $root := . }}
 {{- range $route := .Values.routes }}
 {{- if $route.enabled }}
+{{- if $root.Values.gateway.registration.enabled }}{{ fail "protected applications cannot install unguarded routes" }}{{ end }}
 {{- $ns := default $root.Release.Namespace $route.namespace }}
 {{- $strip := true }}
 {{- if hasKey $route "stripPrefix" }}{{- $strip = $route.stripPrefix }}{{- end }}

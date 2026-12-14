@@ -14,8 +14,8 @@ spec:
     - name: protected-reconciler-resources
       expression: >-
         request.namespace == 'platform' &&
-        ((request.operation == 'CREATE' && has(object.metadata.name) && object.metadata.name in ['platform-authentik', 'platform-authentik-reconciler', 'platform-authentik-reconciler-code', 'platform-authentik-reconcile', 'platform-authentik-outpost-writer-lock', 'platform-authentik-reconciler-evidence', 'platform-authentik-server']) ||
-         (request.operation != 'CREATE' && request.name in ['platform-authentik', 'platform-authentik-reconciler', 'platform-authentik-reconciler-code', 'platform-authentik-reconcile', 'platform-authentik-outpost-writer-lock', 'platform-authentik-reconciler-evidence', 'platform-authentik-server']) ||
+        ((request.operation == 'CREATE' && has(object.metadata.name) && (object.metadata.name.matches('^platform-authentik-reconciler-evidence(-[1-9][0-9]{0,2})?$') || object.metadata.name in ['platform-authentik', 'platform-authentik-reconciler', 'platform-authentik-reconciler-code', 'platform-authentik-reconcile', 'platform-authentik-outpost-writer-lock', 'platform-authentik-reconciler-evidence', 'platform-authentik-server'])) ||
+         (request.operation != 'CREATE' && (request.name.matches('^platform-authentik-reconciler-evidence(-[1-9][0-9]{0,2})?$') || request.name in ['platform-authentik', 'platform-authentik-reconciler', 'platform-authentik-reconciler-code', 'platform-authentik-reconcile', 'platform-authentik-outpost-writer-lock', 'platform-authentik-reconciler-evidence', 'platform-authentik-server'])) ||
          (request.resource.resource == 'configmaps' && request.userInfo.username == 'system:serviceaccount:platform:platform-authentik-reconciler') ||
          (request.resource.resource == 'jobs' && request.operation in ['CREATE', 'UPDATE'] && has(object.spec.template.spec.serviceAccountName) && object.spec.template.spec.serviceAccountName == 'platform-authentik-reconciler'))
   validations:
@@ -26,9 +26,9 @@ spec:
          object.metadata.name in ['platform-authentik', 'platform-authentik-reconciler']) ||
         (request.userInfo.username == 'system:serviceaccount:platform:platform-authentik-reconciler' &&
          request.resource.resource == 'configmaps' &&
-         ((request.operation == 'CREATE' && object.metadata.name in ['platform-authentik-outpost-writer-lock', 'platform-authentik-reconciler-evidence']) ||
+         ((request.operation == 'CREATE' && (object.metadata.name == 'platform-authentik-outpost-writer-lock' || object.metadata.name.matches('^platform-authentik-reconciler-evidence(-[1-9][0-9]{0,2})?$'))) ||
           (request.operation == 'DELETE' && request.name == 'platform-authentik-outpost-writer-lock') ||
-          (request.operation == 'UPDATE' && request.name == 'platform-authentik-reconciler-evidence')))
+          (request.operation == 'UPDATE' && request.name.matches('^platform-authentik-reconciler-evidence(-[1-9][0-9]{0,2})?$'))))
       message: Only platform administrators may change reconciler resources; its identity may only acquire or release the lock
 ---
 apiVersion: admissionregistration.k8s.io/v1
@@ -48,12 +48,12 @@ spec:
       - { apiGroups: [""], apiVersions: [v1], operations: [CREATE, UPDATE], resources: [configmaps] }
   matchConditions:
     - name: evidence-configmap
-      expression: "request.namespace == 'platform' && object.metadata.name == 'platform-authentik-reconciler-evidence'"
+      expression: "request.namespace == 'platform' && object.metadata.name.matches('^platform-authentik-reconciler-evidence(-[1-9][0-9]{0,2})?$')"
   validations:
     - expression: >-
         !(request.userInfo.username == 'system:serviceaccount:platform:platform-authentik-reconciler' &&
           request.resource.resource == 'configmaps' && request.operation in ['CREATE', 'UPDATE'] &&
-          object.metadata.name == 'platform-authentik-reconciler-evidence') ||
+          object.metadata.name.matches('^platform-authentik-reconciler-evidence(-[1-9][0-9]{0,2})?$')) ||
         (has(object.data) && size(object.data) == 12 &&
          ['state', 'sha256', 'slug', 'origin', 'slot-uid', 'slot-resource-version', 'release', 'namespace', 'revision', 'code-sha256', 'provider-id', 'outpost-id'].all(k, k in object.data) &&
          object.data.state in ['pending', 'verified'] && object.data.sha256.matches('^[a-f0-9]{64}$') &&

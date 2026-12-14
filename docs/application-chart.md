@@ -55,11 +55,11 @@ Use `infrastructure.runProvisionJobs: false` only for a reviewed handoff of exis
 
 ## Choose routing
 
-- **Shared gateway** — `gateway.registration.enabled` installs the app blueprint and admission guards. Keep `gateway.routes.enabled` false while verifying import, access policy and outpost assignment. The shared platform supports one registration slot. Activation requires live checks and a separate upgrade. See [gateway requirements](../helm/home-platform/AUTHORIZATION.md).
+- **Shared gateway** — `gateway.registration.enabled` installs the app blueprint and admission guards. Keep `gateway.routes.enabled` false while verifying import, access policy and outpost assignment. The release selects a protected slot and retains it across upgrades. Each app needs its own origin on the portal tailnet. Activation requires live checks and a separate upgrade. See [gateway requirements](../helm/home-platform/AUTHORIZATION.md).
 - **Standalone Tailscale** — `tailscaleIngress` targets one Service. Supply its name and port, the Ingress name, tags, hostname and matching MagicDNS FQDN. For a named entry in `configMaps`, `endpointKey` sets the HTTPS origin or `endpointListKey` appends it to an existing comma-separated list.
 - **Traefik routes** — Enable each `routes` entry and its desired hosts. Set the path, Service, port, host and entrypoint. Prefix stripping defaults on and requires `middlewareName`. Put the Ingress and any TLS Secret in the target Service namespace.
 
-For the shared gateway, use the platform’s HTTPS `.ts.net` origin without a port or path. The UI and API must be distinct components with the same container port. The default UI prefix is `/<app>` and the API sits under `/<app>/api`. The chart removes the UI prefix for both. The signed-media prefix must be separate and the configured media endpoint must equal the platform Silo service URL.
+For the shared gateway, use a unique HTTPS `.ts.net` origin on the platform tailnet without a port or path. The UI and API must be distinct components with the same container port. The default UI prefix is `/<app>` and the API sits under `/<app>/api`. The chart removes the UI prefix for both. The signed-media prefix must be separate and the configured media endpoint must equal the platform Silo service URL.
 
 Standalone routes do not add Authentik protection. Never create a second path around a protected gateway.
 
@@ -70,3 +70,33 @@ Follow [onboarding](https://github.com/hehmde-lab/agent-team/blob/main/docs/orga
 - Offline renders cannot verify registration, route activation or administrator lookup. Use a connected administrator context for those stages.
 - An existing Secret must include all requested keys, the matching database username and an alphanumeric database password when applicable. Jobs do not repair partial credentials.
 - Changing resource names does not migrate data. Uninstall leaves the generated Secret and external accounts and data behind. Verify backups and rehearse transfer before removing resources from an older release.
+
+## Deploy a protected application
+
+Use a trusted Home Platform checkout with the local `helm/application` chart matching the installed platform. The [managed gateway](runbooks/tailscale-access.md#managed-setup) and reconciler must be ready. Run as a trusted operator with Helm, Python 3 and the intended kubeconfig. The default is `/etc/rancher/k3s/k3s.yaml`.
+
+`APP_NAME` selects the release, namespace and sibling `../$APP_NAME/platform-values.yaml`. Use `APP_VALUES_FILE` for another location. Provide reviewed environment settings such as the actual origin, logout URL, media endpoints and pinned component images via `APP_OVERRIDES_FILE`. Repeat that file on every deploy or registration because the script resets the release inputs. Supply private image pull Secrets in the application namespace before installation. The platform pull Secret stays in its own namespace.
+
+Each application needs a unique slug and HTTPS host. One app can use the portal host. For a dedicated host, choose a free MagicDNS name in the portal tailnet. Activation creates an additional Tailscale ingress and an Authentik outpost callback route for that host. Verify the assigned DNS name and certificate.
+
+For a first deployment, register with routes closed and inspect the imported provider, outpost assignment and users-group binding.
+
+```bash
+export APP_NAME=example-app
+export APP_OVERRIDES_FILE=/path/to/reviewed-values.yaml
+scripts/application-setup.sh register
+```
+
+Check membership, nonmember denial, MFA and recovery before asserting approval. Activation reuses the registered values and verifies evidence for the preceding Helm revision.
+
+```bash
+GATEWAY_ACCESS_VERIFIED=true scripts/application-setup.sh activate
+```
+
+For an already verified configuration, run both stages in one invocation. A failed first stage stops deployment. Without the acknowledgment, a new deployment stops after registration.
+
+```bash
+GATEWAY_ACCESS_VERIFIED=true scripts/application-setup.sh
+```
+
+Routine reruns preserve active routes and check the previous evidence. For the migration from the single-slot verifier, a changed blueprint or reviewed recovery from a failed release, schedule downtime and run `ALLOW_ROUTE_DOWNTIME=true scripts/application-setup.sh register`, then recheck and activate. Inspect failed hooks and any retained [outpost lock](../helm/home-platform/AUTHORIZATION.md#outpost-lock) first. A failed post-upgrade hook can leave routes active. Confirm one app cannot use another app's group membership, check signed media, and test direct service denial after each change.

@@ -1,6 +1,7 @@
 {{- if .Values.identity.authentik.enabled }}
 {{- $id := .Values.identity.authentik }}
 {{- if and $id.applicationRegistrationSlotEnabled (or $id.applicationBlueprint $id.applicationBlueprintConfigMap) }}{{ fail "application registration slot cannot be combined with legacy blueprint options" }}{{ end }}
+{{- $capacity := int (include "home-platform.registrationCapacity" .) }}
 {{- if $id.applicationRegistrationSlotEnabled }}
 {{- if not $id.applicationRegistrationGuardEnabled }}{{ fail "application registration guard must be enabled before the slot" }}{{ end }}
 {{- $guard := lookup "admissionregistration.k8s.io/v1" "ValidatingAdmissionPolicy" "" "platform-protect-application-registration" }}
@@ -12,7 +13,10 @@
 {{- $validations := $guard.spec.validations | default list }}
 {{- if or (ne (len $validations) 1) (ne ((index $validations 0).expression | default "") "request.userInfo.groups.exists(g, g == 'system:masters')") }}{{ fail "application registration guard must permit only platform administrators" }}{{ end }}
 {{- $conditions := $guard.spec.matchConditions | default list }}
-{{- $expectedMatch := "request.namespace == 'platform' && ((request.operation == 'CREATE' && has(object.metadata.name) && object.metadata.name == 'platform-application-registration') || (request.operation != 'CREATE' && request.name == 'platform-application-registration'))" }}
+{{- $expectedMatch := "request.namespace == 'platform' && ((request.operation == 'CREATE' && has(object.metadata.name) && object.metadata.name.matches('^platform-application-registration(-[0-9]+)?$')) || (request.operation != 'CREATE' && request.name.matches('^platform-application-registration(-[0-9]+)?$')))" }}
+{{- if $id.registrationGuardUpgrade }}
+{{- $expectedMatch = "request.namespace == 'platform' && ((request.operation == 'CREATE' && has(object.metadata.name) && object.metadata.name == 'platform-application-registration') || (request.operation != 'CREATE' && request.name == 'platform-application-registration'))" }}
+{{- end }}
 {{- if or (ne (len $conditions) 1) (ne (regexReplaceAll `\s+` ((index $conditions 0).expression | default "") " ") $expectedMatch) }}{{ fail "application registration guard has an unexpected match condition" }}{{ end }}
 {{- $rules := $guard.spec.matchConstraints.resourceRules | default list }}
 {{- if ne (len $rules) 1 }}{{ fail "application registration guard has unexpected resource rules" }}{{ end }}
@@ -21,10 +25,15 @@
 {{- $ga := $guard.metadata.annotations | default dict }}
 {{- $ba := $binding.metadata.annotations | default dict }}
 {{- if or (ne (index $ga "meta.helm.sh/release-name" | default "") .Release.Name) (ne (index $ga "meta.helm.sh/release-namespace" | default "") .Release.Namespace) (ne (index $ba "meta.helm.sh/release-name" | default "") .Release.Name) (ne (index $ba "meta.helm.sh/release-namespace" | default "") .Release.Namespace) }}{{ fail "application registration guard must be owned by the platform release" }}{{ end }}
-{{- $existing := lookup "v1" "ConfigMap" "platform" "platform-application-registration" }}
-{{- if $existing }}
 {{- $worker := lookup "apps/v1" "Deployment" "platform" "platform-authentik-worker" }}
-{{- if or (not $worker) (ne (include "home-platform.registrationMounted" $worker) "true") }}{{ fail "registration slot preexists before protected mount; remove it as platform administrator before enabling the slot" }}{{ end }}
+{{- $maps := lookup "v1" "ConfigMap" "platform" "" }}
+{{- range $cm := $maps.items }}
+{{- $name := $cm.metadata.name }}
+{{- if regexMatch "^platform-application-registration(-[1-9][0-9]*)?$" $name }}
+{{- $suffix := trimPrefix "platform-application-registration" $name }}
+{{- if ge (int (trimPrefix "-" $suffix)) $capacity }}{{ fail "registration capacity would exclude an existing slot" }}{{ end }}
+{{- if or (not $worker) (ne (include "home-platform.registrationMounted" (dict "worker" $worker "suffix" $suffix)) "true") }}{{ fail "registration slot preexists before protected mount; inspect it before enabling the slot" }}{{ end }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- $auto := index ($id.bootstrap | default dict) "automated" | default false }}
@@ -97,11 +106,13 @@ spec:
             sources:
               - configMap: { name: platform-authentik-blueprint }
               {{- if $id.applicationRegistrationSlotEnabled }}
-              # Fixed single-application slot; optional so shared identity can start first.
+              {{- range $i := until $capacity }}
+              {{- $suffix := ternary (printf "-%d" $i) "" (gt $i 0) }}
               - configMap:
-                  name: platform-application-registration
+                  name: platform-application-registration{{ $suffix }}
                   optional: true
-                  items: [{ key: application.yaml, path: application-registered.yaml }]
+                  items: [{ key: application.yaml, path: application-registered{{ $suffix }}.yaml }]
+              {{- end }}
               {{- end }}
               {{- if $id.applicationBlueprintConfigMap }}
               - configMap: { name: {{ $id.applicationBlueprintConfigMap | quote }} }

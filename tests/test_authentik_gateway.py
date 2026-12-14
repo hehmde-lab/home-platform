@@ -12,7 +12,9 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location("authentik_gateway_test", ROOT / "helm/home-platform/files/authentik_gateway.py")
+spec = importlib.util.spec_from_file_location(
+    "authentik_gateway_test", ROOT / "helm/home-platform/files/authentik_gateway.py"
+)
 gateway = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gateway)
 
@@ -26,33 +28,81 @@ ORIGIN = "https://platform.tail1234.ts.net"
 
 class FakeAPI:
     def __init__(self):
-        self.blueprint = {"path": "custom/application-registered.yaml", "status": "successful", "enabled": True,
-                          "last_applied_hash": hashlib.sha512(CONTENT.encode()).hexdigest()}
+        self.blueprint = {
+            "path": "custom/application-registered.yaml",
+            "status": "successful",
+            "enabled": True,
+            "last_applied_hash": hashlib.sha512(CONTENT.encode()).hexdigest(),
+        }
         self.app = {"pk": APP, "slug": "example", "provider": 7}
-        self.provider = {"pk": 7, "name": "example-forward-auth", "mode": "forward_single", "external_host": ORIGIN,
-                         "skip_path_regex": "", "authorization_flow": FLOW1, "invalidation_flow": FLOW2}
+        self.provider = {
+            "pk": 7,
+            "name": "example-forward-auth",
+            "mode": "forward_single",
+            "external_host": ORIGIN,
+            "skip_path_regex": "",
+            "authorization_flow": FLOW1,
+            "invalidation_flow": FLOW2,
+        }
         self.group = {"pk": GROUP, "name": "example-users", "is_superuser": False}
-        self.bindings = [{"target": APP, "group": GROUP, "policy": None, "user": None, "enabled": True,
-                          "negate": False, "failure_result": False, "expiring": False, "order": 0}]
-        self.outpost = {"pk": "outpost-uuid", "name": "authentik Embedded Outpost", "type": "proxy", "providers": [3, 5]}
+        self.bindings = [
+            {
+                "target": APP,
+                "group": GROUP,
+                "policy": None,
+                "user": None,
+                "enabled": True,
+                "negate": False,
+                "failure_result": False,
+                "expiring": False,
+                "order": 0,
+            }
+        ]
+        self.outpost = {
+            "pk": "outpost-uuid",
+            "name": "authentik Embedded Outpost",
+            "type": "proxy",
+            "providers": [3, 5],
+        }
         self.patch_calls = []
 
     def listing(self, endpoint, **filters):
-        return {"managed/blueprints/": [self.blueprint], "core/groups/": [self.group],
-                "policies/bindings/": self.bindings, "outposts/instances/": [self.outpost]}[endpoint]
+        return {
+            "providers/proxy/": [self.provider],
+            "managed/blueprints/": [self.blueprint],
+            "core/groups/": [self.group],
+            "policies/bindings/": self.bindings,
+            "outposts/instances/": [self.outpost],
+        }[endpoint]
 
     def request(self, path, *, method="GET", body=None, missing_ok=False):
         if method == "PATCH":
             self.patch_calls.append(copy.deepcopy(body))
             self.outpost["providers"] = list(body["providers"])
             return self.outpost
-        if path.startswith("core/applications/"): return self.app
-        if path.startswith("providers/proxy/"): return self.provider
-        if path == "flows/instances/default-provider-authorization-implicit-consent/": return {"pk": FLOW1, "slug": "default-provider-authorization-implicit-consent"}
-        if path == "flows/instances/default-provider-invalidation-flow/": return {"pk": FLOW2, "slug": "default-provider-invalidation-flow"}
-        if path.startswith("outposts/instances/"): return self.outpost
-        if path == "core/users/me/": return {"user": {"type": "service_account", "is_superuser": False, "is_active": True}}
-        if path == "admin/version/": return {"version_current": "2026.8.5"}
+        if path.startswith("core/applications/"):
+            return self.app
+        if path.startswith("providers/proxy/"):
+            return self.provider
+        if path == "flows/instances/default-provider-authorization-implicit-consent/":
+            return {
+                "pk": FLOW1,
+                "slug": "default-provider-authorization-implicit-consent",
+            }
+        if path == "flows/instances/default-provider-invalidation-flow/":
+            return {"pk": FLOW2, "slug": "default-provider-invalidation-flow"}
+        if path.startswith("outposts/instances/"):
+            return self.outpost
+        if path == "core/users/me/":
+            return {
+                "user": {
+                    "type": "service_account",
+                    "is_superuser": False,
+                    "is_active": True,
+                }
+            }
+        if path == "admin/version/":
+            return {"version_current": "2026.8.5"}
         raise AssertionError(path)
 
 
@@ -65,21 +115,42 @@ class AuthentikGatewayTest(unittest.TestCase):
         with self.assertRaises(gateway.PendingImport):
             gateway.verify_import(api, "example", ORIGIN, CONTENT)
 
+    def test_distinct_blueprint_and_origin(self):
+        api = FakeAPI()
+        with self.assertRaises(gateway.PendingImport):
+            gateway.verify_import(api, "example", ORIGIN, CONTENT, "-1")
+        api.blueprint["path"] = "custom/application-registered-1.yaml"
+        self.assertEqual(
+            gateway.verify_import(api, "example", ORIGIN, CONTENT, "-1"), 7
+        )
+        listing = api.listing
+        api.listing = lambda endpoint, **kw: listing(endpoint, **kw) + (
+            [{"pk": 8, "external_host": ORIGIN + "/"}]
+            if endpoint == "providers/proxy/"
+            else []
+        )
+        with self.assertRaises(gateway.ReconciliationError):
+            gateway.verify_import(api, "example", ORIGIN, CONTENT, "-1")
+
     def test_rejects_bypass_and_ambiguous_policy(self):
-        changes = [lambda x: x.provider.update(skip_path_regex=".*"),
-                   lambda x: x.provider.update(mode="forward_domain"),
-                   lambda x: x.provider.update(external_host="https://wrong.ts.net"),
-                   lambda x: x.bindings[0].update(negate=True),
-                   lambda x: x.bindings[0].update(failure_result=True),
-                   lambda x: x.bindings.append({"enabled": True, "user": 1}),
-                   lambda x: x.group.update(is_superuser=True)]
+        changes = [
+            lambda x: x.provider.update(skip_path_regex=".*"),
+            lambda x: x.provider.update(mode="forward_domain"),
+            lambda x: x.provider.update(external_host="https://wrong.ts.net"),
+            lambda x: x.bindings[0].update(negate=True),
+            lambda x: x.bindings[0].update(failure_result=True),
+            lambda x: x.bindings.append({"enabled": True, "user": 1}),
+            lambda x: x.group.update(is_superuser=True),
+        ]
         for change in changes:
-            api = FakeAPI(); change(api)
+            api = FakeAPI()
+            change(api)
             with self.assertRaises(gateway.ReconciliationError):
                 gateway.verify_import(api, "example", ORIGIN, CONTENT)
 
     def test_additive_outpost_and_idempotency(self):
-        api = FakeAPI(); lock = SimpleNamespace(retain=False)
+        api = FakeAPI()
+        lock = SimpleNamespace(retain=False)
         gateway.reconcile_outpost(api, lock, 7)
         self.assertEqual(api.outpost["providers"], [3, 5, 7])
         self.assertEqual(api.patch_calls, [{"type": "proxy", "providers": [3, 5, 7]}])
@@ -88,9 +159,12 @@ class AuthentikGatewayTest(unittest.TestCase):
         self.assertEqual(len(api.patch_calls), 1)
 
     def test_uncertain_patch_retains_lock(self):
-        api = FakeAPI(); lock = SimpleNamespace(retain=False)
+        api = FakeAPI()
+        lock = SimpleNamespace(retain=False)
+
         def fail(*args, **kwargs):
             raise gateway.ReconciliationError("network failed")
+
         api.request = fail
         with self.assertRaises(gateway.ReconciliationError):
             gateway.reconcile_outpost(api, lock, 7)
@@ -99,27 +173,37 @@ class AuthentikGatewayTest(unittest.TestCase):
     def test_competing_writers_and_conditional_release(self):
         state = {}
         calls = []
+
         def fake_run(command, *, parse_json=False, input_data=None):
-            body = json.loads(input_data); calls.append((command, body))
+            body = json.loads(input_data)
+            calls.append((command, body))
             if "create" in command:
-                if state: raise RuntimeError("already exists")
+                if state:
+                    raise RuntimeError("already exists")
                 state.update(uid="uid-1", resourceVersion="9")
                 return {"metadata": dict(state)}
             expected = body["preconditions"]
-            if expected != state: raise RuntimeError("precondition failed")
-            state.clear(); return ""
+            if expected != state:
+                raise RuntimeError("precondition failed")
+            state.clear()
+            return ""
+
         with gateway.OutpostLock(["kubectl"], fake_run):
             with self.assertRaises(gateway.ReconciliationError):
                 with gateway.OutpostLock(["kubectl"], fake_run):
                     pass
         self.assertEqual(state, {})
-        self.assertEqual(calls[-1][1]["preconditions"], {"uid": "uid-1", "resourceVersion": "9"})
+        self.assertEqual(
+            calls[-1][1]["preconditions"], {"uid": "uid-1", "resourceVersion": "9"}
+        )
 
     def test_ambiguous_write_does_not_release_lock(self):
         calls = []
+
         def fake_run(command, *, parse_json=False, input_data=None):
             calls.append(command)
             return {"metadata": {"uid": "uid-1", "resourceVersion": "9"}}
+
         with self.assertRaises(gateway.ReconciliationError):
             with gateway.OutpostLock(["kubectl"], fake_run) as lock:
                 lock.retain = True
@@ -128,12 +212,17 @@ class AuthentikGatewayTest(unittest.TestCase):
 
     def test_changed_lock_uid_or_version_is_not_unconditionally_deleted(self):
         calls = []
+
         def fake_run(command, *, parse_json=False, input_data=None):
-            body = json.loads(input_data); calls.append((command, body))
+            body = json.loads(input_data)
+            calls.append((command, body))
             if "create" in command:
                 return {"metadata": {"uid": "first-owner", "resourceVersion": "9"}}
-            self.assertEqual(body["preconditions"], {"uid": "first-owner", "resourceVersion": "9"})
+            self.assertEqual(
+                body["preconditions"], {"uid": "first-owner", "resourceVersion": "9"}
+            )
             raise RuntimeError("server rejected mismatched preconditions")
+
         with self.assertRaises(gateway.ReconciliationError):
             with gateway.OutpostLock(["kubectl"], fake_run):
                 pass
@@ -141,6 +230,7 @@ class AuthentikGatewayTest(unittest.TestCase):
 
     def test_kubectl_raw_delete_sends_uid_and_version_preconditions(self):
         received = []
+
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_DELETE(self):
                 if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
@@ -150,58 +240,134 @@ class AuthentikGatewayTest(unittest.TestCase):
                         if not size:
                             self.rfile.readline()
                             break
-                        chunks.append(self.rfile.read(size)); self.rfile.read(2)
+                        chunks.append(self.rfile.read(size))
+                        self.rfile.read(2)
                     payload = b"".join(chunks)
                 else:
-                    payload = self.rfile.read(int(self.headers.get("Content-Length", "0")))
-                received.append((gateway.urllib.parse.urlsplit(self.path).path, json.loads(payload)))
+                    payload = self.rfile.read(
+                        int(self.headers.get("Content-Length", "0"))
+                    )
+                received.append(
+                    (gateway.urllib.parse.urlsplit(self.path).path, json.loads(payload))
+                )
                 body = b'{"kind":"Status","apiVersion":"v1","status":"Success"}'
-                self.send_response(200); self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
-            def log_message(self, *args): pass
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
         server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 kubeconfig = Path(tmp) / "config"
-                kubeconfig.write_text(json.dumps({"apiVersion": "v1", "kind": "Config", "clusters": [{"name": "fake", "cluster": {"server": f"http://127.0.0.1:{server.server_port}"}}], "contexts": [{"name": "fake", "context": {"cluster": "fake"}}], "current-context": "fake"}))
-                options = {"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": {"uid": "uid-1", "resourceVersion": "9"}}
-                result = gateway.subprocess.run(["kubectl", "--kubeconfig", str(kubeconfig), "delete", "--raw", "/api/v1/namespaces/platform/configmaps/" + gateway.LOCK, "-f", "-", "--request-timeout=20s"], input=json.dumps(options), capture_output=True, text=True, timeout=10)
+                kubeconfig.write_text(
+                    json.dumps(
+                        {
+                            "apiVersion": "v1",
+                            "kind": "Config",
+                            "clusters": [
+                                {
+                                    "name": "fake",
+                                    "cluster": {
+                                        "server": f"http://127.0.0.1:{server.server_port}"
+                                    },
+                                }
+                            ],
+                            "contexts": [
+                                {"name": "fake", "context": {"cluster": "fake"}}
+                            ],
+                            "current-context": "fake",
+                        }
+                    )
+                )
+                options = {
+                    "apiVersion": "v1",
+                    "kind": "DeleteOptions",
+                    "preconditions": {"uid": "uid-1", "resourceVersion": "9"},
+                }
+                result = gateway.subprocess.run(
+                    [
+                        "kubectl",
+                        "--kubeconfig",
+                        str(kubeconfig),
+                        "delete",
+                        "--raw",
+                        "/api/v1/namespaces/platform/configmaps/" + gateway.LOCK,
+                        "-f",
+                        "-",
+                        "--request-timeout=20s",
+                    ],
+                    input=json.dumps(options),
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
                 self.assertEqual(result.returncode, 0, result.stderr)
         finally:
-            server.shutdown(); server.server_close(); thread.join(timeout=5)
-        self.assertEqual(received, [("/api/v1/namespaces/platform/configmaps/" + gateway.LOCK, options)])
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+        self.assertEqual(
+            received,
+            [("/api/v1/namespaces/platform/configmaps/" + gateway.LOCK, options)],
+        )
 
     def test_unexpected_outpost_after_patch_retains_lock(self):
-        api = FakeAPI(); lock = SimpleNamespace(retain=False)
+        api = FakeAPI()
+        lock = SimpleNamespace(retain=False)
         original = api.request
+
         def changed(path, **kwargs):
             response = original(path, **kwargs)
-            if kwargs.get("method", "GET") == "GET" and path.startswith("outposts/instances/"):
+            if kwargs.get("method", "GET") == "GET" and path.startswith(
+                "outposts/instances/"
+            ):
                 return {"type": "proxy", "providers": [7]}
             return response
+
         api.request = changed
         with self.assertRaises(gateway.ReconciliationError):
             gateway.reconcile_outpost(api, lock, 7)
         self.assertTrue(lock.retain)
 
     def test_scope_and_token_validation(self):
-        api = FakeAPI(); gateway.preflight(api)
+        api = FakeAPI()
+        gateway.preflight(api)
         original = api.request
+
         def wrong(path, **kwargs):
-            if path == "core/users/me/": return {"user": {"type": "internal", "is_superuser": True, "is_active": True}}
+            if path == "core/users/me/":
+                return {
+                    "user": {
+                        "type": "internal",
+                        "is_superuser": True,
+                        "is_active": True,
+                    }
+                }
             return original(path, **kwargs)
+
         api.request = wrong
-        with self.assertRaises(gateway.ReconciliationError): gateway.preflight(api)
+        with self.assertRaises(gateway.ReconciliationError):
+            gateway.preflight(api)
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "token"; path.write_text("test-token\n")
-            if os.name != "nt": path.chmod(0o600)
+            path = Path(tmp) / "token"
+            path.write_text("test-token\n")
+            if os.name != "nt":
+                path.chmod(0o600)
             self.assertEqual(gateway.read_token(path), "test-token")
             path.write_text("bad token")
-            with self.assertRaises(gateway.ReconciliationError): gateway.read_token(path)
+            with self.assertRaises(gateway.ReconciliationError):
+                gateway.read_token(path)
 
     def test_import_wait_is_bounded(self):
-        api = FakeAPI(); api.blueprint["status"] = "unknown"
+        api = FakeAPI()
+        api.blueprint["status"] = "unknown"
         with self.assertRaises(gateway.ReconciliationError):
             gateway.wait_for_import(api, "example", ORIGIN, CONTENT, timeout=0)
 
@@ -209,12 +375,22 @@ class AuthentikGatewayTest(unittest.TestCase):
         class Process:
             stdout = iter(["Forwarding from 127.0.0.1:43210 -> 9000\n"])
             stopped = False
-            def poll(self): return None
-            def terminate(self): self.stopped = True
-            def wait(self, timeout): return 0
+
+            def poll(self):
+                return None
+
+            def terminate(self):
+                self.stopped = True
+
+            def wait(self, timeout):
+                return 0
+
         process = Process()
         with patch.object(gateway.subprocess, "Popen", return_value=process) as popen:
-            with gateway.port_forward(["kubectl", "--context", "test"], timeout=1) as (port, current):
+            with gateway.port_forward(["kubectl", "--context", "test"], timeout=1) as (
+                port,
+                current,
+            ):
                 self.assertEqual(port, 43210)
                 self.assertIs(current, process)
         command = popen.call_args.args[0]
@@ -226,9 +402,16 @@ class AuthentikGatewayTest(unittest.TestCase):
         class Process:
             stdout = iter([])
             stopped = False
-            def poll(self): return 1
-            def terminate(self): self.stopped = True
-            def wait(self, timeout): return 0
+
+            def poll(self):
+                return 1
+
+            def terminate(self):
+                self.stopped = True
+
+            def wait(self, timeout):
+                return 0
+
         process = Process()
         with patch.object(gateway.subprocess, "Popen", return_value=process):
             with self.assertRaises(gateway.ReconciliationError):

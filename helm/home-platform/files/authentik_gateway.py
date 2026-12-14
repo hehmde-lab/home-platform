@@ -1,5 +1,6 @@
 import argparse
 import ssl
+
 """Narrow Authentik 2026.8.5 registration verification and outpost reconciliation."""
 
 import hashlib
@@ -47,17 +48,32 @@ def read_token(path):
 def port_forward(kubectl, timeout=30):
     """Let kubectl bind a random loopback port; never expose its output or credentials."""
     try:
-        process = subprocess.Popen(kubectl + ["-n", "platform", "port-forward", "--address", "127.0.0.1",
-                                             "service/platform-authentik", ":9000"],
-                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                   text=True, encoding="utf-8", errors="replace")
+        process = subprocess.Popen(
+            kubectl
+            + [
+                "-n",
+                "platform",
+                "port-forward",
+                "--address",
+                "127.0.0.1",
+                "service/platform-authentik",
+                ":9000",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
     except OSError as exc:
         raise ReconciliationError("cannot start local Authentik connection") from exc
     lines = queue.Queue()
+
     def drain():
         for line in process.stdout:
             lines.put(line)
         lines.put(None)
+
     thread = threading.Thread(target=drain, daemon=True)
     thread.start()
     try:
@@ -97,15 +113,24 @@ class API:
     def __init__(self, port, process, token):
         self.base = f"http://127.0.0.1:{port}/api/v3/"
         self.process, self.token = process, token
-        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+        self.opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), NoRedirect()
+        )
 
     def request(self, path, *, method="GET", body=None, missing_ok=False):
         if self.process.poll() is not None:
             raise ReconciliationError("local Authentik connection closed")
         data = json.dumps(body).encode() if body is not None else None
-        request = urllib.request.Request(self.base + path, data=data, method=method,
-                                         headers={"Authorization": "Bearer " + self.token,
-                                                  "Accept": "application/json", "Content-Type": "application/json"})
+        request = urllib.request.Request(
+            self.base + path,
+            data=data,
+            method=method,
+            headers={
+                "Authorization": "Bearer " + self.token,
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+            },
+        )
         try:
             with self.opener.open(request, timeout=20) as response:
                 data = response.read(2_000_001)
@@ -118,7 +143,9 @@ class API:
         except urllib.error.HTTPError as exc:
             if exc.code == 404 and missing_ok:
                 raise PendingImport() from None
-            raise ReconciliationError(f"Authentik API request failed (HTTP {exc.code})") from None
+            raise ReconciliationError(
+                f"Authentik API request failed (HTTP {exc.code})"
+            ) from None
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
             raise ReconciliationError("Authentik API request failed") from exc
 
@@ -132,7 +159,12 @@ class API:
             if not isinstance(pagination, dict) or not isinstance(entries, list):
                 raise ReconciliationError("Authentik API returned an invalid list")
             total, count = pagination.get("total_pages"), pagination.get("count")
-            if not isinstance(total, int) or not isinstance(count, int) or total > 100 or total < 0:
+            if (
+                not isinstance(total, int)
+                or not isinstance(count, int)
+                or total > 100
+                or total < 0
+            ):
                 raise ReconciliationError("Authentik API returned invalid pagination")
             if expected_count is not None and count != expected_count:
                 raise ReconciliationError("Authentik data changed during listing")
@@ -147,18 +179,31 @@ class API:
 
 def preflight(api):
     identity = api.request("core/users/me/").get("user", {})
-    if identity.get("type") != "service_account" or identity.get("is_superuser") is not False or identity.get("is_active") is not True:
-        raise ReconciliationError("Authentik token must belong to an active non-superuser service account")
+    if (
+        identity.get("type") != "service_account"
+        or identity.get("is_superuser") is not False
+        or identity.get("is_active") is not True
+    ):
+        raise ReconciliationError(
+            "Authentik token must belong to an active non-superuser service account"
+        )
     if api.request("admin/version/").get("version_current") != "2026.8.5":
-        raise ReconciliationError("unsupported Authentik version; this reconciler requires 2026.8.5")
-    outpost = unique(api.listing("outposts/instances/", name__iexact="authentik Embedded Outpost"),
-                     "name", "authentik Embedded Outpost")
+        raise ReconciliationError(
+            "unsupported Authentik version; this reconciler requires 2026.8.5"
+        )
+    outpost = unique(
+        api.listing("outposts/instances/", name__iexact="authentik Embedded Outpost"),
+        "name",
+        "authentik Embedded Outpost",
+    )
     if outpost.get("type") != "proxy":
         raise ReconciliationError("the embedded Authentik outpost is not a proxy")
 
 
 def unique(items, key, expected, *, missing_pending=False):
-    matches = [item for item in items if isinstance(item, dict) and item.get(key) == expected]
+    matches = [
+        item for item in items if isinstance(item, dict) and item.get(key) == expected
+    ]
     if not matches and missing_pending:
         raise PendingImport()
     if len(matches) != 1:
@@ -166,54 +211,108 @@ def unique(items, key, expected, *, missing_pending=False):
     return matches[0]
 
 
-def verify_import(api, slug, origin, content):
+def verify_import(api, slug, origin, content, suffix=""):
     """Validate the applied exact file and security-relevant resulting objects."""
     digest = hashlib.sha512(content.encode("utf-8")).hexdigest()
-    blueprint = unique(api.listing("managed/blueprints/", path="custom/application-registered.yaml"),
-                       "path", "custom/application-registered.yaml", missing_pending=True)
-    if blueprint.get("status") != "successful" or blueprint.get("enabled") is not True or blueprint.get("last_applied_hash") != digest:
+    path = f"custom/application-registered{suffix}.yaml"
+    blueprint = unique(
+        api.listing("managed/blueprints/", path=path),
+        "path",
+        path,
+        missing_pending=True,
+    )
+    if (
+        blueprint.get("status") != "successful"
+        or blueprint.get("enabled") is not True
+        or blueprint.get("last_applied_hash") != digest
+    ):
         raise PendingImport()
-    app = api.request("core/applications/" + urllib.parse.quote(slug, safe="") + "/", missing_ok=True)
-    if app.get("slug") != slug or type(app.get("provider")) is not int or not isinstance(app.get("pk"), str):
-        raise ReconciliationError("application registration differs from the expected blueprint")
+    app = api.request(
+        "core/applications/" + urllib.parse.quote(slug, safe="") + "/", missing_ok=True
+    )
+    if (
+        app.get("slug") != slug
+        or type(app.get("provider")) is not int
+        or not isinstance(app.get("pk"), str)
+    ):
+        raise ReconciliationError(
+            "application registration differs from the expected blueprint"
+        )
     provider = api.request(f"providers/proxy/{app['provider']}/", missing_ok=True)
-    if (provider.get("pk") != app["provider"] or provider.get("name") != slug + "-forward-auth"
-            or provider.get("mode") != "forward_single" or provider.get("external_host") != origin
-            or provider.get("skip_path_regex") != ""):
-        raise ReconciliationError("proxy provider differs from the expected secure configuration")
-    for key, expected in (("authorization_flow", "default-provider-authorization-implicit-consent"),
-                          ("invalidation_flow", "default-provider-invalidation-flow")):
+    if (
+        provider.get("pk") != app["provider"]
+        or provider.get("name") != slug + "-forward-auth"
+        or provider.get("mode") != "forward_single"
+        or provider.get("external_host") != origin
+        or provider.get("skip_path_regex") != ""
+    ):
+        raise ReconciliationError(
+            "proxy provider differs from the expected secure configuration"
+        )
+    for other in api.listing("providers/proxy/"):
+        if other.get("pk") == app["provider"]:
+            continue
+        host = urllib.parse.urlsplit(other.get("external_host") or "").hostname
+        if host == urllib.parse.urlsplit(origin).hostname:
+            raise ReconciliationError(
+                "another proxy provider uses this application host"
+            )
+    for key, expected in (
+        ("authorization_flow", "default-provider-authorization-implicit-consent"),
+        ("invalidation_flow", "default-provider-invalidation-flow"),
+    ):
         flow_id = provider.get(key)
-        if not isinstance(flow_id, str) or not re.fullmatch(r"[0-9a-fA-F-]{36}", flow_id):
+        if not isinstance(flow_id, str) or not re.fullmatch(
+            r"[0-9a-fA-F-]{36}", flow_id
+        ):
             raise ReconciliationError("proxy provider flow is invalid")
         flow = api.request("flows/instances/" + expected + "/")
         if flow.get("slug") != expected or flow.get("pk") != flow_id:
             raise ReconciliationError("proxy provider uses an unexpected flow")
-    group = unique(api.listing("core/groups/", name=slug + "-users", include_users="false"),
-                   "name", slug + "-users", missing_pending=True)
+    group = unique(
+        api.listing("core/groups/", name=slug + "-users", include_users="false"),
+        "name",
+        slug + "-users",
+        missing_pending=True,
+    )
     if not isinstance(group.get("pk"), str) or group.get("is_superuser") is not False:
         raise ReconciliationError("users group has an invalid identifier")
     bindings = api.listing("policies/bindings/", target=app["pk"])
-    enabled = [item for item in bindings if isinstance(item, dict) and item.get("enabled") is True]
+    enabled = [
+        item
+        for item in bindings
+        if isinstance(item, dict) and item.get("enabled") is True
+    ]
     if not enabled:
         raise PendingImport()
-    if (len(enabled) != 1 or enabled[0].get("target") != app["pk"] or enabled[0].get("group") != group["pk"]
-            or enabled[0].get("policy") is not None or enabled[0].get("user") is not None
-            or enabled[0].get("negate") is not False or enabled[0].get("order") != 0
-            or enabled[0].get("failure_result") is not False or enabled[0].get("expiring") is not False):
-        raise ReconciliationError("application policy bindings do not enforce the expected users group")
+    if (
+        len(enabled) != 1
+        or enabled[0].get("target") != app["pk"]
+        or enabled[0].get("group") != group["pk"]
+        or enabled[0].get("policy") is not None
+        or enabled[0].get("user") is not None
+        or enabled[0].get("negate") is not False
+        or enabled[0].get("order") != 0
+        or enabled[0].get("failure_result") is not False
+        or enabled[0].get("expiring") is not False
+    ):
+        raise ReconciliationError(
+            "application policy bindings do not enforce the expected users group"
+        )
     return app["provider"]
 
 
-def wait_for_import(api, slug, origin, content, timeout=300):
+def wait_for_import(api, slug, origin, content, timeout=300, suffix=""):
     deadline = time.monotonic() + timeout
     while True:
         try:
-            return verify_import(api, slug, origin, content)
+            return verify_import(api, slug, origin, content, suffix)
         except PendingImport:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise ReconciliationError("timed out waiting for the exact blueprint import") from None
+                raise ReconciliationError(
+                    "timed out waiting for the exact blueprint import"
+                ) from None
             time.sleep(min(3, remaining))
 
 
@@ -222,53 +321,109 @@ LOCK = "platform-authentik-outpost-writer-lock"
 
 class OutpostLock:
     """No expiration/stealing: on crash, an operator must verify the writer stopped."""
+
     def __init__(self, kubectl, run):
         self.kubectl, self.run = kubectl, run
         self.uid = self.version = None
         self.retain = False
 
     def __enter__(self):
-        body = {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": LOCK, "namespace": "platform"},
-                "data": {"owner": str(uuid.uuid4())}}
+        body = {
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": {"name": LOCK, "namespace": "platform"},
+            "data": {"owner": str(uuid.uuid4())},
+        }
         try:
-            created = self.run(self.kubectl + ["-n", "platform", "create", "-f", "-", "-o", "json", "--request-timeout=20s"],
-                               parse_json=True, input_data=json.dumps(body))
+            created = self.run(
+                self.kubectl
+                + [
+                    "-n",
+                    "platform",
+                    "create",
+                    "-f",
+                    "-",
+                    "-o",
+                    "json",
+                    "--request-timeout=20s",
+                ],
+                parse_json=True,
+                input_data=json.dumps(body),
+            )
         except Exception as exc:
-            raise ReconciliationError("outpost writer lock is unavailable; inspect existing lock and writer") from exc
+            raise ReconciliationError(
+                "outpost writer lock is unavailable; inspect existing lock and writer"
+            ) from exc
         meta = created.get("metadata", {})
         self.uid, self.version = meta.get("uid"), meta.get("resourceVersion")
         if not self.uid or not self.version:
-            raise ReconciliationError("outpost writer lock has invalid identity; inspect it before retrying")
+            raise ReconciliationError(
+                "outpost writer lock has invalid identity; inspect it before retrying"
+            )
         return self
 
     def __exit__(self, exc_type, exc, tb):
         if self.retain:
             return False
-        options = {"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": {"uid": self.uid, "resourceVersion": self.version}}
+        options = {
+            "apiVersion": "v1",
+            "kind": "DeleteOptions",
+            "preconditions": {"uid": self.uid, "resourceVersion": self.version},
+        }
         try:
-            self.run(self.kubectl + ["delete", "--raw", "/api/v1/namespaces/platform/configmaps/" + LOCK,
-                                     "-f", "-", "--request-timeout=20s"], input_data=json.dumps(options))
+            self.run(
+                self.kubectl
+                + [
+                    "delete",
+                    "--raw",
+                    "/api/v1/namespaces/platform/configmaps/" + LOCK,
+                    "-f",
+                    "-",
+                    "--request-timeout=20s",
+                ],
+                input_data=json.dumps(options),
+            )
         except Exception as error:
-            raise ReconciliationError("cannot safely release outpost writer lock; inspect it before retrying") from error
+            raise ReconciliationError(
+                "cannot safely release outpost writer lock; inspect it before retrying"
+            ) from error
         return False
 
 
 def reconcile_outpost(api, lock, provider):
-    outpost = unique(api.listing("outposts/instances/", name__iexact="authentik Embedded Outpost"),
-                     "name", "authentik Embedded Outpost")
+    outpost = unique(
+        api.listing("outposts/instances/", name__iexact="authentik Embedded Outpost"),
+        "name",
+        "authentik Embedded Outpost",
+    )
     old = outpost.get("providers")
-    if outpost.get("type") != "proxy" or not isinstance(outpost.get("pk"), str) or not isinstance(old, list) or any(type(x) is not int for x in old) or len(set(old)) != len(old):
+    if (
+        outpost.get("type") != "proxy"
+        or not isinstance(outpost.get("pk"), str)
+        or not isinstance(old, list)
+        or any(type(x) is not int for x in old)
+        or len(set(old)) != len(old)
+    ):
         raise ReconciliationError("embedded outpost has an unexpected configuration")
     if provider in old:
         return
     requested = old + [provider]
     # An ambiguous PATCH result must retain the lock: the server might still apply it.
     lock.retain = True
-    api.request("outposts/instances/" + urllib.parse.quote(outpost["pk"], safe="") + "/",
-                method="PATCH", body={"type": "proxy", "providers": requested})
-    observed = api.request("outposts/instances/" + urllib.parse.quote(outpost["pk"], safe="") + "/")
-    if observed.get("type") != "proxy" or set(observed.get("providers", [])) != set(requested):
-        raise ReconciliationError("outpost provider update could not be verified; writer lock retained")
+    api.request(
+        "outposts/instances/" + urllib.parse.quote(outpost["pk"], safe="") + "/",
+        method="PATCH",
+        body={"type": "proxy", "providers": requested},
+    )
+    observed = api.request(
+        "outposts/instances/" + urllib.parse.quote(outpost["pk"], safe="") + "/"
+    )
+    if observed.get("type") != "proxy" or set(observed.get("providers", [])) != set(
+        requested
+    ):
+        raise ReconciliationError(
+            "outpost provider update could not be verified; writer lock retained"
+        )
     lock.retain = False
 
 
@@ -299,20 +454,39 @@ def projected_token(path, *, private=False):
 
 
 class KubernetesAPI:
-    def __init__(self, token_path=SA_DIR / "token", ca_path=SA_DIR / "ca.crt"):
+    def __init__(
+        self,
+        token_path=SA_DIR / "token",
+        ca_path=SA_DIR / "ca.crt",
+        *,
+        suffix="",
+        owner=None,
+    ):
+        self.suffix = suffix
+        self.owner = owner
         self.token_path = token_path
         try:
             context = ssl.create_default_context(cafile=str(ca_path))
         except (OSError, ssl.SSLError):
             raise ReconciliationError("cannot load Kubernetes API CA") from None
         self.opener = urllib.request.build_opener(
-            urllib.request.ProxyHandler({}), NoRedirect(), urllib.request.HTTPSHandler(context=context))
+            urllib.request.ProxyHandler({}),
+            NoRedirect(),
+            urllib.request.HTTPSHandler(context=context),
+        )
 
     def request(self, path, method="GET", body=None, *, missing_ok=False):
         data = json.dumps(body).encode() if body is not None else None
-        req = urllib.request.Request(KUBE_BASE + path, data=data, method=method,
-            headers={"Authorization": "Bearer " + projected_token(self.token_path),
-                     "Content-Type": "application/json", "Accept": "application/json"})
+        req = urllib.request.Request(
+            KUBE_BASE + path,
+            data=data,
+            method=method,
+            headers={
+                "Authorization": "Bearer " + projected_token(self.token_path),
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+        )
         try:
             with self.opener.open(req, timeout=20) as response:
                 data = response.read(2_000_001)
@@ -325,33 +499,53 @@ class KubernetesAPI:
         except urllib.error.HTTPError as exc:
             if exc.code == 404 and missing_ok:
                 return None
-            raise ReconciliationError(f"Kubernetes API request failed (HTTP {exc.code})") from None
+            raise ReconciliationError(
+                f"Kubernetes API request failed (HTTP {exc.code})"
+            ) from None
         except (urllib.error.URLError, TimeoutError, OSError, ValueError):
             raise ReconciliationError("Kubernetes API request failed") from None
 
     def slot(self):
-        obj = self.request(f"/api/v1/namespaces/{NAMESPACE}/configmaps/{SLOT}")
+        obj = self.request(
+            f"/api/v1/namespaces/{NAMESPACE}/configmaps/{SLOT}{self.suffix}"
+        )
         data = obj.get("data", {})
         content = data.get("application.yaml") if isinstance(data, dict) else None
         if not isinstance(content, str) or not content:
             raise ReconciliationError("registration slot has no blueprint")
         metadata = obj.get("metadata", {})
+        annotations = metadata.get("annotations", {})
+        if self.owner != (
+            annotations.get("meta.helm.sh/release-name"),
+            annotations.get("meta.helm.sh/release-namespace"),
+        ):
+            raise ReconciliationError("registration owner does not match this release")
         if not metadata.get("uid") or not metadata.get("resourceVersion"):
             raise ReconciliationError("registration slot lacks Kubernetes identity")
         return content, metadata["uid"], metadata["resourceVersion"]
 
     def evidence(self, data):
-        path = f"/api/v1/namespaces/{NAMESPACE}/configmaps/{EVIDENCE}"
+        path = f"/api/v1/namespaces/{NAMESPACE}/configmaps/{EVIDENCE}{self.suffix}"
         old = self.request(path, missing_ok=True)
-        metadata = {"name": EVIDENCE, "namespace": NAMESPACE}
+        metadata = {"name": EVIDENCE + self.suffix, "namespace": NAMESPACE}
         if old is not None:
             version = old.get("metadata", {}).get("resourceVersion")
             if not version:
-                raise ReconciliationError("verification evidence lacks Kubernetes identity")
+                raise ReconciliationError(
+                    "verification evidence lacks Kubernetes identity"
+                )
             metadata["resourceVersion"] = version
-        body = {"apiVersion": "v1", "kind": "ConfigMap", "metadata": metadata, "data": data}
-        self.request(path if old is not None else f"/api/v1/namespaces/{NAMESPACE}/configmaps",
-                     "PUT" if old is not None else "POST", body)
+        body = {
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": metadata,
+            "data": data,
+        }
+        self.request(
+            path if old is not None else f"/api/v1/namespaces/{NAMESPACE}/configmaps",
+            "PUT" if old is not None else "POST",
+            body,
+        )
         observed = self.request(path)
         if observed.get("data") != data:
             raise ReconciliationError("verification evidence could not be confirmed")
@@ -363,20 +557,34 @@ class InClusterLock:
         self.uid = self.version = None
 
     def __enter__(self):
-        obj = self.kube.request(f"/api/v1/namespaces/{NAMESPACE}/configmaps", "POST", {
-            "apiVersion": "v1", "kind": "ConfigMap",
-            "metadata": {"name": LOCK, "namespace": NAMESPACE}, "data": {"owner": str(uuid.uuid4())}})
+        obj = self.kube.request(
+            f"/api/v1/namespaces/{NAMESPACE}/configmaps",
+            "POST",
+            {
+                "apiVersion": "v1",
+                "kind": "ConfigMap",
+                "metadata": {"name": LOCK, "namespace": NAMESPACE},
+                "data": {"owner": str(uuid.uuid4())},
+            },
+        )
         meta = obj.get("metadata", {})
         self.uid, self.version = meta.get("uid"), meta.get("resourceVersion")
         if not self.uid or not self.version:
-            raise ReconciliationError("outpost lock has invalid identity; inspect it before retrying")
+            raise ReconciliationError(
+                "outpost lock has invalid identity; inspect it before retrying"
+            )
         return self
 
     def __exit__(self, exc_type, exc, tb):
         if not self.retain:
-            options = {"apiVersion": "v1", "kind": "DeleteOptions",
-                       "preconditions": {"uid": self.uid, "resourceVersion": self.version}}
-            self.kube.request(f"/api/v1/namespaces/{NAMESPACE}/configmaps/{LOCK}", "DELETE", options)
+            options = {
+                "apiVersion": "v1",
+                "kind": "DeleteOptions",
+                "preconditions": {"uid": self.uid, "resourceVersion": self.version},
+            }
+            self.kube.request(
+                f"/api/v1/namespaces/{NAMESPACE}/configmaps/{LOCK}", "DELETE", options
+            )
         return False
 
 
@@ -385,7 +593,9 @@ class InClusterAuthentik(API):
         self.base = AUTH_BASE
         self.token = projected_token(token_path, private=True)
         self.process = _Running()
-        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+        self.opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), NoRedirect()
+        )
 
 
 class _Running:
@@ -393,12 +603,26 @@ class _Running:
         return None
 
 
-def reconcile(kube, api, slug, origin, expected_sha256, release, namespace, revision, timeout=300):
+def reconcile(
+    kube,
+    api,
+    slug,
+    origin,
+    expected_sha256,
+    release,
+    namespace,
+    revision,
+    timeout=300,
+    suffix="",
+):
     """Verify the live slot and Authentik state, then reconcile the shared outpost."""
+
     def expected_slot():
         content, uid, version = kube.slot()
         if hashlib.sha256(content.encode("utf-8")).hexdigest() != expected_sha256:
-            raise ReconciliationError("registration does not match the expected blueprint")
+            raise ReconciliationError(
+                "registration does not match the expected blueprint"
+            )
         return content, uid, version
 
     content, uid, version = expected_slot()
@@ -406,10 +630,20 @@ def reconcile(kube, api, slug, origin, expected_sha256, release, namespace, revi
         runner_hash = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     except OSError:
         raise ReconciliationError("cannot verify reconciler executable files") from None
-    evidence = {"state": "pending", "sha256": expected_sha256, "slug": slug, "origin": origin,
-                "slot-uid": uid, "slot-resource-version": version, "release": release,
-                "namespace": namespace, "revision": revision, "code-sha256": runner_hash,
-                "provider-id": "", "outpost-id": ""}
+    evidence = {
+        "state": "pending",
+        "sha256": expected_sha256,
+        "slug": slug,
+        "origin": origin,
+        "slot-uid": uid,
+        "slot-resource-version": version,
+        "release": release,
+        "namespace": namespace,
+        "revision": revision,
+        "code-sha256": runner_hash,
+        "provider-id": "",
+        "outpost-id": "",
+    }
     with InClusterLock(kube) as lock:
         lock.retain = True
         kube.evidence(evidence)
@@ -417,26 +651,45 @@ def reconcile(kube, api, slug, origin, expected_sha256, release, namespace, revi
         if expected_slot() != (content, uid, version):
             raise ReconciliationError("registration changed during reconciliation")
         preflight(api)
-        wait_for_import(api, slug, origin, content, timeout)
-        provider = verify_import(api, slug, origin, content)
+        wait_for_import(api, slug, origin, content, timeout, suffix)
+        provider = verify_import(api, slug, origin, content, suffix)
         reconcile_outpost(api, lock, provider)
-        outpost = unique(api.listing("outposts/instances/", name__iexact="authentik Embedded Outpost"),
-                                 "name", "authentik Embedded Outpost")
-        if (outpost.get("type") != "proxy" or not isinstance(outpost.get("pk"), str)
-                or not re.fullmatch(r"[0-9a-fA-F-]{36}", outpost["pk"])
-                or not isinstance(outpost.get("providers"), list)
-                or type(provider) is not int or provider <= 0 or provider not in outpost["providers"]):
+        outpost = unique(
+            api.listing(
+                "outposts/instances/", name__iexact="authentik Embedded Outpost"
+            ),
+            "name",
+            "authentik Embedded Outpost",
+        )
+        if (
+            outpost.get("type") != "proxy"
+            or not isinstance(outpost.get("pk"), str)
+            or not re.fullmatch(r"[0-9a-fA-F-]{36}", outpost["pk"])
+            or not isinstance(outpost.get("providers"), list)
+            or type(provider) is not int
+            or provider <= 0
+            or provider not in outpost["providers"]
+        ):
             raise ReconciliationError("outpost assignment could not be verified")
         if expected_slot() != (content, uid, version):
             raise ReconciliationError("registration changed during reconciliation")
         lock.retain = True
-        kube.evidence({**evidence, "state": "verified", "provider-id": str(provider),
-                       "outpost-id": outpost["pk"].lower()})
+        kube.evidence(
+            {
+                **evidence,
+                "state": "verified",
+                "provider-id": str(provider),
+                "outpost-id": outpost["pk"].lower(),
+            }
+        )
         lock.retain = False
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Verify and reconcile an Authentik application registration")
+    parser = argparse.ArgumentParser(
+        description="Verify and reconcile an Authentik application registration"
+    )
+    parser.add_argument("--slot-index", type=int, default=0)
     parser.add_argument("--slug", required=True)
     parser.add_argument("--origin", required=True)
     parser.add_argument("--blueprint-sha256", required=True)
@@ -445,18 +698,35 @@ def main(argv=None):
     parser.add_argument("--revision", required=True)
     parser.add_argument("--timeout", type=int, default=300)
     args = parser.parse_args(argv)
-    if (not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", args.slug) or len(args.slug) > 48
-            or not re.fullmatch(r"https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+ts\.net", args.origin)
-            or not re.fullmatch(r"[a-f0-9]{64}", args.blueprint_sha256)
-            or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,51}[a-z0-9])?", args.release)
-            or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", args.namespace)
-            or not re.fullmatch(r"[1-9][0-9]{0,9}", args.revision)
-            or not 15 <= args.timeout <= 1800):
+    if (
+        not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", args.slug)
+        or len(args.slug) > 48
+        or not re.fullmatch(
+            r"https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+ts\.net", args.origin
+        )
+        or not re.fullmatch(r"[a-f0-9]{64}", args.blueprint_sha256)
+        or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,51}[a-z0-9])?", args.release)
+        or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", args.namespace)
+        or not re.fullmatch(r"[1-9][0-9]{0,9}", args.revision)
+        or not 0 <= args.slot_index < 999
+        or not 15 <= args.timeout <= 1800
+    ):
         parser.error("invalid registration arguments")
     try:
-        reconcile(KubernetesAPI(), InClusterAuthentik("/var/run/authentik/token"),
-                  args.slug, args.origin, args.blueprint_sha256, args.release, args.namespace,
-                  args.revision, args.timeout)
+        suffix = f"-{args.slot_index}" if args.slot_index else ""
+        kube = KubernetesAPI(suffix=suffix, owner=(args.release, args.namespace))
+        reconcile(
+            kube,
+            InClusterAuthentik("/var/run/authentik/token"),
+            args.slug,
+            args.origin,
+            args.blueprint_sha256,
+            args.release,
+            args.namespace,
+            args.revision,
+            args.timeout,
+            suffix,
+        )
     except ReconciliationError as exc:
         print(f"reconciliation failed: {exc}")
         return 1

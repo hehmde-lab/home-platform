@@ -1,4 +1,5 @@
 """Exercise private OCI chart setup with stubbed Helm and Kubernetes commands."""
+
 import base64
 import os
 import json
@@ -10,25 +11,28 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-BASH = r'C:\Program Files\Git\bin\bash.exe' if os.name == 'nt' else shutil.which('bash')
-SHA = 'a' * 40
+BASH = r"C:\Program Files\Git\bin\bash.exe" if os.name == "nt" else shutil.which("bash")
+SHA = "a" * 40
 
 
 class SetupOciTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
-        (self.root / 'bin').mkdir()
-        (self.root / 'scripts').mkdir()
-        (self.root / 'data/postgres').mkdir(parents=True)
-        (self.root / 'data/silo').mkdir(parents=True)
-        (self.root / 'data/authentik-postgres').mkdir(parents=True)
-        self.kubeconfig = self.root / 'kubeconfig'
+        (self.root / "bin").mkdir()
+        (self.root / "scripts").mkdir()
+        (self.root / "data/postgres").mkdir(parents=True)
+        (self.root / "data/silo").mkdir(parents=True)
+        (self.root / "data/authentik-postgres").mkdir(parents=True)
+        self.kubeconfig = self.root / "kubeconfig"
         self.kubeconfig.touch()
-        self.trace = self.root / 'trace'
-        self.auth = self.root / 'auth'
-        self.stub('helm', '''echo "helm $*" >> "$TRACE"
+        self.trace = self.root / "trace"
+        self.auth = self.root / "auth"
+        self.stub(
+            "helm",
+            """echo "helm $*" >> "$TRACE"
         case "$1 $2" in
+          'show values') [[ ${TEST_OLD_CHART:-} ]] || echo '    registrationGuardUpgrade: false' ;;
           'show chart')
             [[ -f $AUTH_FILE ]] || exit 1
             echo 'appVersion: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
@@ -43,11 +47,15 @@ class SetupOciTests(unittest.TestCase):
             [[ ${TEST_EXISTING:-} || -f $AUTH_FILE.installed ]] || exit 1
             echo '{"version":1,"info":{"status":"deployed"}}' ;;
           'list --namespace') echo '[{"name":"home-platform","chart":"home-platform-'"${TEST_INSTALLED_VERSION:-0.1.1}"'"}]' ;;
-          'get values') echo '{}' ;;
+          'get values') echo "$TEST_VALUES" ;;
           'upgrade --install') touch "$AUTH_FILE.installed" "$AUTH_FILE.operator"; [[ ${TEST_BOOTSTRAP_MISSING:-} ]] || touch "$AUTH_FILE.recon" ;;
-        esac''')
-        self.stub('kubectl', '''echo "kubectl $*" >> "$TRACE"
+        esac""",
+        )
+        self.stub(
+            "kubectl",
+            """echo "kubectl $*" >> "$TRACE"
         if env | grep -Eq 'fixture-registry-token|fixture-auth-token'; then exit 97; fi
+        if [[ $* == 'get validatingadmissionpolicy platform-protect-application-registration '* ]]; then echo "${TEST_GUARD:-multi}"; fi
         if [[ $* == *'get namespace platform'* ]]; then echo namespace/platform; fi
         if [[ $* == *'get secret ghcr-pull'* ]]; then
           if [[ ${TEST_BAD_PULL:-} ]]; then echo 'Opaque present'
@@ -77,351 +85,557 @@ class SetupOciTests(unittest.TestCase):
         if [[ ${TEST_EXISTING:-} && $* == *'get secret operator-oauth'* ]]; then echo secret/operator-oauth; fi
         if [[ ${TEST_MYSQL:-} && $* == *'get pv platform-mysql-data'* ]]; then echo pv/platform-mysql-data; fi
         if [[ $* == *'get deployment operator'* && ( ! ${TEST_OPERATOR_MISSING:-} || -f $AUTH_FILE.operator ) ]]; then echo deployment/operator; fi
-        exit 0''')
-        self.stub('python3', '''if [[ $1 == -c ]]; then
+        exit 0""",
+        )
+        self.stub(
+            "python3",
+            '''if [[ $1 == -c ]]; then
           if [[ $2 == *'import base64, json, sys'* || $2 == *'json.dump({"apiVersion":"v1"'* ]]; then exec "$REAL_PYTHON" "$@"; fi
           if [[ $2 == *'x["chart"]'* ]]; then cat >/dev/null; echo home-platform-${TEST_INSTALLED_VERSION:-0.1.1}; exit 0; fi
-          if [[ $2 == *'identity = values.get'* ]]; then cat >/dev/null; printf '%s\\n%s\\n%s\\n' "${TEST_IDENTITY_ENABLED:-false}" "${TEST_IDENTITY_ORIGIN:-}" "${TEST_GATEWAY_ENABLED:-false}"; exit 0; fi
+          if [[ $2 == *'identity = values.get'* ]]; then exec "$REAL_PYTHON" "$@"; fi
           [[ ${TEST_FAILED_RELEASE:-} ]] && exit 1; exit 0; fi
         if [[ $1 == *tailscale-domain.py ]]; then [[ ${TEST_DOMAIN_FAIL:-} ]] && exit 1; echo tail123.ts.net; exit 0; fi
-        echo 'tailscale bootstrap' >> "$TRACE"''')
-        self.stub('openssl', "printf '0123456789abcdef0123456789abcdef\\n'")
-        self.stub('k3s', 'exit 0')
-        self.stub('install', 'mkdir -p "${@: -1}"')
-        (self.root / 'scripts/k3s-encryption-check.sh').write_text('require_k3s_secretbox() { :; }\n')
-        (self.root / 'scripts/tailscale-bootstrap.py').touch()
-        (self.root / 'scripts/tailscale-domain.py').touch()
-        source = (ROOT / 'scripts/setup-home-platform.sh').read_text(encoding='utf8')
-        source = source.replace('[[ $EUID -eq 0 ]]', 'true').replace('[[ -t 0 ]]', 'true')
-        source = source.replace('/etc/rancher/k3s/k3s.yaml', self.kubeconfig.as_posix())
-        source = source.replace('/root/.config', (self.root / 'config').as_posix())
-        source = source.replace('/root/home-platform-credentials', (self.root / 'credentials').as_posix())
-        source = source.replace('/var/lib/platform', (self.root / 'data').as_posix())
-        self.script = self.root / 'scripts/setup-home-platform.sh'
-        self.script.write_text(source, encoding='utf8')
+        echo 'tailscale bootstrap' >> "$TRACE"''',
+        )
+        self.stub("openssl", "printf '0123456789abcdef0123456789abcdef\\n'")
+        self.stub("k3s", "exit 0")
+        self.stub("install", 'mkdir -p "${@: -1}"')
+        (self.root / "scripts/k3s-encryption-check.sh").write_text(
+            "require_k3s_secretbox() { :; }\n"
+        )
+        (self.root / "scripts/tailscale-bootstrap.py").touch()
+        (self.root / "scripts/tailscale-domain.py").touch()
+        source = (ROOT / "scripts/setup-home-platform.sh").read_text(encoding="utf8")
+        source = source.replace("[[ $EUID -eq 0 ]]", "true").replace(
+            "[[ -t 0 ]]", "[[ -z ${TEST_NONINTERACTIVE:-} ]]"
+        )
+        source = source.replace("/etc/rancher/k3s/k3s.yaml", self.kubeconfig.as_posix())
+        source = source.replace("/root/.config", (self.root / "config").as_posix())
+        source = source.replace(
+            "/root/home-platform-credentials", (self.root / "credentials").as_posix()
+        )
+        source = source.replace("/var/lib/platform", (self.root / "data").as_posix())
+        self.script = self.root / "scripts/setup-home-platform.sh"
+        self.script.write_text(source, encoding="utf8")
 
     def tearDown(self):
         self.tmp.cleanup()
 
     def stub(self, name, body):
-        path = self.root / 'bin' / name
-        path.write_text('#!/usr/bin/env bash\n' + body + '\n', encoding='utf8')
+        path = self.root / "bin" / name
+        path.write_text("#!/usr/bin/env bash\n" + body + "\n", encoding="utf8")
         path.chmod(0o755)
 
     def run_setup(self, args=(), input_text="tester\ntest-token\n", **extra):
-        env = dict(os.environ, TEST_BIN=(self.root / 'bin').as_posix(), TRACE=self.trace.as_posix(),
-                   AUTH_FILE=self.auth.as_posix(), PAYLOAD_FILE=(self.root / 'payloads').as_posix(),
-                   REAL_PYTHON=sys.executable, **extra)
-        env.setdefault('HOME_PLATFORM_GATEWAY_NAME', 'platform')
-        prefix = 'TEST_BIN=$(cygpath -u "$TEST_BIN"); ' if os.name == 'nt' else ''
-        result = subprocess.run([BASH, '-c', prefix + 'export PATH="$TEST_BIN:$PATH"; script=$1; shift; bash "$script" "$@"',
-                                 '_', self.script.as_posix(), *args], input=input_text.encode(),
-                                capture_output=True, env=env)
+        env = dict(
+            os.environ,
+            TEST_BIN=(self.root / "bin").as_posix(),
+            TRACE=self.trace.as_posix(),
+            AUTH_FILE=self.auth.as_posix(),
+            PAYLOAD_FILE=(self.root / "payloads").as_posix(),
+            REAL_PYTHON=sys.executable,
+            **extra,
+        )
+        env.setdefault("HOME_PLATFORM_GATEWAY_NAME", "platform")
+        env.setdefault(
+            "TEST_VALUES",
+            json.dumps(
+                {
+                    "identity": {
+                        "authentik": {
+                            "enabled": env.get("TEST_IDENTITY_ENABLED") == "true",
+                            "baseUrl": env.get("TEST_IDENTITY_ORIGIN", ""),
+                        }
+                    },
+                    "authorization": {
+                        "enabled": env.get("TEST_GATEWAY_ENABLED") == "true"
+                    },
+                }
+            ),
+        )
+        prefix = 'TEST_BIN=$(cygpath -u "$TEST_BIN"); ' if os.name == "nt" else ""
+        result = subprocess.run(
+            [
+                BASH,
+                "-c",
+                prefix
+                + 'export PATH="$TEST_BIN:$PATH"; script=$1; shift; bash "$script" "$@"',
+                "_",
+                self.script.as_posix(),
+                *args,
+            ],
+            input=input_text.encode(),
+            capture_output=True,
+            env=env,
+        )
         result.stdout = result.stdout.decode()
         result.stderr = result.stderr.decode()
-        return result, self.trace.read_text() if self.trace.exists() else ''
+        return result, self.trace.read_text() if self.trace.exists() else ""
 
     def test_missing_secrets_created_without_credentials_in_arguments_or_output(self):
         self.auth.touch()
-        result, trace = self.run_setup(input_text='fixture-user\nfixture-registry-token\n',
-                                       TEST_EXISTING='1', TEST_IDENTITY_ENABLED='true',
-                                       TEST_IDENTITY_ORIGIN='https://platform.example.ts.net',
-                                       TEST_MISSING_PULL='1', TEST_MISSING_RECON='1')
+        result, trace = self.run_setup(
+            input_text="fixture-user\nfixture-registry-token\n",
+            TEST_EXISTING="1",
+            TEST_IDENTITY_ENABLED="true",
+            TEST_IDENTITY_ORIGIN="https://platform.example.ts.net",
+            TEST_MISSING_PULL="1",
+            TEST_MISSING_RECON="1",
+        )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        payloads = [json.loads(line) for line in (self.root / 'payloads').read_text().splitlines()]
-        self.assertEqual([p['metadata']['name'] for p in payloads], ['ghcr-pull'])
-        self.assertEqual(payloads[0]['type'], 'kubernetes.io/dockerconfigjson')
-        self.assertIn('.dockerconfigjson', payloads[0]['stringData'])
-        config = json.loads(payloads[0]['stringData']['.dockerconfigjson'])
-        self.assertEqual(base64.b64decode(config['auths']['ghcr.io']['auth']), b'fixture-user:fixture-registry-token')
-        self.assertTrue(all(p['metadata']['namespace'] == 'platform' for p in payloads))
-        for secret in ('fixture-registry-token', 'fixture-auth-token'):
+        payloads = [
+            json.loads(line)
+            for line in (self.root / "payloads").read_text().splitlines()
+        ]
+        self.assertEqual([p["metadata"]["name"] for p in payloads], ["ghcr-pull"])
+        self.assertEqual(payloads[0]["type"], "kubernetes.io/dockerconfigjson")
+        self.assertIn(".dockerconfigjson", payloads[0]["stringData"])
+        config = json.loads(payloads[0]["stringData"][".dockerconfigjson"])
+        self.assertEqual(
+            base64.b64decode(config["auths"]["ghcr.io"]["auth"]),
+            b"fixture-user:fixture-registry-token",
+        )
+        self.assertTrue(all(p["metadata"]["namespace"] == "platform" for p in payloads))
+        for secret in ("fixture-registry-token", "fixture-auth-token"):
             self.assertNotIn(secret, trace + result.stdout + result.stderr)
 
     def test_existing_malformed_secret_stops_before_upgrade(self):
         self.auth.touch()
-        result, trace = self.run_setup(TEST_BAD_PULL='1')
+        result, trace = self.run_setup(TEST_BAD_PULL="1")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('wrong type or is missing', result.stderr)
-        self.assertNotIn('helm upgrade', trace)
+        self.assertIn("wrong type or is missing", result.stderr)
+        self.assertNotIn("helm upgrade", trace)
 
     def test_registry_validation_uses_byte_order_under_non_c_locale(self):
         self.auth.touch()
-        result, trace = self.run_setup(input_text='heh-mde\ngithub_pat_Abc123\n', TEST_EXISTING='1',
-                                       TEST_IDENTITY_ENABLED='true', TEST_IDENTITY_ORIGIN='https://platform.example.ts.net',
-                                       TEST_MISSING_PULL='1', LC_ALL='en_GB.UTF-8')
+        result, trace = self.run_setup(
+            input_text="heh-mde\ngithub_pat_Abc123\n",
+            TEST_EXISTING="1",
+            TEST_IDENTITY_ENABLED="true",
+            TEST_IDENTITY_ORIGIN="https://platform.example.ts.net",
+            TEST_MISSING_PULL="1",
+            LC_ALL="en_GB.UTF-8",
+        )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        payload = json.loads((self.root / 'payloads').read_text().splitlines()[0])
-        config = json.loads(payload['stringData']['.dockerconfigjson'])
-        self.assertEqual(base64.b64decode(config['auths']['ghcr.io']['auth']), b'heh-mde:github_pat_Abc123')
-        self.assertNotIn('github_pat_Abc123', trace + result.stdout + result.stderr)
+        payload = json.loads((self.root / "payloads").read_text().splitlines()[0])
+        config = json.loads(payload["stringData"][".dockerconfigjson"])
+        self.assertEqual(
+            base64.b64decode(config["auths"]["ghcr.io"]["auth"]),
+            b"heh-mde:github_pat_Abc123",
+        )
+        self.assertNotIn("github_pat_Abc123", trace + result.stdout + result.stderr)
 
     def test_missing_reconciler_is_provisioned_by_bootstrap_without_prompt(self):
         self.auth.touch()
-        result, trace = self.run_setup(input_text='', TEST_EXISTING='1',
-                                       TEST_IDENTITY_ENABLED='true', TEST_IDENTITY_ORIGIN='https://platform.example.ts.net',
-                                       TEST_MISSING_RECON='1')
+        result, trace = self.run_setup(
+            input_text="",
+            TEST_EXISTING="1",
+            TEST_IDENTITY_ENABLED="true",
+            TEST_IDENTITY_ORIGIN="https://platform.example.ts.net",
+            TEST_MISSING_RECON="1",
+        )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertFalse((self.root / 'payloads').exists())
-        self.assertIn('--set identity.authentik.bootstrap.automated=true', trace)
-        self.assertNotIn('Scoped Authentik API token', result.stdout)
+        self.assertFalse((self.root / "payloads").exists())
+        self.assertIn("--set identity.authentik.bootstrap.automated=true", trace)
+        self.assertNotIn("Scoped Authentik API token", result.stdout)
 
     def test_secret_creation_error_does_not_echo_server_payload(self):
         self.auth.touch()
-        result, trace = self.run_setup(input_text='fixture-user\nfixture-registry-token\n', TEST_EXISTING='1',
-                                       TEST_IDENTITY_ENABLED='true', TEST_IDENTITY_ORIGIN='https://platform.example.ts.net',
-                                       TEST_MISSING_PULL='1', TEST_SECRET_CREATE_FAIL='1')
+        result, trace = self.run_setup(
+            input_text="fixture-user\nfixture-registry-token\n",
+            TEST_EXISTING="1",
+            TEST_IDENTITY_ENABLED="true",
+            TEST_IDENTITY_ORIGIN="https://platform.example.ts.net",
+            TEST_MISSING_PULL="1",
+            TEST_SECRET_CREATE_FAIL="1",
+        )
         self.assertNotEqual(result.returncode, 0)
-        self.assertNotIn('fixture-registry-token', trace + result.stdout + result.stderr)
-        self.assertIn('Could not create image-pull Secret', result.stderr)
+        self.assertNotIn(
+            "fixture-registry-token", trace + result.stdout + result.stderr
+        )
+        self.assertIn("Could not create image-pull Secret", result.stderr)
 
     def test_existing_empty_secret_stops_before_upgrade(self):
         self.auth.touch()
-        result, trace = self.run_setup(TEST_EMPTY_PULL='1')
+        result, trace = self.run_setup(TEST_EMPTY_PULL="1")
         self.assertNotEqual(result.returncode, 0)
-        self.assertNotIn('helm upgrade', trace)
+        self.assertNotIn("helm upgrade", trace)
 
     def test_existing_malformed_reconciler_secret_stops_before_upgrade(self):
         self.auth.touch()
-        result, trace = self.run_setup(TEST_BAD_RECON='1')
+        result, trace = self.run_setup(TEST_BAD_RECON="1")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('platform-authentik-reconciler', result.stderr)
-        self.assertNotIn('helm upgrade', trace)
+        self.assertIn("platform-authentik-reconciler", result.stderr)
+        self.assertNotIn("helm upgrade", trace)
 
     def test_existing_secrets_are_reused_without_application_namespace_changes(self):
         self.auth.touch()
-        result, trace = self.run_setup(TEST_EXISTING='1', TEST_IDENTITY_ENABLED='true',
-                                       TEST_IDENTITY_ORIGIN='https://platform.example.ts.net')
+        result, trace = self.run_setup(
+            TEST_EXISTING="1",
+            TEST_IDENTITY_ENABLED="true",
+            TEST_IDENTITY_ORIGIN="https://platform.example.ts.net",
+        )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn('kubectl create -f -', trace)
-        self.assertNotIn('fixture-app', trace)
-        self.assertFalse((self.root / 'payloads').exists())
+        self.assertNotIn("kubectl create -f -", trace)
+        self.assertNotIn("fixture-app", trace)
+        self.assertFalse((self.root / "payloads").exists())
 
     def test_missing_secrets_noninteractive_fail_before_mutation(self):
         self.auth.touch()
-        source = self.script.read_text(encoding='utf8')
-        source = source.replace("true || { echo 'A terminal is required to provide missing registry credentials.'", "false || { echo 'A terminal is required to provide missing registry credentials.'")
-        self.script.write_text(source, encoding='utf8')
-        result, trace = self.run_setup(TEST_MISSING_PULL='1')
+        result, trace = self.run_setup(TEST_MISSING_PULL="1", TEST_NONINTERACTIVE="1")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('A terminal is required', result.stderr)
-        self.assertNotIn('helm upgrade', trace)
-        self.assertNotIn('kubectl create', trace)
+        self.assertIn("A terminal is required", result.stderr)
+        self.assertNotIn("helm upgrade", trace)
+        self.assertNotIn("kubectl create", trace)
 
     def test_removed_administrator_script_mode_fails_without_mutation(self):
-        result, trace = self.run_setup(args=('--configure-platform-administrator',))
+        result, trace = self.run_setup(args=("--configure-platform-administrator",))
         self.assertNotEqual(result.returncode, 0)
-        self.assertNotIn('kubectl', trace)
-        self.assertNotIn('helm', trace)
+        self.assertNotIn("kubectl", trace)
+        self.assertNotIn("helm", trace)
 
     def test_removed_authentik_modes_fail_without_mutation(self):
-        for mode in ('--enable-authentik', '--show-authentik-bootstrap-password'):
+        for mode in ("--enable-authentik", "--show-authentik-bootstrap-password"):
             with self.subTest(mode=mode):
                 result, trace = self.run_setup(args=(mode,))
                 self.assertNotEqual(result.returncode, 0)
-                self.assertNotIn('kubectl', trace)
-                self.assertNotIn('helm', trace)
+                self.assertNotIn("kubectl", trace)
+                self.assertNotIn("helm", trace)
 
     def test_fresh_setup_logs_in_and_installs_resolved_oci_chart(self):
         result, trace = self.run_setup()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('helm registry login ghcr.io --username tester --password-stdin', trace)
-        self.assertIn('helm upgrade --install home-platform oci://ghcr.io/hehmde-lab/home-platform/charts/home-platform --version 0.1.1', trace)
-        self.assertIn('tailscale bootstrap', trace)
-        self.assertIn('--set identity.authentik.enabled=true', trace)
-        self.assertIn('--set identity.authentik.bootstrap.automated=true', trace)
-        self.assertIn('--set-string identity.authentik.baseUrl=https://platform.tail123.ts.net', trace)
-        self.assertIn('--wait-for-jobs --timeout 25m', trace)
-        self.assertNotIn('test-token', trace + result.stdout + result.stderr)
-        self.assertTrue((self.root / 'config/helm/registry/config.json').is_file())
+        self.assertIn(
+            "helm registry login ghcr.io --username tester --password-stdin", trace
+        )
+        self.assertIn(
+            "helm upgrade --install home-platform oci://ghcr.io/hehmde-lab/home-platform/charts/home-platform --version 0.1.1",
+            trace,
+        )
+        self.assertIn("tailscale bootstrap", trace)
+        self.assertIn("--set identity.authentik.enabled=true", trace)
+        self.assertIn("--set identity.authentik.bootstrap.automated=true", trace)
+        self.assertIn(
+            "--set-string identity.authentik.baseUrl=https://platform.tail123.ts.net",
+            trace,
+        )
+        self.assertIn("--wait-for-jobs --timeout 25m", trace)
+        self.assertNotIn("test-token", trace + result.stdout + result.stderr)
+        self.assertTrue((self.root / "config/helm/registry/config.json").is_file())
 
     def test_generated_credentials_do_not_include_openssl_newline(self):
         result, _ = self.run_setup()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        for key in ('POSTGRES_PASSWORD', 'MINIO_ROOT_USER', 'MINIO_ROOT_PASSWORD'):
-            self.assertEqual((self.root / 'credentials' / key).read_bytes(),
-                             b'0123456789abcdef0123456789abcdef')
+        for key in ("POSTGRES_PASSWORD", "MINIO_ROOT_USER", "MINIO_ROOT_PASSWORD"):
+            self.assertEqual(
+                (self.root / "credentials" / key).read_bytes(),
+                b"0123456789abcdef0123456789abcdef",
+            )
 
-    def test_existing_release_upgrades_with_preserved_values_without_reconfiguring_tailscale(self):
+    def test_existing_release_upgrades_with_preserved_values_without_reconfiguring_tailscale(
+        self,
+    ):
         self.auth.touch()
-        result, trace = self.run_setup(TEST_EXISTING='1')
+        result, trace = self.run_setup(TEST_EXISTING="1")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn('helm registry login', trace)
-        self.assertIn('helm upgrade --install home-platform', trace)
-        self.assertIn('--reset-then-reuse-values', trace)
-        self.assertIn('--set tailscaleOperator.enabled=true', trace)
-        self.assertNotIn('tailscale bootstrap', trace)
-        self.assertNotIn('create secret generic platform-silo-admin', trace)
+        self.assertNotIn("helm registry login", trace)
+        self.assertIn("helm upgrade --install home-platform", trace)
+        self.assertIn("--reset-then-reuse-values", trace)
+        self.assertIn("--set tailscaleOperator.enabled=true", trace)
+        self.assertNotIn("tailscale bootstrap", trace)
+        self.assertNotIn("create secret generic platform-silo-admin", trace)
 
     def test_existing_authentik_keeps_origin_and_enables_automatic_bootstrap(self):
         self.auth.touch()
-        result, trace = self.run_setup(TEST_EXISTING='1', TEST_IDENTITY_ENABLED='true',
-                                       TEST_IDENTITY_ORIGIN='https://platform.example.ts.net',
-                                       HOME_PLATFORM_GATEWAY_NAME='')
+        result, trace = self.run_setup(
+            TEST_EXISTING="1",
+            TEST_IDENTITY_ENABLED="true",
+            TEST_IDENTITY_ORIGIN="https://platform.example.ts.net",
+            HOME_PLATFORM_GATEWAY_NAME="",
+        )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('--set identity.authentik.bootstrap.automated=true', trace)
-        self.assertNotIn('--set-string identity.authentik.baseUrl=', trace)
+        self.assertIn("--set identity.authentik.bootstrap.automated=true", trace)
+        self.assertNotIn("--set-string identity.authentik.baseUrl=", trace)
 
     def test_missing_tailnet_domain_refuses_identity_upgrade(self):
         self.auth.touch()
-        result, trace = self.run_setup(TEST_EXISTING='1', TEST_DOMAIN_FAIL='1')
+        result, trace = self.run_setup(TEST_EXISTING="1", TEST_DOMAIN_FAIL="1")
         self.assertNotEqual(result.returncode, 0)
-        self.assertNotIn('helm upgrade', trace)
+        self.assertNotIn("helm upgrade", trace)
 
     def test_fresh_setup_prepares_operator_before_identity(self):
         self.auth.touch()
         result, trace = self.run_setup()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        upgrades = [line for line in trace.splitlines() if line.startswith('helm upgrade')]
-        self.assertEqual(len(upgrades), 2)
-        self.assertNotIn('identity.authentik.enabled', upgrades[0])
-        self.assertIn('identity.authentik.enabled=true', upgrades[1])
+        upgrades = [
+            line for line in trace.splitlines() if line.startswith("helm upgrade")
+        ]
+        self.assertEqual(len(upgrades), 3)
+        self.assertNotIn("identity.authentik.enabled", upgrades[0])
+        self.assertIn("identity.authentik.enabled=true", upgrades[1])
+
+        self.assertIn("applicationRegistrationGuardEnabled=true", upgrades[1])
+        self.assertNotIn("applicationRegistrationSlotEnabled=true", upgrades[1])
+        self.assertIn("applicationRegistrationSlotEnabled=true", upgrades[2])
+        self.assertNotIn("authorization.enabled=true", trace)
+        self.assertNotIn("reconciler.enabled=true", trace)
 
     def test_existing_release_prepares_missing_operator_before_identity(self):
         self.auth.touch()
-        result, trace = self.run_setup(TEST_EXISTING='1', TEST_OPERATOR_MISSING='1')
+        result, trace = self.run_setup(TEST_EXISTING="1", TEST_OPERATOR_MISSING="1")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        upgrades = [line for line in trace.splitlines() if line.startswith('helm upgrade')]
+        upgrades = [
+            line for line in trace.splitlines() if line.startswith("helm upgrade")
+        ]
+        self.assertEqual(len(upgrades), 3)
+        self.assertIn("--reset-then-reuse-values", upgrades[0])
+        self.assertNotIn("identity.authentik.enabled", upgrades[0])
+        self.assertIn("identity.authentik.enabled=true", upgrades[1])
+
+    def existing_gateway(self, isolated=True, enabled=False, **options):
+        self.auth.touch()
+        values = {
+            "identity": {
+                "authentik": {
+                    "enabled": True,
+                    "baseUrl": "https://platform.example.ts.net",
+                    "applicationRegistrationSlotEnabled": True,
+                    "reconciler": {"enabled": enabled},
+                }
+            },
+            "authorization": {
+                "enabled": enabled,
+                "applicationOwnedGateway": enabled,
+                "tailscale": {
+                    "isolationManaged": isolated,
+                    "enabled": isolated,
+                    "httpsIngress": isolated,
+                },
+            },
+        }
+        return self.run_setup(
+            TEST_EXISTING="1", TEST_VALUES=json.dumps(values), **options
+        )
+
+    def test_upgrade_old_guard_keeps_slot_mounted(self):
+        result, trace = self.existing_gateway(
+            enabled=True, TEST_GUARD="fixed-registration-slot"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        upgrades = [
+            line for line in trace.splitlines() if line.startswith("helm upgrade")
+        ]
         self.assertEqual(len(upgrades), 2)
-        self.assertIn('--reset-then-reuse-values', upgrades[0])
-        self.assertNotIn('identity.authentik.enabled', upgrades[0])
-        self.assertIn('identity.authentik.enabled=true', upgrades[1])
+        self.assertIn("registrationGuardUpgrade=true", upgrades[0])
+        self.assertIn("registrationGuardUpgrade=false", upgrades[1])
+        self.assertNotIn("applicationRegistrationSlotEnabled=false", trace)
+        self.assertNotIn("publishIngress=", trace)
+
+    def test_existing_gateway_repeat_keeps_settings(self):
+        result, trace = self.existing_gateway(enabled=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(trace.count("helm upgrade"), 1)
+        self.assertNotIn("registrationGuardUpgrade=true", trace)
+        self.assertNotIn("authorization.", trace)
+
+    def test_isolation_preparation_leaves_gateway_closed(self):
+        result, trace = self.run_setup(HOME_PLATFORM_PREPARE_ISOLATION="true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("authorization.tailscale.isolationManaged=true", trace)
+        self.assertIn("authorization.tailscale.publishIngress=false", trace)
+        self.assertNotIn("authorization.enabled=true", trace)
+
+    def test_gateway_requires_prior_isolation_even_if_preparing(self):
+        result, trace = self.existing_gateway(
+            isolated=False,
+            HOME_PLATFORM_PREPARE_ISOLATION="true",
+            HOME_PLATFORM_GATEWAY_READY="true",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("helm upgrade", trace)
+
+    def test_gateway_acknowledgment_keeps_ingress_closed(self):
+        result, trace = self.existing_gateway(HOME_PLATFORM_GATEWAY_READY="true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("authorization.tailscale.publishIngress=false", trace)
+        self.assertIn("authorization.enabled=true", trace)
+        self.assertIn("authorization.authHost=platform.example.ts.net", trace)
+        self.assertIn("identity.authentik.reconciler.enabled=true", trace)
+
+    def test_publish_requires_existing_gateway(self):
+        result, trace = self.existing_gateway(
+            HOME_PLATFORM_GATEWAY_READY="true", HOME_PLATFORM_PUBLISH_INGRESS="true"
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("helm upgrade", trace)
+
+    def test_publish_after_gateway(self):
+        result, trace = self.existing_gateway(
+            enabled=True, HOME_PLATFORM_PUBLISH_INGRESS="true"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("authorization.tailscale.publishIngress=true", trace)
+
+    def test_old_chart_fails_before_install(self):
+        result, trace = self.run_setup(TEST_OLD_CHART="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("helm upgrade", trace)
 
     def test_existing_authentik_rejects_changing_origin(self):
         self.auth.touch()
-        result, trace = self.run_setup(TEST_EXISTING='1', TEST_IDENTITY_ENABLED='true',
-                                       TEST_IDENTITY_ORIGIN='https://other.example.ts.net')
+        result, trace = self.run_setup(
+            TEST_EXISTING="1",
+            TEST_IDENTITY_ENABLED="true",
+            TEST_IDENTITY_ORIGIN="https://other.example.ts.net",
+        )
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('Changing an existing authentik origin', result.stderr)
-        self.assertNotIn('helm upgrade', trace)
+        self.assertIn("Changing an existing authentik origin", result.stderr)
+        self.assertNotIn("helm upgrade", trace)
 
     def test_authentik_initialization_refuses_enabled_gateway(self):
         self.auth.touch()
-        result, trace = self.run_setup(TEST_EXISTING='1', TEST_GATEWAY_ENABLED='true')
+        result, trace = self.run_setup(TEST_EXISTING="1", TEST_GATEWAY_ENABLED="true")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('Disable and review the existing authorization gateway', result.stderr)
-        self.assertNotIn('helm upgrade', trace)
+        self.assertIn(
+            "Disable and review the existing authorization gateway", result.stderr
+        )
+        self.assertNotIn("helm upgrade", trace)
 
     def test_invalid_origin_fails_before_creating_credentials_or_upgrading(self):
         self.auth.touch()
-        result, trace = self.run_setup(HOME_PLATFORM_GATEWAY_NAME='bad.example/path')
+        result, trace = self.run_setup(HOME_PLATFORM_GATEWAY_NAME="bad.example/path")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('Gateway name must be', result.stderr)
-        self.assertNotIn('create secret generic', trace)
-        self.assertNotIn('helm upgrade', trace)
+        self.assertIn("Gateway name must be", result.stderr)
+        self.assertNotIn("create secret generic", trace)
+        self.assertNotIn("helm upgrade", trace)
 
     def test_existing_release_refuses_mysql_volume(self):
         self.auth.touch()
-        result, trace = self.run_setup(TEST_EXISTING='1', TEST_MYSQL='1')
+        result, trace = self.run_setup(TEST_EXISTING="1", TEST_MYSQL="1")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('Legacy MySQL volume', result.stderr)
-        self.assertNotIn('helm upgrade', trace)
+        self.assertIn("Legacy MySQL volume", result.stderr)
+        self.assertNotIn("helm upgrade", trace)
 
     def test_existing_release_refuses_downgrade(self):
         self.auth.touch()
-        for version in ('0.2.1', '0.1.2'):
+        for version in ("0.2.1", "0.1.2"):
             with self.subTest(version=version):
                 self.trace.unlink(missing_ok=True)
-                result, trace = self.run_setup(TEST_EXISTING='1', TEST_INSTALLED_VERSION=version)
+                result, trace = self.run_setup(
+                    TEST_EXISTING="1", TEST_INSTALLED_VERSION=version
+                )
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn('refusing downgrade', result.stderr)
-                self.assertNotIn('helm upgrade', trace)
+                self.assertIn("refusing downgrade", result.stderr)
+                self.assertNotIn("helm upgrade", trace)
 
     def test_existing_zero_patch_upgrades_without_reinitializing_identity(self):
         self.auth.touch()
-        result, trace = self.run_setup(TEST_EXISTING='1', TEST_INSTALLED_VERSION='0.1.0',
-                                       TEST_IDENTITY_ENABLED='true', TEST_IDENTITY_ORIGIN='https://platform.example.ts.net')
+        result, trace = self.run_setup(
+            TEST_EXISTING="1",
+            TEST_INSTALLED_VERSION="0.1.0",
+            TEST_IDENTITY_ENABLED="true",
+            TEST_IDENTITY_ORIGIN="https://platform.example.ts.net",
+        )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('helm upgrade --install home-platform', trace)
-        self.assertIn('--reset-then-reuse-values', trace)
-        self.assertIn('--set identity.authentik.bootstrap.automated=true', trace)
-        self.assertNotIn('kubectl create -f -', trace)
+        self.assertIn("helm upgrade --install home-platform", trace)
+        self.assertIn("--reset-then-reuse-values", trace)
+        self.assertIn("--set identity.authentik.bootstrap.automated=true", trace)
+        self.assertNotIn("kubectl create -f -", trace)
 
     def test_refuses_downgrade_with_large_version_components(self):
         self.auth.touch()
-        result, trace = self.run_setup(TEST_EXISTING='1', TEST_INSTALLED_VERSION='0.999999999999999999999.0')
+        result, trace = self.run_setup(
+            TEST_EXISTING="1", TEST_INSTALLED_VERSION="0.999999999999999999999.0"
+        )
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('refusing downgrade', result.stderr)
-        self.assertNotIn('helm upgrade', trace)
+        self.assertIn("refusing downgrade", result.stderr)
+        self.assertNotIn("helm upgrade", trace)
 
     def test_large_target_version_compares_numerically(self):
         self.auth.touch()
-        result, trace = self.run_setup(TEST_EXISTING='1', TEST_INSTALLED_VERSION='0.999999999999999999999.99',
-                                       TEST_TARGET_VERSION='0.1000000000000000000000.1', TEST_IDENTITY_ENABLED='true',
-                                       TEST_IDENTITY_ORIGIN='https://platform.example.ts.net')
+        result, trace = self.run_setup(
+            TEST_EXISTING="1",
+            TEST_INSTALLED_VERSION="0.999999999999999999999.99",
+            TEST_TARGET_VERSION="0.1000000000000000000000.1",
+            TEST_IDENTITY_ENABLED="true",
+            TEST_IDENTITY_ORIGIN="https://platform.example.ts.net",
+        )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('helm upgrade --install home-platform', trace)
+        self.assertIn("helm upgrade --install home-platform", trace)
 
     def test_rejects_noncanonical_installed_and_nonworkflow_target_versions(self):
-        for options in ({'TEST_INSTALLED_VERSION': '0.01.0'}, {'TEST_TARGET_VERSION': '0.1.0'}):
+        for options in (
+            {"TEST_INSTALLED_VERSION": "0.01.0"},
+            {"TEST_TARGET_VERSION": "0.1.0"},
+        ):
             with self.subTest(options=options):
                 self.auth.touch()
-                result, trace = self.run_setup(TEST_EXISTING='1', **options)
+                result, trace = self.run_setup(TEST_EXISTING="1", **options)
                 self.assertNotEqual(result.returncode, 0)
-                self.assertNotIn('helm upgrade', trace)
+                self.assertNotIn("helm upgrade", trace)
 
     def test_existing_release_refuses_failed_status(self):
         self.auth.touch()
-        result, trace = self.run_setup(TEST_EXISTING='1', TEST_FAILED_RELEASE='1')
+        result, trace = self.run_setup(TEST_EXISTING="1", TEST_FAILED_RELEASE="1")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('not deployed', result.stderr)
-        self.assertNotIn('helm upgrade', trace)
+        self.assertIn("not deployed", result.stderr)
+        self.assertNotIn("helm upgrade", trace)
 
     def test_existing_release_refuses_missing_silo_state(self):
         self.auth.touch()
-        result, trace = self.run_setup(TEST_EXISTING='1', TEST_MISSING_SILO='1')
+        result, trace = self.run_setup(TEST_EXISTING="1", TEST_MISSING_SILO="1")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('recover Silo', result.stderr)
-        self.assertNotIn('helm upgrade', trace)
+        self.assertIn("recover Silo", result.stderr)
+        self.assertNotIn("helm upgrade", trace)
 
     def test_secret_inspection_failure_stops_setup(self):
         self.auth.touch()
-        result, trace = self.run_setup(TEST_KUBECTL_FAIL='1')
+        result, trace = self.run_setup(TEST_KUBECTL_FAIL="1")
         self.assertNotEqual(result.returncode, 0)
-        self.assertNotIn('create secret generic platform-postgres-admin', trace)
-        self.assertNotIn('helm upgrade', trace)
+        self.assertNotIn("create secret generic platform-postgres-admin", trace)
+        self.assertNotIn("helm upgrade", trace)
 
     def test_missing_directory_with_existing_volume_refuses_initialization(self):
         self.auth.touch()
-        (self.root / 'data/postgres').rmdir()
-        result, trace = self.run_setup(TEST_POSTGRES_PV='1')
+        (self.root / "data/postgres").rmdir()
+        result, trace = self.run_setup(TEST_POSTGRES_PV="1")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('recover it first', result.stderr)
-        self.assertNotIn('helm upgrade', trace)
+        self.assertIn("recover it first", result.stderr)
+        self.assertNotIn("helm upgrade", trace)
 
     def test_existing_data_without_credentials_refuses_regeneration(self):
         self.auth.touch()
-        (self.root / 'data/postgres/PG_VERSION').write_text('17')
+        (self.root / "data/postgres/PG_VERSION").write_text("17")
         result, trace = self.run_setup()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('restore credentials first', result.stderr)
-        self.assertFalse((self.root / 'credentials/POSTGRES_PASSWORD').exists())
-        self.assertNotIn('tailscale bootstrap', trace)
-        self.assertNotIn('helm upgrade', trace)
+        self.assertIn("restore credentials first", result.stderr)
+        self.assertFalse((self.root / "credentials/POSTGRES_PASSWORD").exists())
+        self.assertNotIn("tailscale bootstrap", trace)
+        self.assertNotIn("helm upgrade", trace)
 
     def test_missing_data_directory_is_created_for_fresh_postgres(self):
         self.auth.touch()
-        (self.root / 'data/postgres').rmdir()
+        (self.root / "data/postgres").rmdir()
         result, trace = self.run_setup()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertTrue((self.root / 'data/postgres').is_dir())
-        self.assertTrue((self.root / 'credentials/POSTGRES_PASSWORD').exists())
+        self.assertTrue((self.root / "data/postgres").is_dir())
+        self.assertTrue((self.root / "credentials/POSTGRES_PASSWORD").exists())
 
     def test_failed_login_stops_before_creating_platform_state(self):
-        result, trace = self.run_setup(TEST_LOGIN_FAIL='1')
+        result, trace = self.run_setup(TEST_LOGIN_FAIL="1")
         self.assertNotEqual(result.returncode, 0)
-        self.assertNotIn('kubectl create', trace)
-        self.assertNotIn('helm upgrade', trace)
-        self.assertNotIn('test-token', trace + result.stdout + result.stderr)
+        self.assertNotIn("kubectl create", trace)
+        self.assertNotIn("helm upgrade", trace)
+        self.assertNotIn("test-token", trace + result.stdout + result.stderr)
 
     def test_invalid_chart_version_stops_before_creating_platform_state(self):
         self.auth.touch()
-        result, trace = self.run_setup(TEST_BAD_CHART='1')
+        result, trace = self.run_setup(TEST_BAD_CHART="1")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('invalid workflow version', result.stderr)
-        self.assertNotIn('kubectl create', trace)
-        self.assertNotIn('helm upgrade', trace)
+        self.assertIn("invalid workflow version", result.stderr)
+        self.assertNotIn("kubectl create", trace)
+        self.assertNotIn("helm upgrade", trace)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()

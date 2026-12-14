@@ -111,9 +111,13 @@ identity:
     applicationBlueprint: ""
     # Optional generated-blueprint origin, checked against the authorization domain.
     applicationBlueprintOrigin: ""
-    # Install the admission guard first, then enable the fixed registration slot.
+    # Install the admission guard first, then enable the protected registrations.
     applicationRegistrationGuardEnabled: false
     applicationRegistrationSlotEnabled: false
+    # Optional, independently owned projections. Increase before onboarding more apps.
+    registrationCapacity: 8
+    # One migration upgrade only, while the original guard is installed.
+    registrationGuardUpgrade: false
     # Trusted platform-owned reconciliation infrastructure; provision its scoped token separately.
     reconciler:
       enabled: false

@@ -12,11 +12,9 @@ spec:
         operations: [CREATE, UPDATE, DELETE]
         resources: [configmaps]
   matchConditions:
-    - name: fixed-registration-slot
+    - name: protected-registration-slots
       expression: >-
-        request.namespace == 'platform' &&
-        ((request.operation == 'CREATE' && has(object.metadata.name) && object.metadata.name == 'platform-application-registration') ||
-         (request.operation != 'CREATE' && request.name == 'platform-application-registration'))
+        request.namespace == 'platform' && ((request.operation == 'CREATE' && has(object.metadata.name) && object.metadata.name.matches('^platform-application-registration(-[0-9]+)?$')) || (request.operation != 'CREATE' && request.name.matches('^platform-application-registration(-[0-9]+)?$')))
   validations:
     - expression: "request.userInfo.groups.exists(g, g == 'system:masters')"
       message: Only platform administrators may change the Authentik application registration slot

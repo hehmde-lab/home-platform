@@ -20,7 +20,7 @@
 {{- $validations := $guard.spec.validations | default list -}}
 {{- if or (ne (len $validations) 1) (ne ((index $validations 0).expression | default "") "request.userInfo.groups.exists(g, g == 'system:masters')") -}}{{ fail "platform registration guard must permit only administrators" }}{{- end -}}
 {{- $conditions := $guard.spec.matchConditions | default list -}}
-{{- $expected := "request.namespace == 'platform' && ((request.operation == 'CREATE' && has(object.metadata.name) && object.metadata.name == 'platform-application-registration') || (request.operation != 'CREATE' && request.name == 'platform-application-registration'))" -}}
+{{- $expected := "request.namespace == 'platform' && ((request.operation == 'CREATE' && has(object.metadata.name) && object.metadata.name.matches('^platform-application-registration(-[0-9]+)?$')) || (request.operation != 'CREATE' && request.name.matches('^platform-application-registration(-[0-9]+)?$')))" -}}
 {{- if or (ne (len $conditions) 1) (ne (regexReplaceAll `\s+` ((index $conditions 0).expression | default "") " ") $expected) -}}{{ fail "platform registration guard has unexpected scope" }}{{- end -}}
 {{- $rules := $guard.spec.matchConstraints.resourceRules | default list -}}
 {{- if ne (len $rules) 1 -}}{{ fail "platform registration guard has unexpected rules" }}{{- end -}}
@@ -29,7 +29,7 @@
 {{- $worker := lookup "apps/v1" "Deployment" "platform" "platform-authentik-worker" -}}
 {{- if not $worker -}}{{ fail "application registration requires the platform Authentik worker" }}{{- end -}}
 {{- if or (lt (int ($worker.status.availableReplicas | default 0)) 1) (ne (int ($worker.status.updatedReplicas | default 0)) (int ($worker.spec.replicas | default 1))) (ne (int ($worker.status.observedGeneration | default 0)) (int ($worker.metadata.generation | default 1))) -}}{{ fail "application registration requires a fully updated Authentik worker" }}{{- end -}}
-{{- if ne (include "application.registrationMounted" $worker) "true" -}}{{ fail "application registration requires the protected slot mounted in the Authentik worker" }}{{- end -}}
+{{- if ne (include "application.registrationMounted" (dict "worker" $worker "suffix" (include "application.registrationSuffix" .))) "true" -}}{{ fail "application registration requires the selected protected slot mounted in the Authentik worker; check registrationCapacity" }}{{- end -}}
 {{- end -}}
 
 {{- define "application.gatewayBlueprint" -}}
@@ -67,11 +67,11 @@ entries:
 {{- end -}}
 
 {{- define "application.registrationMounted" -}}
-{{- $worker := . -}}{{- $mounted := false -}}
+{{- $worker := .worker -}}{{- $suffix := .suffix -}}{{- $mounted := false -}}
 {{- range $volume := $worker.spec.template.spec.volumes -}}
 {{- $slot := false -}}
 {{- if $volume.projected }}{{ range $source := $volume.projected.sources }}
-{{- if and $source.configMap (eq ($source.configMap.name | default "") "platform-application-registration") (eq ($source.configMap.optional | default false) true) (eq (toJson ($source.configMap.items | default list)) `[{"key":"application.yaml","path":"application-registered.yaml"}]`) }}{{ $slot = true }}{{ end -}}
+{{- if and $source.configMap (eq ($source.configMap.name | default "") (printf "platform-application-registration%s" $suffix)) (eq ($source.configMap.optional | default false) true) (eq (toJson ($source.configMap.items | default list)) (printf `[{"key":"application.yaml","path":"application-registered%s.yaml"}]` $suffix)) }}{{ $slot = true }}{{ end -}}
 {{- end }}{{ end -}}
 {{- if $slot }}{{ range $container := $worker.spec.template.spec.containers }}{{ if eq $container.name "authentik" }}{{ range $mount := $container.volumeMounts }}{{ if and (eq $mount.name $volume.name) (eq $mount.mountPath "/blueprints/custom") (not $mount.subPath) }}{{ $mounted = true }}{{ end }}{{ end }}{{ end }}{{ end }}{{ end -}}
 {{- end -}}
@@ -83,4 +83,51 @@ entries:
 {{- if not (regexMatch `^[a-f0-9]{64}$` $ack) -}}{{ fail "gateway.acknowledgedBlueprintSha256 must be a SHA-256 digest" }}{{- end -}}
 {{- $live := required "application registration slot has no blueprint" .live -}}
 {{- if or (ne (sha256sum $live) $ack) (ne (sha256sum .desired) $ack) -}}{{ fail "gateway blueprint has changed since administrator acknowledgment" }}{{- end -}}
+{{- end -}}
+
+{{/* Select once per Helm render. Preserve an existing owner's index across holes.
+     Helm's normal ownership checks arbitrate concurrent installs of a free name. */}}
+{{- define "application.registrationSuffix" -}}
+{{- if not (hasKey .Release "registrationSuffix") -}}
+{{- $app := default .Release.Name .Values.nameOverride -}}
+{{- $origin := include "application.gatewayOrigin" . -}}
+{{- $maps := lookup "v1" "ConfigMap" "platform" "" -}}
+{{- $occupied := dict -}}
+{{- $owned := false -}}
+{{- $suffix := "" -}}
+{{- range $cm := $maps.items -}}
+{{- if regexMatch "^platform-application-registration(-[1-9][0-9]*)?$" $cm.metadata.name -}}
+{{- $key := trimPrefix "platform-application-registration" $cm.metadata.name -}}
+{{- $_ := set $occupied $key true -}}
+{{- $owner := $cm.metadata.annotations | default dict -}}
+{{- if and (eq (index $owner "meta.helm.sh/release-name") $.Release.Name) (eq (index $owner "meta.helm.sh/release-namespace") $.Release.Namespace) -}}
+{{- if $owned }}{{ fail "multiple registration slots owned by this release" }}{{ end -}}
+{{- $owned = true -}}
+{{- $suffix = $key -}}
+{{- else -}}
+{{- $blueprint := required "occupied registration is missing its blueprint" (index $cm.data "application.yaml") -}}
+{{- if or (contains (printf "external_host: %q" $origin) $blueprint) (contains (printf "slug: %q" $app) $blueprint) }}{{ fail "gateway origin or application slug is owned by another release" }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if not $owned -}}
+{{- range $i := until (int (add 1 (len $occupied))) -}}
+{{- $suffix = ternary (printf "-%d" $i) "" (gt $i 0) -}}
+{{- if not (hasKey $occupied $suffix) }}{{ break }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- $_ := set .Release "registrationSuffix" $suffix -}}
+{{- end -}}
+{{- .Release.registrationSuffix -}}
+{{- end -}}
+
+{{- define "application.verifyPortal" -}}
+{{- $origin := include "application.gatewayOrigin" . }}
+{{- $host := trimPrefix "https://" $origin }}
+{{- $portal := lookup "networking.k8s.io/v1" "Ingress" "platform" "platform-authentik-portal" }}
+{{- if not $portal }}{{ fail "gateway routes require the shared Authentik portal" }}{{ end }}
+{{- $portalRules := $portal.spec.rules | default list }}
+{{- if or (ne (len $portalRules) 1) (not (index $portalRules 0).host) (ne ($portal.spec.ingressClassName | default "") "traefik") }}{{ fail "invalid shared Authentik gateway host" }}{{ end }}
+{{- $portalHost := (index $portalRules 0).host }}
+{{- if or (not (regexMatch `^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9-]+\.ts\.net$` $host)) (ne (rest (splitList "." $host) | join ".") (rest (splitList "." $portalHost) | join ".")) }}{{ fail "application host must belong to the portal tailnet" }}{{ end }}
 {{- end -}}

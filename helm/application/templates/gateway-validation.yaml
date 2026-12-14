@@ -1,4 +1,5 @@
 {{- if .Values.gateway.routes.enabled }}
+{{- $suffix := include "application.registrationSuffix" . }}
 {{- if not .Values.gateway.registration.enabled }}{{ fail "gateway routes require application registration" }}{{ end }}
 {{- if not .Values.gateway.policyConfigured }}{{ fail "gateway routes require administrator policyConfigured acknowledgment after blueprint import, outpost assignment and membership checks" }}{{ end }}
 {{- $slotPolicy := lookup "admissionregistration.k8s.io/v1" "ValidatingAdmissionPolicy" "" "platform-protect-application-registration" }}
@@ -10,11 +11,6 @@
 {{- $expectedRouting := include "application.expectedRoutingPolicy" . | fromYaml }}
 {{- include "application.verifyGatewayPolicy" (dict "actual" $routingPolicy "expected" $expectedRouting "binding" $routingBinding) }}
 {{- $origin := include "application.gatewayOrigin" . }}
-{{- $host := trimPrefix "https://" $origin }}
-{{- $portal := lookup "networking.k8s.io/v1" "Ingress" "platform" "platform-authentik-portal" }}
-{{- if not $portal }}{{ fail "gateway routes require the shared Authentik portal" }}{{ end }}
-{{- $portalRules := $portal.spec.rules | default list }}
-{{- if or (ne (len $portalRules) 1) (ne ((index $portalRules 0).host | default "") $host) (ne ($portal.spec.ingressClassName | default "") "traefik") }}{{ fail "application origin must match the shared Authentik gateway host" }}{{ end }}
 {{- $isolation := lookup "networking.k8s.io/v1" "NetworkPolicy" "kube-system" "platform-traefik-gateway-only" }}
 {{- if not $isolation }}{{ fail "gateway routes require installed Tailscale ingress isolation" }}{{ end }}
 {{- $expectedIsolation := dict "podSelector" (dict "matchLabels" (dict "app.kubernetes.io/name" "traefik")) "policyTypes" (list "Ingress") "ingress" (list (dict "from" (list (dict "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" "tailscale")) "podSelector" (dict "matchLabels" (dict "home-platform.hehmde.dev/gateway-proxy" "platform-gateway")))) "ports" (list (dict "protocol" "TCP" "port" "web")))) }}
@@ -36,7 +32,7 @@
 {{- $ba := $binding.metadata.annotations | default dict }}
 {{- if or (ne (index $pa "meta.helm.sh/release-name" | default "") $.Release.Name) (ne (index $pa "meta.helm.sh/release-namespace" | default "") $.Release.Namespace) (ne (index $ba "meta.helm.sh/release-name" | default "") $.Release.Name) (ne (index $ba "meta.helm.sh/release-namespace" | default "") $.Release.Namespace) }}{{ fail (printf "application guard %s is not owned by this release" $name) }}{{ end }}
 {{- end }}
-{{- $slot := lookup "v1" "ConfigMap" "platform" "platform-application-registration" }}
+{{- $slot := lookup "v1" "ConfigMap" "platform" (print "platform-application-registration" $suffix) }}
 {{- if not $slot }}{{ fail "gateway routes require an installed application registration" }}{{ end }}
 {{- $owner := $slot.metadata.annotations | default dict }}
 {{- if or (ne (index $owner "meta.helm.sh/release-name" | default "") .Release.Name) (ne (index $owner "meta.helm.sh/release-namespace" | default "") .Release.Namespace) }}{{ fail "application registration slot is not owned by this release" }}{{ end }}
@@ -44,7 +40,7 @@
 {{- $ack := .Values.gateway.acknowledgedBlueprintSha256 }}
 {{- if .Values.gateway.automaticReconciliation }}
 {{- $ack = sha256sum $desired }}
-{{- $evidence := lookup "v1" "ConfigMap" "platform" "platform-authentik-reconciler-evidence" }}
+{{- $evidence := lookup "v1" "ConfigMap" "platform" (print "platform-authentik-reconciler-evidence" $suffix) }}
 {{- include "application.verifyReconcilerEvidence" (dict "slot" $slot "evidence" $evidence "revision" .Release.Revision "sha256" $ack "slug" $app "origin" $origin "release" .Release.Name "namespace" .Release.Namespace) }}
 {{- end }}
 {{- include "application.verifyBlueprintAcknowledgment" (dict "ack" $ack "live" (index $slot.data "application.yaml") "desired" $desired) }}

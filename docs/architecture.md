@@ -20,7 +20,7 @@ When the shared gateway is enabled, Tailscale terminates HTTPS and sends request
 
 For signed media, the app checks permissions and issues a short-lived URL. Traefik strips the external media prefix and forwards the request to Silo, preserving the host, method, body and query. Silo verifies the signature. Keep the bucket private.
 
-The [application chart](application-chart.md) supports multiple independent releases. The protected Authentik registration currently has **one slot**. A second app cannot take over the occupied slot. Review the [gateway procedure](runbooks/tailscale-access.md) and [security controls](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/security.md) before enabling a route.
+The [application chart](application-chart.md) supports multiple independent releases. Each protected release has its own Authentik blueprint, forward-auth host, provider, group binding and verification evidence. The worker projects a configurable number of optional files. The platform stores no application list. A single lock serializes changes to the embedded outpost. Review the [gateway procedure](runbooks/tailscale-access.md) and [security controls](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/security.md) before enabling a route.
 
 ### Data paths
 

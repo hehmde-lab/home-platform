@@ -1,4 +1,13 @@
-{{- if .Values.gateway.routes.enabled }}
+{{- if and .Values.gateway.registration.enabled (not .Values.gateway.routes.enabled) }}
+# Keep the same policy identity while changing from closed to Traefik-only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: platform-gateway-only, namespace: {{ .Release.Namespace }} }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: {{ default .Release.Name .Values.nameOverride | quote }} } }
+  policyTypes: [Ingress]
+  ingress: []
+{{- else if .Values.gateway.routes.enabled }}
 {{- $app := default .Release.Name .Values.nameOverride }}
 {{- $ui := index .Values.components .Values.gateway.routes.ui.component }}
 {{- $comp := mustMergeOverwrite (deepCopy .Values.componentDefaults) (deepCopy $ui) }}

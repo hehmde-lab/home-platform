@@ -1,9 +1,68 @@
 {{- if .Values.gateway.routes.enabled }}
+{{- $suffix := include "application.registrationSuffix" . }}
 {{- $root := . }}
 {{- $app := default .Release.Name .Values.nameOverride }}
 {{- $origin := include "application.gatewayOrigin" . }}
 {{- $domain := trimPrefix "https://" $origin }}
 {{- if not (hasSuffix ".ts.net" $domain) }}{{ fail "application gateway currently requires a Tailscale HTTPS origin" }}{{ end }}
+{{- $portal := lookup "networking.k8s.io/v1" "Ingress" "platform" "platform-authentik-portal" }}
+{{- $external := "platform-external-https" }}
+{{- if and $portal (ne (index $portal.spec.rules 0).host $domain) }}
+{{- $gateway := lookup "networking.k8s.io/v1" "Ingress" "kube-system" "platform-tailscale-gateway" }}
+{{- if not $gateway }}{{ fail "publish the shared Tailscale gateway before adding an application host" }}{{ end }}
+{{- $annotations := $gateway.metadata.annotations }}
+{{- if or (ne $gateway.spec.ingressClassName "tailscale") (ne (index $annotations "tailscale.com/proxy-group") "platform-gateway") }}{{ fail "application hosts require the isolated platform proxy group" }}{{ end }}
+{{- $backend := (index (index $gateway.spec.rules 0).http.paths 0).backend.service }}
+{{- if or (ne $backend.name "traefik") (not $backend.port.number) }}{{ fail "invalid shared Traefik backend" }}{{ end }}
+{{- $external = printf "platform-app-https-%s" $app }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: platform-app-gateway-{{ $app }}
+  namespace: kube-system
+  annotations:
+    tailscale.com/proxy-group: platform-gateway
+    tailscale.com/tags: {{ required "shared gateway tags are required" (index $annotations "tailscale.com/tags") | quote }}
+spec:
+  ingressClassName: tailscale
+  tls: [{ hosts: [{{ first (splitList "." $domain) | quote }}] }]
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service: { name: traefik, port: { number: {{ $backend.port.number }} } }
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata: { name: {{ $external }}, namespace: platform }
+spec:
+  headers:
+    customRequestHeaders:
+      X-Forwarded-Proto: https
+      X-Forwarded-Host: {{ $domain | quote }}
+      X-Forwarded-Port: "443"
+      Forwarded: ""
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: platform-app-outpost-{{ $app }}
+  namespace: platform
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: web
+    traefik.ingress.kubernetes.io/router.middlewares: {{ printf "platform-%s@kubernetescrd" $external | quote }}
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: {{ $domain | quote }}
+      http:
+        paths:
+          - path: /outpost.goauthentik.io
+            pathType: Prefix
+            backend: { service: { name: platform-authentik, port: { number: 9000 } } }
+{{- end }}
 {{- $ui := required "gateway.routes.ui is required" .Values.gateway.routes.ui }}
 {{- $api := required "gateway.routes.api is required" .Values.gateway.routes.api }}
 {{- $uiName := required "gateway.routes.ui.component is required" $ui.component }}
@@ -82,7 +141,7 @@ spec:
 ---
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
-metadata: { name: platform-strip-media, namespace: {{ .Values.platform.namespace }} }
+metadata: { name: platform-strip-media{{ $suffix }}, namespace: {{ .Values.platform.namespace }} }
 spec:
   stripPrefix: { prefixes: [{{ $mediaPath | quote }}] }
 {{- range $route := list (dict "name" "application-ui" "path" $uiPath "component" $uiName "port" $uiPort) (dict "name" "application-api" "path" $apiPath "component" $apiName "port" $apiPort) }}
@@ -109,11 +168,11 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: platform-signed-media
+  name: platform-signed-media{{ $suffix }}
   namespace: {{ .Values.platform.namespace }}
   annotations:
     traefik.ingress.kubernetes.io/router.entrypoints: web
-    traefik.ingress.kubernetes.io/router.middlewares: {{ printf "%s-platform-external-https@kubernetescrd,%s-platform-strip-media@kubernetescrd" .Values.platform.namespace .Values.platform.namespace | quote }}
+    traefik.ingress.kubernetes.io/router.middlewares: {{ printf "%s-%s@kubernetescrd,%s-platform-strip-media%s@kubernetescrd" .Values.platform.namespace $external .Values.platform.namespace $suffix | quote }}
 spec:
   ingressClassName: traefik
   rules:

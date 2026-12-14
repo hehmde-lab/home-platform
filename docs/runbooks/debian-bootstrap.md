@@ -76,7 +76,7 @@ sudo env HOME_PLATFORM_GATEWAY_NAME=platform-gateway bash scripts/setup-home-pla
 
 1. Setup selects the latest published private OCI chart, prints its version
    and source commit and prepares the platform and Tailscale namespaces.
-   The published chart may lag the repository.
+   Setup requires a published chart supporting multiple registrations. An older package stops setup before the Helm upgrade.
 2. It creates or reuses administrator Secrets for PostgreSQL and Silo and
    the Tailscale operator credentials. It installs the base release and waits
    for the operator. Revoke the temporary Tailscale API token after use.
@@ -85,7 +85,7 @@ sudo env HOME_PLATFORM_GATEWAY_NAME=platform-gateway bash scripts/setup-home-pla
    [administrator identity](../platform-chart.md#administrator-identity)
    and scoped reconciler credentials. Setup waits for Jobs and rollouts.
    The configured HTTPS origin is reserved for the gateway. A fresh setup
-   leaves the gateway disabled.
+   installs the registration guard, then mounts the protected blueprint files. It leaves the gateway disabled until the [private access steps](tailscale-access.md).
 
 ## 4. Verify the result
 

@@ -10,6 +10,13 @@
 {{- range $endpoints.subsets }}{{- $subset := . }}{{- range .addresses }}{{- $address := .ip }}{{- range $subset.ports }}{{- $api = append $api (dict "address" $address "port" .port) }}{{- end }}{{- end }}{{- end }}
 {{- end }}
 {{- if not $api }}{{ fail "reconciler needs at least one Kubernetes API endpoint" }}{{ end }}
+{{- $read := list "platform-application-registration" "platform-authentik-outpost-writer-lock" "platform-authentik-reconciler-evidence" }}
+{{- $write := list "platform-authentik-reconciler-evidence" }}
+{{- range $i := untilStep 1 (int (include "home-platform.registrationCapacity" .)) 1 }}
+{{- $evidence := printf "platform-authentik-reconciler-evidence-%d" $i }}
+{{- $read = append (append $read (printf "platform-application-registration-%d" $i)) $evidence }}
+{{- $write = append $write $evidence }}
+{{- end }}
 {{- $common := .Files.Get "files/authentik_gateway.py" }}
 {{- if not $common }}{{ fail "reconciler executable file is missing from chart" }}{{ end }}
 apiVersion: v1
@@ -29,7 +36,7 @@ metadata: { name: platform-authentik-reconciler, namespace: platform }
 rules:
   - apiGroups: [""]
     resources: [configmaps]
-    resourceNames: [platform-application-registration, platform-authentik-outpost-writer-lock, platform-authentik-reconciler-evidence]
+    resourceNames: {{ toJson $read }}
     verbs: [get]
   - apiGroups: [""]
     resources: [configmaps]
@@ -40,7 +47,7 @@ rules:
     verbs: [delete]
   - apiGroups: [""]
     resources: [configmaps]
-    resourceNames: [platform-authentik-reconciler-evidence]
+    resourceNames: {{ toJson $write }}
     verbs: [update]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
