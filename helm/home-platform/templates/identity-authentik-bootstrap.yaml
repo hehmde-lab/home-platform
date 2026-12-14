@@ -9,6 +9,8 @@ metadata: { name: platform-authentik-bootstrap-code, namespace: platform }
 data:
   bootstrap.py: |
 {{ .Files.Get "files/authentik-bootstrap.py" | indent 4 }}
+  reconciler.py: |
+{{ .Files.Get "files/authentik-reconciler-bootstrap.py" | indent 4 }}
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -20,7 +22,7 @@ metadata: { name: platform-authentik-bootstrap, namespace: platform }
 rules:
   - apiGroups: [""]
     resources: [secrets]
-    resourceNames: [platform-authentik]
+    resourceNames: [platform-authentik, platform-authentik-reconciler]
     verbs: [get]
   - apiGroups: [""]
     resources: [configmaps]

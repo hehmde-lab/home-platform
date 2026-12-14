@@ -81,6 +81,8 @@ def verify_guards():
 
 SECRET_PATH = '/api/v1/namespaces/platform/secrets/platform-authentik'
 CONFIG_PATH = '/api/v1/namespaces/platform/configmaps/platform-bootstrap'
+RECONCILER_PATH = '/api/v1/namespaces/platform/secrets/platform-authentik-reconciler'
+RECONCILER_MARK = 'home-platform-reconciler-v1'
 
 def decode(secret, key):
     try:
@@ -198,6 +200,41 @@ def configure_subject(uid, release):
         if not current or not subject_matches(current, uid, release):
             raise RuntimeError('Concurrent administrator identity differs; use recovery procedure')
 
+def reconciler_secret_token(secret):
+    if (secret.get('type') != 'Opaque' or set(secret.get('data', {})) != {'token'}
+            or secret.get('metadata', {}).get('labels', {}).get('home-platform.hehmde.dev/managed') != RECONCILER_MARK):
+        raise RuntimeError('Existing reconciler Secret is not managed; use recovery procedure')
+    return decode(secret, 'token')
+
+def ensure_reconciler(db_password, secret_key):
+    existing = request('GET', RECONCILER_PATH)
+    current = reconciler_secret_token(existing) if existing is not None else None
+    env = os.environ.copy()
+    env.update({'AUTHENTIK_POSTGRESQL__HOST': 'postgres', 'AUTHENTIK_POSTGRESQL__NAME': 'authentik',
+                'AUTHENTIK_POSTGRESQL__USER': 'authentik', 'AUTHENTIK_POSTGRESQL__PASSWORD': db_password,
+                'AUTHENTIK_SECRET_KEY': secret_key})
+    try:
+        result = subprocess.run(['ak', 'shell', '-c', "exec(open('/bootstrap/reconciler.py').read())"],
+                                env=env, input=json.dumps({'token': current}), capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        raise RuntimeError('Reconciler identity bootstrap failed; inspect the recovery procedure') from None
+    lines = [line[len('RECONCILER_TOKEN:'):] for line in result.stdout.splitlines() if line.startswith('RECONCILER_TOKEN:')]
+    if result.returncode != 0 or len(lines) != 1 or not re.fullmatch(r'[A-Za-z0-9_-]{32,4096}', lines[0]):
+        raise RuntimeError('Reconciler identity bootstrap failed; inspect the recovery procedure')
+    token = lines[0]
+    if current is not None:
+        if not secrets.compare_digest(current, token):
+            raise RuntimeError('Reconciler token and Secret differ; use recovery procedure')
+        return
+    payload = {'apiVersion': 'v1', 'kind': 'Secret', 'metadata': {'name': 'platform-authentik-reconciler',
+               'namespace': 'platform', 'labels': {'home-platform.hehmde.dev/managed': RECONCILER_MARK}},
+               'type': 'Opaque', 'data': {'token': base64.b64encode(token.encode()).decode()}}
+    created = request('POST', '/api/v1/namespaces/platform/secrets', payload)
+    if created is None:
+        created = request('GET', RECONCILER_PATH)
+    if not created or not secrets.compare_digest(reconciler_secret_token(created), token):
+        raise RuntimeError('Concurrent reconciler Secret differs; use recovery procedure')
+
 def main():
     verify_guards()
     db_password, secret_key = credentials(None)
@@ -214,6 +251,7 @@ def main():
     if existing_uid is None:
         ensure_initial_outpost_host(db_password, secret_key, os.environ.get('AUTHENTIK_WEB__BASE_URL', ''))
     configure_subject(uid, release)
+    ensure_reconciler(db_password, secret_key)
     print('Authentik administrator bootstrap complete')
 
 if __name__ == '__main__':

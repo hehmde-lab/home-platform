@@ -12,7 +12,7 @@ spec:
         operations: [CREATE]
         resources: [secrets, configmaps]
   validations:
-    - expression: "request.userInfo.username != 'system:serviceaccount:platform:platform-authentik-bootstrap' || (request.namespace == 'platform' && ((request.resource.resource == 'secrets' && object.metadata.name == 'platform-authentik') || (request.resource.resource == 'configmaps' && object.metadata.name == 'platform-bootstrap')))"
+    - expression: "request.userInfo.username != 'system:serviceaccount:platform:platform-authentik-bootstrap' || (request.namespace == 'platform' && ((request.resource.resource == 'secrets' && object.metadata.name in ['platform-authentik', 'platform-authentik-reconciler']) || (request.resource.resource == 'configmaps' && object.metadata.name == 'platform-bootstrap')))"
       message: Authentik bootstrap may create only its named Secret and platform identity
 ---
 apiVersion: admissionregistration.k8s.io/v1

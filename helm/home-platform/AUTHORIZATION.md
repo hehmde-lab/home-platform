@@ -46,14 +46,28 @@ ownership transition separately. A failed Helm operation can leave a partial rel
 inspect and recover it before retrying. Guard checks do not prove admission
 propagation, RBAC or network enforcement.
 
-Create a dedicated, active non-superuser Authentik service account and API token;
-the embedded outpost's own token is read-only. Store the token in the protected
-Kubernetes Secret described below, outside Git and Helm values. Rotate and revoke
-it through Authentik and update the Secret when needed.
+The protected bootstrap Job creates a dedicated, active non-superuser Authentik
+service account and API token; the embedded outpost's own token is read-only. It
+checks ownership, exact grants and the Secret/token match on reruns, and refuses
+foreign or inconsistent existing resources instead of replacing them. The Job uses
+a non-expiring token to avoid unsynchronized automatic rotation; this is a deliberate
+long-lived credential that requires an administrator-led rotation and verification
+procedure. Keep the token in the protected Kubernetes Secret, outside Git and Helm
+values. A missing Secret may be restored only from the matching managed identity;
+do not silently replace a mismatched credential.
 
-Give that account read access to the needed blueprint instances, applications,
+For rotation, first stop all reconciliation writers and verify that no writer or
+request remains in flight. A platform administrator must deliberately update the
+managed Authentik API token key and its Kubernetes Secret to the same new value,
+without exposing either in logs or command arguments, then rerun bootstrap and
+verify reconciliation before resuming writers. The bootstrap Job has no permission
+to update the Secret or silently rotate the token. A mismatch, an unmarked existing
+Secret or identity, an expired or revoked token, or extra grants stops bootstrap for
+administrator recovery. Rehearse this procedure before relying on it.
+
+The Job grants that account read access to the needed blueprint instances, applications,
 proxy providers, flows and groups, and **global read access to policy bindings** so
-the API does not hide an additional allowing binding. Grant view and change access
+the API does not hide an additional allowing binding. It grants view and change access
 only to the embedded outpost object for writes. An isolated 2026.8.5 AMD64 test
 used global view permissions for `authentik_blueprints.view_blueprintinstance`,
 `authentik_core.view_application`, `authentik_core.view_group`,
@@ -86,9 +100,10 @@ sources. Recheck and test these assumptions before changing the Authentik versio
 
 The in-cluster reconciliation Job uses two application Helm operations. First, a
 platform administrator enables the shared registration guard and slot, sets
-`identity.authentik.reconciler.enabled=true` in the platform release, and creates
-the namespace-local Secret `platform/platform-authentik-reconciler` with key `token`
-containing the scoped service-account API token. Enabling reconciliation affirms
+`identity.authentik.reconciler.enabled=true` and
+`identity.authentik.bootstrap.automated=true` in the platform release, and verifies
+the bootstrap Job created the namespace-local Secret
+`platform/platform-authentik-reconciler` with key `token`. Enabling reconciliation affirms
 complete policy-binding visibility and the exclusive-writer agreement below. The
 administrator then installs or upgrades the application with
 `gateway.automaticReconciliation=true` and `gateway.routes.enabled=false`. The

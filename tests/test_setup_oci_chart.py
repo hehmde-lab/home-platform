@@ -44,7 +44,7 @@ class SetupOciTests(unittest.TestCase):
             echo '{"version":1,"info":{"status":"deployed"}}' ;;
           'list --namespace') echo '[{"name":"home-platform","chart":"home-platform-'"${TEST_INSTALLED_VERSION:-0.1.1}"'"}]' ;;
           'get values') echo '{}' ;;
-          'upgrade --install') touch "$AUTH_FILE.installed" "$AUTH_FILE.operator" ;;
+          'upgrade --install') touch "$AUTH_FILE.installed" "$AUTH_FILE.operator"; [[ ${TEST_BOOTSTRAP_MISSING:-} ]] || touch "$AUTH_FILE.recon" ;;
         esac''')
         self.stub('kubectl', '''echo "kubectl $*" >> "$TRACE"
         if env | grep -Eq 'fixture-registry-token|fixture-auth-token'; then exit 97; fi
@@ -123,19 +123,18 @@ class SetupOciTests(unittest.TestCase):
 
     def test_missing_secrets_created_without_credentials_in_arguments_or_output(self):
         self.auth.touch()
-        result, trace = self.run_setup(input_text='fixture-user\nfixture-registry-token\nfixture-auth-token\n',
+        result, trace = self.run_setup(input_text='fixture-user\nfixture-registry-token\n',
                                        TEST_EXISTING='1', TEST_IDENTITY_ENABLED='true',
                                        TEST_IDENTITY_ORIGIN='https://platform.example.ts.net',
                                        TEST_MISSING_PULL='1', TEST_MISSING_RECON='1')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         payloads = [json.loads(line) for line in (self.root / 'payloads').read_text().splitlines()]
-        self.assertEqual([p['metadata']['name'] for p in payloads], ['ghcr-pull', 'platform-authentik-reconciler'])
+        self.assertEqual([p['metadata']['name'] for p in payloads], ['ghcr-pull'])
         self.assertEqual(payloads[0]['type'], 'kubernetes.io/dockerconfigjson')
         self.assertIn('.dockerconfigjson', payloads[0]['stringData'])
         config = json.loads(payloads[0]['stringData']['.dockerconfigjson'])
         self.assertEqual(base64.b64decode(config['auths']['ghcr.io']['auth']), b'fixture-user:fixture-registry-token')
         self.assertTrue(all(p['metadata']['namespace'] == 'platform' for p in payloads))
-        self.assertEqual(payloads[1]['stringData']['token'], 'fixture-auth-token')
         for secret in ('fixture-registry-token', 'fixture-auth-token'):
             self.assertNotIn(secret, trace + result.stdout + result.stderr)
 
@@ -146,15 +145,15 @@ class SetupOciTests(unittest.TestCase):
         self.assertIn('wrong type or is missing', result.stderr)
         self.assertNotIn('helm upgrade', trace)
 
-    def test_only_missing_reconciler_prompts_for_one_token(self):
+    def test_missing_reconciler_is_provisioned_by_bootstrap_without_prompt(self):
         self.auth.touch()
-        result, trace = self.run_setup(input_text='fixture-auth-token\n', TEST_EXISTING='1',
+        result, trace = self.run_setup(input_text='', TEST_EXISTING='1',
                                        TEST_IDENTITY_ENABLED='true', TEST_IDENTITY_ORIGIN='https://platform.example.ts.net',
                                        TEST_MISSING_RECON='1')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        payloads = [json.loads(line) for line in (self.root / 'payloads').read_text().splitlines()]
-        self.assertEqual([p['metadata']['name'] for p in payloads], ['platform-authentik-reconciler'])
-        self.assertNotIn('fixture-auth-token', trace + result.stdout + result.stderr)
+        self.assertFalse((self.root / 'payloads').exists())
+        self.assertIn('--set identity.authentik.bootstrap.automated=true', trace)
+        self.assertNotIn('Scoped Authentik API token', result.stdout)
 
     def test_secret_creation_error_does_not_echo_server_payload(self):
         self.auth.touch()
@@ -190,7 +189,7 @@ class SetupOciTests(unittest.TestCase):
     def test_missing_secrets_noninteractive_fail_before_mutation(self):
         self.auth.touch()
         source = self.script.read_text(encoding='utf8')
-        source = source.replace("true || { echo 'A terminal is required to provide missing registry and scoped Authentik credentials.'", "false || { echo 'A terminal is required to provide missing registry and scoped Authentik credentials.'")
+        source = source.replace("true || { echo 'A terminal is required to provide missing registry credentials.'", "false || { echo 'A terminal is required to provide missing registry credentials.'")
         self.script.write_text(source, encoding='utf8')
         result, trace = self.run_setup(TEST_MISSING_PULL='1')
         self.assertNotEqual(result.returncode, 0)
@@ -243,13 +242,13 @@ class SetupOciTests(unittest.TestCase):
         self.assertNotIn('tailscale bootstrap', trace)
         self.assertNotIn('create secret generic platform-silo-admin', trace)
 
-    def test_existing_authentik_keeps_origin_and_bootstrap_mode(self):
+    def test_existing_authentik_keeps_origin_and_enables_automatic_bootstrap(self):
         self.auth.touch()
         result, trace = self.run_setup(TEST_EXISTING='1', TEST_IDENTITY_ENABLED='true',
                                        TEST_IDENTITY_ORIGIN='https://platform.example.ts.net',
                                        HOME_PLATFORM_GATEWAY_NAME='')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn('--set identity.authentik.bootstrap.automated=true', trace)
+        self.assertIn('--set identity.authentik.bootstrap.automated=true', trace)
         self.assertNotIn('--set-string identity.authentik.baseUrl=', trace)
 
     def test_missing_tailnet_domain_refuses_identity_upgrade(self):
@@ -324,7 +323,7 @@ class SetupOciTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('helm upgrade --install home-platform', trace)
         self.assertIn('--reset-then-reuse-values', trace)
-        self.assertNotIn('--set identity.authentik.bootstrap.automated=true', trace)
+        self.assertIn('--set identity.authentik.bootstrap.automated=true', trace)
         self.assertNotIn('kubectl create -f -', trace)
 
     def test_refuses_downgrade_with_large_version_components(self):

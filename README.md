@@ -25,14 +25,12 @@ experimental authentik using Helm, while leaving the authorization gateway disab
 
 Setup checks `platform/ghcr-pull` and `platform/platform-authentik-reconciler`. If the
 platform pull Secret is missing, it prompts separately for a GHCR username and package
-read token and creates a namespace-local registry Secret. After Authentik is running,
-it prompts for an API token for a **pre-existing, properly scoped non-superuser
-service account** and creates the reconciler Secret. Configure the account and its
-permissions as described in [AUTHORIZATION.md](helm/home-platform/AUTHORIZATION.md);
-setup does not grant or verify those permissions. It never replaces an existing Secret,
-and rejects a Secret with the wrong type or missing key. Rotate credentials separately.
-Missing credentials require an interactive terminal; a fresh Authentik installation
-may need to pause after bootstrap while the administrator creates the service account.
+read token and creates a namespace-local registry Secret. The protected Authentik
+bootstrap Job provisions a scoped non-superuser reconciler account, API token and its
+platform Secret. It rejects foreign, inconsistent or overprivileged existing identities
+and never replaces a Secret; see [AUTHORIZATION.md](helm/home-platform/AUTHORIZATION.md)
+for the permissions, recovery and rotation requirements. A missing registry credential
+requires an interactive terminal.
 Create and manage each application's own namespace-local pull Secret separately.
 
 On first use, enter a gateway name at the prompt, or provide it explicitly:

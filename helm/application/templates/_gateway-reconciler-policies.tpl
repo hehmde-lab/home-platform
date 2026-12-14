@@ -21,6 +21,9 @@ spec:
   validations:
     - expression: >-
         request.userInfo.groups.exists(g, g == 'system:masters') ||
+        (request.userInfo.username == 'system:serviceaccount:platform:platform-authentik-bootstrap' &&
+         request.resource.resource == 'secrets' && request.operation == 'CREATE' &&
+         object.metadata.name in ['platform-authentik', 'platform-authentik-reconciler']) ||
         (request.userInfo.username == 'system:serviceaccount:platform:platform-authentik-reconciler' &&
          request.resource.resource == 'configmaps' &&
          ((request.operation == 'CREATE' && object.metadata.name in ['platform-authentik-outpost-writer-lock', 'platform-authentik-reconciler-evidence']) ||

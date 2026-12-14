@@ -36,6 +36,40 @@ class AuthentikBootstrapSafetyTests(unittest.TestCase):
         self.assertEqual(base64.b64encode(actual).decode(), digest)
         self.assertGreaterEqual(len(values['secret-key']), 64)
         self.assertGreaterEqual(len(values['postgres-password']), 64)
+
+    def test_reconciler_secret_creation_uses_stdin_and_preserves_token_privacy(self):
+        token = 'T' * 64
+        calls = []
+        def request(method, path, payload=None):
+            calls.append((method, path, payload))
+            return payload if method == 'POST' else None
+        run = types.SimpleNamespace(returncode=0, stdout='RECONCILER_TOKEN:' + token + '\n', stderr='')
+        with patch.object(bootstrap, 'request', side_effect=request), patch.object(bootstrap.subprocess, 'run', return_value=run) as execute:
+            bootstrap.ensure_reconciler('db-password', 'secret-key')
+        args, kwargs = execute.call_args
+        self.assertNotIn(token, repr(args))
+        self.assertNotIn(token, repr(kwargs['env']))
+        self.assertEqual(json.loads(kwargs['input']), {'token': None})
+        self.assertEqual(calls[1][2]['metadata']['labels']['home-platform.hehmde.dev/managed'], bootstrap.RECONCILER_MARK)
+        self.assertEqual(base64.b64decode(calls[1][2]['data']['token']).decode(), token)
+
+    def test_reconciler_secret_refuses_foreign_or_inconsistent_state(self):
+        token = 'T' * 64
+        foreign = {'type': 'Opaque', 'metadata': {}, 'data': {'token': base64.b64encode(token.encode()).decode()}}
+        with patch.object(bootstrap, 'request', return_value=foreign), patch.object(bootstrap.subprocess, 'run') as run:
+            with self.assertRaisesRegex(RuntimeError, 'not managed'):
+                bootstrap.ensure_reconciler('db', 'key')
+            run.assert_not_called()
+        managed = {**foreign, 'metadata': {'labels': {'home-platform.hehmde.dev/managed': bootstrap.RECONCILER_MARK}}}
+        failed = types.SimpleNamespace(returncode=1, stdout='', stderr='sensitive details')
+        with patch.object(bootstrap, 'request', return_value=managed), patch.object(bootstrap.subprocess, 'run', return_value=failed):
+            with self.assertRaisesRegex(RuntimeError, 'recovery procedure') as failure:
+                bootstrap.ensure_reconciler('db', 'key')
+            self.assertNotIn('sensitive details', str(failure.exception))
+        mismatched = types.SimpleNamespace(returncode=0, stdout='RECONCILER_TOKEN:' + ('X' * 64) + '\n', stderr='')
+        with patch.object(bootstrap, 'request', return_value=managed), patch.object(bootstrap.subprocess, 'run', return_value=mismatched):
+            with self.assertRaisesRegex(RuntimeError, 'differ'):
+                bootstrap.ensure_reconciler('db', 'key')
     def test_missing_secret_does_not_replace_existing_identity(self):
         with patch.object(bootstrap, 'request', side_effect=[None, {'data': {'administratorSubject': 'existing'}}]), \
              patch.object(bootstrap, 'generate_secret') as generate:
@@ -99,7 +133,7 @@ class AuthentikBootstrapSafetyTests(unittest.TestCase):
              patch.object(bootstrap, 'verify_guards'), patch.object(bootstrap, 'credentials', return_value=('db', 'key')), \
              patch.object(bootstrap, 'request', return_value=existing), \
              patch.object(bootstrap, 'authentik_uid', return_value=uid) as lookup, \
-             patch.object(bootstrap, 'configure_subject') as configure:
+             patch.object(bootstrap, 'configure_subject') as configure, patch.object(bootstrap, 'ensure_reconciler'):
             bootstrap.main()
         lookup.assert_called_once_with('db', 'key', uid)
         configure.assert_called_once_with(uid, 'home-platform')
@@ -169,7 +203,7 @@ class AuthentikBootstrapSafetyTests(unittest.TestCase):
              patch.object(bootstrap, 'request', return_value=existing), \
              patch.object(bootstrap, 'authentik_uid', return_value=uid), \
              patch.object(bootstrap, 'ensure_initial_outpost_host') as host, \
-             patch.object(bootstrap, 'configure_subject'):
+             patch.object(bootstrap, 'configure_subject'), patch.object(bootstrap, 'ensure_reconciler'):
             bootstrap.main()
             host.assert_not_called()
 
@@ -181,7 +215,7 @@ class AuthentikBootstrapSafetyTests(unittest.TestCase):
              patch.object(bootstrap, 'request', return_value=None), \
              patch.object(bootstrap, 'authentik_uid', return_value=uid), \
              patch.object(bootstrap, 'ensure_initial_outpost_host') as host, \
-             patch.object(bootstrap, 'configure_subject') as configure:
+             patch.object(bootstrap, 'configure_subject') as configure, patch.object(bootstrap, 'ensure_reconciler'):
             bootstrap.main()
             host.assert_called_once_with('db', 'key', 'https://gateway.tail123.ts.net')
             configure.assert_called_once_with(uid, 'home-platform')

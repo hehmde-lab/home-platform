@@ -193,12 +193,12 @@ class AuthentikWorkloadTest(unittest.TestCase):
         env = {entry['name']: entry for entry in worker['env']}
         self.assertFalse(env['AUTHENTIK_BOOTSTRAP_PASSWORD_HASH']['valueFrom']['secretKeyRef']['optional'])
         rules = resource('Role', 'platform-authentik-bootstrap')['rules']
-        self.assertEqual(next(r for r in rules if r['verbs'] == ['get'] and r['resources'] == ['secrets'])['resourceNames'], ['platform-authentik'])
+        self.assertEqual(next(r for r in rules if r['verbs'] == ['get'] and r['resources'] == ['secrets'])['resourceNames'], ['platform-authentik', 'platform-authentik-reconciler'])
         policy = resource('ValidatingAdmissionPolicy', 'platform-protect-bootstrap')
         self.assertIn("request.operation == 'CREATE'", policy['spec']['validations'][0]['expression'])
         self.assertIn("object.immutable", policy['spec']['validations'][0]['expression'])
         restrict = resource('ValidatingAdmissionPolicy', 'platform-authentik-bootstrap-restrict')
-        self.assertIn("object.metadata.name == 'platform-authentik'", restrict['spec']['validations'][0]['expression'])
+        self.assertIn("object.metadata.name in ['platform-authentik', 'platform-authentik-reconciler']", restrict['spec']['validations'][0]['expression'])
         self.assertIn('platform-authentik-bootstrap', resource('ValidatingAdmissionPolicy', 'platform-authentik-bootstrap-identity')['spec']['matchConditions'][0]['expression'])
         code = resource('ConfigMap', 'platform-authentik-bootstrap-code')['data']['bootstrap.py']
         self.assertIn('verify_guards()', code)
