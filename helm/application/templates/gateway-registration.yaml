@@ -3,11 +3,17 @@
 {{- include "application.requireRegistrationPlatform" . }}
 {{- $app := default .Release.Name .Values.nameOverride }}
 {{- if or (gt (len $app) 48) (not (regexMatch `^[a-z0-9]+(-[a-z0-9]+)*$` $app)) }}{{ fail "invalid application name for gateway registration" }}{{ end }}
+{{- if has $app (list "api" "application" "atlas" "core" "device" "events" "flows" "if" "media" "oauth" "outpost" "policies" "providers" "recovery" "signed-media" "sources" "static" "user" "platform-shared-gateway") }}{{ fail "reserved gateway path" }}{{ end }}
+{{- $ui := .Values.gateway.routes.ui | default dict }}
+{{- $api := .Values.gateway.routes.api | default dict }}
+{{- if or (and $ui.path (ne $ui.path (printf "/%s" $app))) (and $api.path (ne $api.path (printf "/%s/api" $app))) }}{{ fail "gateway paths must match the application slug" }}{{ end }}
 {{- if ne .Values.platform.namespace "platform" }}{{ fail "gateway registration requires platform namespace" }}{{ end }}
 {{- if .Values.tailscaleIngress.enabled }}{{ fail "protected applications cannot install a separate Tailscale ingress" }}{{ end }}
 {{- if or .Values.gateway.automaticReconciliation .Values.gateway.routes.enabled }}{{ include "application.verifyPortal" . }}{{ end }}
 {{- $existing := lookup "v1" "ConfigMap" "platform" (print "platform-application-registration" $suffix) }}
 {{- if $existing }}
+{{- if contains "authentik_providers_proxy.proxyprovider" (index $existing.data "application.yaml") }}{{ fail "retire the previous application provider before shared registration" }}{{ end }}
+{{- if not (contains (printf "slug: %q" $app) (index $existing.data "application.yaml")) }}{{ fail "cannot rename an installed gateway registration" }}{{ end }}
 {{- $annotations := $existing.metadata.annotations | default dict }}
 {{- if or (ne (index $annotations "meta.helm.sh/release-name" | default "") .Release.Name) (ne (index $annotations "meta.helm.sh/release-namespace" | default "") .Release.Namespace) }}{{ fail "application registration slot is owned by another release" }}{{ end }}
 {{- end }}
@@ -16,6 +22,8 @@ kind: ConfigMap
 metadata:
   name: platform-application-registration{{ $suffix }}
   namespace: platform
+  annotations:
+    home-platform.hehmde.dev/gateway-path: {{ printf "/%s" $app | quote }}
   labels:
     home-platform.hehmde.dev/application-registration: "true"
 data:

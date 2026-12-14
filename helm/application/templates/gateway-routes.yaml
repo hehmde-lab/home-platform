@@ -5,64 +5,6 @@
 {{- $origin := include "application.gatewayOrigin" . }}
 {{- $domain := trimPrefix "https://" $origin }}
 {{- if not (hasSuffix ".ts.net" $domain) }}{{ fail "application gateway currently requires a Tailscale HTTPS origin" }}{{ end }}
-{{- $portal := lookup "networking.k8s.io/v1" "Ingress" "platform" "platform-authentik-portal" }}
-{{- $external := "platform-external-https" }}
-{{- if and $portal (ne (index $portal.spec.rules 0).host $domain) }}
-{{- $gateway := lookup "networking.k8s.io/v1" "Ingress" "kube-system" "platform-tailscale-gateway" }}
-{{- if not $gateway }}{{ fail "publish the shared Tailscale gateway before adding an application host" }}{{ end }}
-{{- $annotations := $gateway.metadata.annotations }}
-{{- if or (ne $gateway.spec.ingressClassName "tailscale") (ne (index $annotations "tailscale.com/proxy-group") "platform-gateway") }}{{ fail "application hosts require the isolated platform proxy group" }}{{ end }}
-{{- $backend := (index (index $gateway.spec.rules 0).http.paths 0).backend.service }}
-{{- if or (ne $backend.name "traefik") (not $backend.port.number) }}{{ fail "invalid shared Traefik backend" }}{{ end }}
-{{- $external = printf "platform-app-https-%s" $app }}
-apiVersion: networking.k8s.io/v1
-kind: Ingress
-metadata:
-  name: platform-app-gateway-{{ $app }}
-  namespace: kube-system
-  annotations:
-    tailscale.com/proxy-group: platform-gateway
-    tailscale.com/tags: {{ required "shared gateway tags are required" (index $annotations "tailscale.com/tags") | quote }}
-spec:
-  ingressClassName: tailscale
-  tls: [{ hosts: [{{ first (splitList "." $domain) | quote }}] }]
-  rules:
-    - http:
-        paths:
-          - path: /
-            pathType: Prefix
-            backend:
-              service: { name: traefik, port: { number: {{ $backend.port.number }} } }
----
-apiVersion: traefik.io/v1alpha1
-kind: Middleware
-metadata: { name: {{ $external }}, namespace: platform }
-spec:
-  headers:
-    customRequestHeaders:
-      X-Forwarded-Proto: https
-      X-Forwarded-Host: {{ $domain | quote }}
-      X-Forwarded-Port: "443"
-      Forwarded: ""
----
-apiVersion: networking.k8s.io/v1
-kind: Ingress
-metadata:
-  name: platform-app-outpost-{{ $app }}
-  namespace: platform
-  annotations:
-    traefik.ingress.kubernetes.io/router.entrypoints: web
-    traefik.ingress.kubernetes.io/router.middlewares: {{ printf "platform-%s@kubernetescrd" $external | quote }}
-spec:
-  ingressClassName: traefik
-  rules:
-    - host: {{ $domain | quote }}
-      http:
-        paths:
-          - path: /outpost.goauthentik.io
-            pathType: Prefix
-            backend: { service: { name: platform-authentik, port: { number: 9000 } } }
-{{- end }}
 {{- $ui := required "gateway.routes.ui is required" .Values.gateway.routes.ui }}
 {{- $api := required "gateway.routes.api is required" .Values.gateway.routes.api }}
 {{- $uiName := required "gateway.routes.ui.component is required" $ui.component }}
@@ -81,7 +23,8 @@ spec:
 {{- $prefixKey := required "gateway.media.prefixKey is required" $media.prefixKey }}
 {{- $endpointKey := required "gateway.media.endpointKey is required" $media.endpointKey }}
 {{- $config := .Values.applicationConfig.data | default dict }}
-{{- $mediaPath := required "media prefix config is required" (index $config $prefixKey) }}
+{{- $mediaPath := include "application.mediaPath" . }}
+{{- if or (not .Values.applicationConfig.enabled) (eq $prefixKey $endpointKey) (eq $prefixKey .Values.gateway.originConfigKey) }}{{ fail "signed media requires a separate applicationConfig prefix key" }}{{ end }}
 {{- $endpoint := required "media endpoint config is required" (index $config $endpointKey) }}
 {{- $expectedEndpoint := printf "http://%s.%s.svc.cluster.local:%v" .Values.silo.name .Values.platform.namespace .Values.silo.service.s3Port }}
 {{- if ne $endpoint $expectedEndpoint }}{{ fail "media endpoint must match the shared Silo service" }}{{ end }}
@@ -135,9 +78,27 @@ spec:
 ---
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
+metadata: { name: platform-app-access, namespace: {{ .Release.Namespace }} }
+spec:
+  forwardAuth:
+    address: {{ printf "http://platform-api-errors.%s.svc.cluster.local:8081/authorize" .Release.Namespace | quote }}
+    authRequestHeaders: [X-authentik-uid, X-authentik-groups]
+    maxResponseBodySize: 8192
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
 metadata: { name: platform-strip-application, namespace: {{ .Release.Namespace }} }
 spec:
   stripPrefix: { prefixes: [{{ $uiPath | quote }}] }
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata: { name: platform-media-sandbox{{ $suffix }}, namespace: {{ .Values.platform.namespace }} }
+spec:
+  headers:
+    contentTypeNosniff: true
+    customResponseHeaders:
+      Content-Security-Policy: "sandbox; default-src 'none'"
 ---
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
@@ -153,7 +114,15 @@ metadata:
   namespace: {{ $root.Release.Namespace }}
   annotations:
     traefik.ingress.kubernetes.io/router.entrypoints: web
-    traefik.ingress.kubernetes.io/router.middlewares: {{ if eq $route.name "application-api" }}{{ printf "%s-platform-api-errors@kubernetescrd,%s-platform-clear-identity@kubernetescrd,%s-platform-api-request@kubernetescrd,%s-platform-forward-auth@kubernetescrd,%s-platform-strip-application@kubernetescrd" $root.Release.Namespace $root.Release.Namespace $root.Release.Namespace $root.Release.Namespace $root.Release.Namespace | quote }}{{ else }}{{ printf "%s-platform-clear-identity@kubernetescrd,%s-platform-forward-auth@kubernetescrd,%s-platform-strip-application@kubernetescrd" $root.Release.Namespace $root.Release.Namespace $root.Release.Namespace | quote }}{{ end }}
+    {{- $chain := list "platform-clear-identity" }}
+    {{- if eq $route.name "application-api" }}
+    {{- $chain = list "platform-api-errors" "platform-clear-identity" "platform-api-request" }}
+    {{- end }}
+    {{- $middlewares := list }}
+    {{- range $name := concat $chain (list "platform-forward-auth" "platform-app-access" "platform-strip-application") }}
+    {{- $middlewares = append $middlewares (printf "%s-%s@kubernetescrd" $root.Release.Namespace $name) }}
+    {{- end }}
+    traefik.ingress.kubernetes.io/router.middlewares: {{ join "," $middlewares | quote }}
 spec:
   ingressClassName: traefik
   rules:
@@ -172,7 +141,7 @@ metadata:
   namespace: {{ .Values.platform.namespace }}
   annotations:
     traefik.ingress.kubernetes.io/router.entrypoints: web
-    traefik.ingress.kubernetes.io/router.middlewares: {{ printf "%s-%s@kubernetescrd,%s-platform-strip-media%s@kubernetescrd" .Values.platform.namespace $external .Values.platform.namespace $suffix | quote }}
+    traefik.ingress.kubernetes.io/router.middlewares: {{ printf "%s-platform-external-https@kubernetescrd,%s-platform-media-sandbox%s@kubernetescrd,%s-platform-strip-media%s@kubernetescrd" .Values.platform.namespace .Values.platform.namespace $suffix .Values.platform.namespace $suffix | quote }}
 spec:
   ingressClassName: traefik
   rules:

@@ -34,10 +34,16 @@ class FakeAPI:
             "enabled": True,
             "last_applied_hash": hashlib.sha512(CONTENT.encode()).hexdigest(),
         }
-        self.app = {"pk": APP, "slug": "example", "provider": 7}
+        self.app = {
+            "pk": APP,
+            "slug": "example",
+            "provider": None,
+            "meta_launch_url": ORIGIN + "/example/",
+        }
+        self.shared = {"slug": "platform-shared-gateway", "provider": 7}
         self.provider = {
             "pk": 7,
-            "name": "example-forward-auth",
+            "name": "platform-shared-forward-auth",
             "mode": "forward_single",
             "external_host": ORIGIN,
             "skip_path_regex": "",
@@ -80,6 +86,8 @@ class FakeAPI:
             self.patch_calls.append(copy.deepcopy(body))
             self.outpost["providers"] = list(body["providers"])
             return self.outpost
+        if path == "core/applications/platform-shared-gateway/":
+            return self.shared
         if path.startswith("core/applications/"):
             return self.app
         if path.startswith("providers/proxy/"):
@@ -134,6 +142,11 @@ class AuthentikGatewayTest(unittest.TestCase):
 
     def test_rejects_bypass_and_ambiguous_policy(self):
         changes = [
+            lambda x: x.group.update(name="staff|example-users"),
+            lambda x: x.app.update(provider=7),
+            lambda x: x.app.update(meta_launch_url=ORIGIN + "/another/"),
+            lambda x: x.shared.update(provider=None),
+            lambda x: x.provider.update(name="example-forward-auth"),
             lambda x: x.provider.update(skip_path_regex=".*"),
             lambda x: x.provider.update(mode="forward_domain"),
             lambda x: x.provider.update(external_host="https://wrong.ts.net"),

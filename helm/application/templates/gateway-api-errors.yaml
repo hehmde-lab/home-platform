@@ -1,20 +1,44 @@
+{{- define "application.accessConfig" -}}
+pid /tmp/nginx.pid;
+events {}
+http {
+  access_log off;
+  client_body_temp_path /tmp/client_temp;
+  proxy_temp_path /tmp/proxy_temp;
+  fastcgi_temp_path /tmp/fastcgi_temp;
+  uwsgi_temp_path /tmp/uwsgi_temp;
+  scgi_temp_path /tmp/scgi_temp;
+  # Match whole, case-sensitive names in Authentik's pipe-delimited groups.
+  map $http_x_authentik_groups $app_member {
+    default 0;
+    "~(^|[|]){{ . }}-users([|]|$)" 1;
+  }
+  # A separate listener prevents an error page from authorizing a request.
+  server {
+    listen 8081;
+    location = /authorize {
+      if ($http_x_authentik_uid !~ "^[a-f0-9]{64}$") { return 403; }
+      if ($app_member = 0) { return 403; }
+      return 204;
+    }
+    location / { return 403; }
+  }
+  server {
+    listen 8080;
+    default_type application/json;
+    add_header Cache-Control no-store always;
+    location / { return 200 '{"error":"unauthorized"}'; }
+  }
+}
+{{- end -}}
 {{- if .Values.gateway.routes.enabled }}
+{{- $app := default .Release.Name .Values.nameOverride }}
+{{- $config := include "application.accessConfig" $app }}
 apiVersion: v1
 kind: ConfigMap
 metadata: { name: platform-api-errors, namespace: {{ .Release.Namespace }} }
 data:
-  nginx.conf: |
-    pid /tmp/nginx.pid;
-    events {}
-    http {
-      access_log off;
-      server {
-        listen 8080;
-        default_type application/json;
-        add_header Cache-Control no-store always;
-        location / { return 200 '{"error":"unauthorized"}'; }
-      }
-    }
+  nginx.conf: |-{{ $config | nindent 4 }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -23,13 +47,16 @@ spec:
   replicas: 1
   selector: { matchLabels: { app: platform-api-errors } }
   template:
-    metadata: { labels: { app: platform-api-errors } }
+    metadata:
+      labels: { app: platform-api-errors }
+      annotations: { home-platform.hehmde.dev/access-sha256: {{ sha256sum $config | quote }} }
     spec:
       automountServiceAccountToken: false
       containers:
         - name: errors
           image: {{ .Values.gateway.apiErrorsImage | quote }}
-          ports: [{ name: http, containerPort: 8080 }]
+          ports: [{ name: http, containerPort: 8080 }, { name: access, containerPort: 8081 }]
+          readinessProbe: { tcpSocket: { port: access } }
           volumeMounts: [{ name: config, mountPath: /etc/nginx/nginx.conf, subPath: nginx.conf, readOnly: true }]
           securityContext:
             runAsNonRoot: true
@@ -48,6 +75,6 @@ kind: Service
 metadata: { name: platform-api-errors, namespace: {{ .Release.Namespace }} }
 spec:
   selector: { app: platform-api-errors }
-  ports: [{ name: http, port: 8080, targetPort: http }]
+  ports: [{ name: http, port: 8080, targetPort: http }, { name: access, port: 8081, targetPort: access }]
 
 {{- end }}

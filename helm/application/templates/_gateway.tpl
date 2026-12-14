@@ -29,6 +29,7 @@
 {{- $worker := lookup "apps/v1" "Deployment" "platform" "platform-authentik-worker" -}}
 {{- if not $worker -}}{{ fail "application registration requires the platform Authentik worker" }}{{- end -}}
 {{- if or (lt (int ($worker.status.availableReplicas | default 0)) 1) (ne (int ($worker.status.updatedReplicas | default 0)) (int ($worker.spec.replicas | default 1))) (ne (int ($worker.status.observedGeneration | default 0)) (int ($worker.metadata.generation | default 1))) -}}{{ fail "application registration requires a fully updated Authentik worker" }}{{- end -}}
+{{- if ne (index ($worker.metadata.annotations | default dict) "home-platform.hehmde.dev/shared-origin" | default "") (include "application.gatewayOrigin" .) }}{{ fail "registration requires the worker shared sign-in origin" }}{{ end -}}
 {{- if ne (include "application.registrationMounted" (dict "worker" $worker "suffix" (include "application.registrationSuffix" .))) "true" -}}{{ fail "application registration requires the selected protected slot mounted in the Authentik worker; check registrationCapacity" }}{{- end -}}
 {{- end -}}
 
@@ -44,20 +45,12 @@ entries:
     id: {{ printf "%s-users" $app | quote }}
   - model: authentik_core.group
     identifiers: { name: {{ printf "%s-admins" $app | quote }} }
-  - model: authentik_providers_proxy.proxyprovider
-    id: {{ printf "%s-provider" $app | quote }}
-    identifiers: { name: {{ printf "%s-forward-auth" $app | quote }} }
-    attrs:
-      mode: forward_single
-      external_host: {{ $origin | quote }}
-      authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
-      invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
   - model: authentik_core.application
     id: {{ printf "%s-app" $app | quote }}
     identifiers: { slug: {{ $app | quote }} }
     attrs:
       name: {{ $app | title | quote }}
-      provider: !KeyOf {{ printf "%s-provider" $app | quote }}
+      meta_launch_url: {{ printf "%s/%s/" $origin $app | quote }}
   - model: authentik_policies.policybinding
     identifiers:
       target: !KeyOf {{ printf "%s-app" $app | quote }}
@@ -90,7 +83,6 @@ entries:
 {{- define "application.registrationSuffix" -}}
 {{- if not (hasKey .Release "registrationSuffix") -}}
 {{- $app := default .Release.Name .Values.nameOverride -}}
-{{- $origin := include "application.gatewayOrigin" . -}}
 {{- $maps := lookup "v1" "ConfigMap" "platform" "" -}}
 {{- $occupied := dict -}}
 {{- $owned := false -}}
@@ -106,7 +98,7 @@ entries:
 {{- $suffix = $key -}}
 {{- else -}}
 {{- $blueprint := required "occupied registration is missing its blueprint" (index $cm.data "application.yaml") -}}
-{{- if or (contains (printf "external_host: %q" $origin) $blueprint) (contains (printf "slug: %q" $app) $blueprint) }}{{ fail "gateway origin or application slug is owned by another release" }}{{ end -}}
+{{- if contains (printf "slug: %q" $app) $blueprint }}{{ fail "gateway path and application slug are owned by another release" }}{{ end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -129,5 +121,9 @@ entries:
 {{- $portalRules := $portal.spec.rules | default list }}
 {{- if or (ne (len $portalRules) 1) (not (index $portalRules 0).host) (ne ($portal.spec.ingressClassName | default "") "traefik") }}{{ fail "invalid shared Authentik gateway host" }}{{ end }}
 {{- $portalHost := (index $portalRules 0).host }}
-{{- if or (not (regexMatch `^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9-]+\.ts\.net$` $host)) (ne (rest (splitList "." $host) | join ".") (rest (splitList "." $portalHost) | join ".")) }}{{ fail "application host must belong to the portal tailnet" }}{{ end }}
+{{- if or (ne $host $portalHost) (not (hasSuffix ".ts.net" $host)) }}{{ fail "application origin must match the shared portal host" }}{{ end }}
+{{- end -}}
+
+{{- define "application.mediaPath" -}}
+{{- printf "/signed-media/%s" (default .Release.Name .Values.nameOverride) -}}
 {{- end -}}

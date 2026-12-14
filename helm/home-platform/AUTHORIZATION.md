@@ -1,6 +1,6 @@
 # Authentik and the shared gateway
 
-The gateway starts disabled. A platform administrator installs the shared controls. Each app defines its registration and protected routes through the [application chart](https://github.com/hehmde-lab/home-platform/blob/main/docs/application-chart.md). Each application release owns one protected registration and a unique HTTPS origin.
+The gateway starts disabled. A platform administrator installs the shared controls. Each app defines its registration and protected routes through the [application chart](https://github.com/hehmde-lab/home-platform/blob/main/docs/application-chart.md). Each application release owns a protected registration and a unique path on the platform's HTTPS origin.
 
 Use this reference with [private access](https://github.com/hehmde-lab/home-platform/blob/main/docs/runbooks/tailscale-access.md), [onboarding](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/application-onboarding.md) and [security](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/security.md). Keep credentials out of Git, Helm values and command arguments.
 
@@ -15,6 +15,14 @@ The database Job creates the Authentik role and database on the shared PostgreSQ
 - For direct Helm setup, follow [administrator identity](https://github.com/hehmde-lab/home-platform/blob/main/docs/platform-chart.md#administrator-identity). Connected Helm discovers the Kubernetes API Service and endpoints for bootstrap and reconciliation egress policies. Review these after control-plane changes.
 - Recover PostgreSQL, the Authentik and reconciler Secrets, the administrator UID and app copies together. A new installation can assign different UIDs. Never replace a missing Secret or UID to bypass a mismatch. A standalone identity ConfigMap requires a rehearsed ownership transfer.
 
+## Shared sign-in and application access
+
+Managed setup enables `identity.authentik.sharedGatewayProvider`. Direct Helm installations must enable it before registration. The worker imports `platform-gateway.yaml` with a single `forward_single` proxy named `platform-shared-forward-auth` and an Authentik application named `platform-shared-gateway`. Its external host is the platform origin. Verify its default flows, MFA and embedded outpost assignment. The first automatic hook can add this provider under the shared lock. Keep sign-in independent of any one app's membership.
+
+Each protected release supplies its own providerless Authentik application with a launch URL and binding to `<slug>-users`. For both UI and API, Traefik clears incoming identity, authenticates with the outpost and sends the trusted UID and groups to the app's Nginx access listener on port 8081. Only a valid UID and an exact, case-sensitive users-group match yield HTTP 204. The separate error listener cannot approve access. Keep the standard outpost headers and prohibit `|` in group names because it separates group entries. Check active sessions after membership changes and invalidate stale sessions.
+
+All paths share a browser origin. Host only mutually trusted frontends. JavaScript running on one path can make same-origin requests with the viewer's permissions. Protect against script injection, limit service-worker scope and keep untrusted active content out of app responses. Signed media uses an independent prefix, browser sandbox headers and Silo signatures. Test member, nonmember, anonymous and forged-header requests to both app routes, including a user who belongs only to another application.
+
 ## 2. Protect the gateway and registration
 
 Use a trusted `system:masters` context. Restrict changes to admission policies, bindings, RBAC, privileged workloads, impersonation, protected labels and Secrets. The Authentik worker imports blueprints with platform-wide privileges.
@@ -26,15 +34,24 @@ Use a trusted `system:masters` context. Restrict changes to admission policies, 
 
 ### Allocation and upgrades
 
-The platform projects eight optional files by default. Increase `identity.authentik.registrationCapacity` and wait for the worker rollout before adding more. Kubernetes projected volumes need explicit sources, so the platform reserves numbered names without knowing any app names. The original ConfigMap `platform/platform-application-registration` and file `custom/application-registered.yaml` remain slot zero. Slot 1 uses `platform-application-registration-1` and `custom/application-registered-1.yaml`. The hook Job, evidence and media resources use the same suffix. Only the outpost writer lock, scoped reconciler identity and code are shared across hooks.
+The platform projects eight optional files by default. Increase `identity.authentik.registrationCapacity` and wait for the worker rollout before adding more. Kubernetes projected volumes need explicit sources, so the platform reserves numbered names without knowing any app names. The original ConfigMap `platform/platform-application-registration` and file `custom/application-registered.yaml` remain slot zero. Slot 1 uses `platform-application-registration-1` and `custom/application-registered-1.yaml`. The hook Job, evidence and media resources use the same suffix. Hooks share the sign-in provider, outpost writer lock, scoped reconciler identity and code.
 
-The application chart looks up ConfigMaps in `platform`, reuses the slot owned by its Helm release and namespace, or selects the first free slot. Deploy one release at a time. If another install wins the same slot, inspect the failed release and rerun after the other hook finishes. Never adopt a different release's ConfigMap. Before retiring an app, withdraw its routes, remove its provider from the outpost under the shared lock and review stale Authentik objects before reusing a hostname.
+The application chart looks up ConfigMaps in `platform`, reuses the slot owned by its Helm release and namespace, or selects the first free slot. Deploy one release at a time. If another install wins the same slot, inspect the failed release and rerun after the other hook finishes. Never adopt a different release's ConfigMap. Before retiring an app, close its routes, preserve network isolation and retire only its registration, Authentik application and membership bindings. Keep the shared sign-in provider attached. Check for stale groups, sessions and grants before reusing a slug.
 
 Managed setup detects the legacy guard and preserves its original mount while upgrading admission. For a manual upgrade only, set `identity.authentik.registrationGuardUpgrade=true` for the transition from the fixed guard, then set it back to false on the next upgrade. Keep guard and mount enabled throughout. The new verifier changes the evidence digest. Repeat the closed stage for existing applications before activation.
 
+### Migrate from per-application providers
+
+Schedule downtime, back up identity state and keep an independent administrator recovery path. A fresh installation skips this migration.
+
+1. With the existing releases, withdraw shared publication and all app routes, including extra Tailscale endpoints. Verify denial. Keep admission guards active and enforce an independent deny-ingress policy before changing registration ownership.
+2. Retire old registration blueprints through their owning releases. The old application chart can disable `gateway.routes.enabled`, `gateway.automaticReconciliation` and `gateway.registration.enabled` together. This can also remove its five guards, so install equivalent temporary protections first. Preserve workloads, credentials and storage. Confirm that no old registration ConfigMaps remain and that the worker has dropped their files.
+3. Under the [outpost lock](#outpost-lock), retire only the previous per-app provider assignments. Detach the old providers from the Authentik applications and retire providers claiming the portal host. Preserve users and groups. Verify that old blueprints cannot recreate them. Removing a ConfigMap alone does not retire Authentik objects.
+4. For a previously enabled gateway run `sudo env HOME_PLATFORM_SHARED_PROVIDER_MIGRATION_READY=true bash scripts/setup-home-platform.sh`. This acknowledges reviewed retirement. The script refuses legacy slots or an active published gateway. Verify the new shared provider, then follow [managed setup](../../docs/runbooks/tailscale-access.md#managed-setup) and [register each application](../../docs/application-chart.md#deploy-a-protected-application) with routes closed. Recheck bindings and remove temporary protections only after the replacements are effective. Publish after testing.
+
 ## 3. Verify the registration and activate routes
 
-Confirm Authentik has imported the exact registration, including the expected origin, proxy provider, flows and single enabled users-group binding. Verify the embedded outpost assignment, actual membership, MFA and administrator recovery. The app's admins group alone does not satisfy the users-group binding.
+Confirm Authentik has imported the exact registration, including the expected launch path and single enabled users-group binding. Verify the shared proxy provider, origin and flows separately. Verify the embedded outpost assignment, actual membership, MFA and administrator recovery. The app's admins group alone does not satisfy the users-group binding.
 
 **Manual verification.** Manage the shared provider list under the lock below. Set `gateway.acknowledgedBlueprintSha256` to the SHA-256 of the exact verified `application.yaml` bytes. Helm checks both the live and requested content against it.
 
@@ -42,7 +59,7 @@ Confirm Authentik has imported the exact registration, including the expected or
 
 **Automatic verification.** The platform reconciler requires the protected app-owned gateway and registration guard. For a fresh installation, complete the initial manual checks before enabling that gateway. When the shared controls exist, confirm the permissions and locking requirements below and enable `identity.authentik.reconciler.enabled`.
 
-1. Install or upgrade the app with `gateway.automaticReconciliation` and registration enabled, routes closed. The post-install or post-upgrade Job verifies import and policy structure, adds the provider without dropping other assignments, then records protected evidence.
+1. Install or upgrade the app with `gateway.automaticReconciliation` and registration enabled, routes closed. The post-install or post-upgrade Job verifies import and policy structure, adds the shared provider if missing without dropping other assignments, then records protected evidence.
 2. On the next upgrade keep the chart, release, origin, registration and image digests unchanged. Activation requires verified evidence for the immediately preceding revision, matching slot UID and resource version, code hash, blueprint hash, provider and outpost.
 
 **Activate.** In either mode, set `gateway.policyConfigured` and `gateway.routes.enabled` only after human checks. Activation validates the live portal, app and platform guards, ownership and expected Traefik isolation. The current app routes require distinct UI and API components with the same target port, a nested API path and a separate signed media path targeting Silo. Test access and denial, forged identity headers, direct network bypass and unsigned object requests before publishing the shared ingress. Repeat externally after publication.
@@ -66,4 +83,4 @@ After a crash or uncertain update, stop the old writer, rule out pending request
 - Evidence is a point-in-time record. A failed later hook can leave active routes in place. Close publication if access is uncertain. After a skipped or failed hook, inspect `helm get hooks` for the current revision and resolve any retained lock. Rerun only a reviewed hook in the trusted context or repeat registration and verification with routes closed.
 - A chart change that alters the verifier or evidence format requires new verification and can interrupt access. Keep the two chart versions compatible. Rehearse ownership transfers before removing an old route or guard. Do not use chart-wide adoption.
 - The protected slot excludes inline `applicationBlueprint` and external `applicationBlueprintConfigMap`. For existing deployments review imported objects before removing either. Inline content is literal, non-secret and limited to 900000 bytes. External keys must avoid platform blueprint names.
-- To reverse isolation, remove all app-owned gateway ingresses and the shared gateway Ingress and confirm protected routes are unreachable first. The Traefik HelmChartConfig, ProxyClass and NetworkPolicy carry retention annotations. Remove them deliberately only after reviewing the consequences for LAN exposure. Verify K3s reconciles the intended Service.
+- To reverse isolation, withdraw application routes and the shared gateway Ingress and confirm protected routes are unreachable first. The Traefik HelmChartConfig, ProxyClass and NetworkPolicy carry retention annotations. Remove them deliberately only after reviewing the consequences for LAN exposure. Verify K3s reconciles the intended Service.

@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/application-setup.sh"
+ORIGIN = "https://portal.sample.ts.net"
 
 
 class ApplicationSetupTest(unittest.TestCase):
@@ -21,6 +22,15 @@ class ApplicationSetupTest(unittest.TestCase):
         self.values.parent.mkdir()
         self.values.write_text("{}")
         self.log = root / "upgrades"
+        kubectl = root / "kubectl"
+        kubectl.write_text("""#!/usr/bin/env python3
+import os, sys
+if sys.argv[1:] != ["-n", "platform", "get", "ingress", "platform-authentik-portal", "-o", "json"]:
+    sys.exit(2)
+print(os.environ["PORTAL"])
+sys.exit(int(os.getenv("FAIL_PORTAL", "0")))
+""")
+        kubectl.chmod(0o755)
         helm = root / "helm"
         helm.write_text("""#!/usr/bin/env python3
 import json, os, sys
@@ -29,7 +39,7 @@ if args[0] == "list":
     status = os.getenv("STATUS")
     print(json.dumps([{"name":"sample", "status":status, "chart":"application-0.1.0"}] if status else []))
 elif args[0] == "get":
-    print(json.dumps({"gateway":{"routes":{"enabled":os.getenv("ACTIVE") == "true"}}}))
+    print(json.dumps({"gateway":{"origin":os.environ["OLD_ORIGIN"],"routes":{"enabled":os.getenv("ACTIVE") == "true"}}}))
 elif args[0] == "upgrade":
     with open(os.environ["LOG"], "a") as log:
         print(json.dumps(args), file=log)
@@ -40,9 +50,16 @@ else:
         helm.chmod(0o755)
         self.env = {
             "APP_NAME": "sample",
+            "PORTAL": self.portal("portal.sample.ts.net"),
+            "OLD_ORIGIN": ORIGIN,
             "LOG": str(self.log),
             "PATH": f"{root}:{os.environ['PATH']}",
         }
+
+    @staticmethod
+    def portal(*hosts, controller="traefik"):
+        rules = [{"host": host} for host in hosts]
+        return json.dumps({"spec": {"ingressClassName": controller, "rules": rules}})
 
     def invoke(self, *args, success=True, **env):
         result = subprocess.run(
@@ -66,6 +83,9 @@ else:
             self.assertIn("--wait-for-jobs", args)
             self.assertIn("gateway.automaticReconciliation=true", args)
             self.assertIn("gateway.registration.enabled=true", args)
+            self.assertEqual(
+                args[args.index("--set-string") + 1], f"gateway.origin={ORIGIN}"
+            )
         self.assertEqual(Path(closed[closed.index("-f") + 1]).resolve(), self.values)
         self.assertIn(str(overrides), closed)
         self.assertIn("gateway.routes.enabled=false", closed)
@@ -125,4 +145,32 @@ else:
     def test_failed_release_recovery_requires_explicit_restage(self):
         self.assertFalse(self.invoke(success=False, STATUS="failed"))
         (closed,) = self.invoke(STATUS="failed", ALLOW_ROUTE_DOWNTIME="true")
+        self.assertIn("gateway.routes.enabled=false", closed)
+
+    def test_missing_or_ambiguous_portal_never_upgrades(self):
+        for portal in (
+            "{}",
+            self.portal(),
+            self.portal("one.example.ts.net", "two.example.ts.net"),
+            self.portal("host.example.ts.net", controller="other"),
+            self.portal("host.example.ts.net,other=true"),
+            self.portal("host.example.ts.net/app"),
+            self.portal("host.example.com"),
+        ):
+            with self.subTest(portal=portal):
+                self.assertFalse(self.invoke(success=False, PORTAL=portal))
+        self.assertFalse(self.invoke(success=False, FAIL_PORTAL="1"))
+
+    def test_changed_host_requires_new_closed_registration(self):
+        migration = {
+            "STATUS": "deployed",
+            "PORTAL": self.portal("new.example.ts.net"),
+            "GATEWAY_ACCESS_VERIFIED": "true",
+        }
+        self.assertFalse(self.invoke("activate", success=False, **migration))
+        self.assertFalse(self.invoke(success=False, ACTIVE="true", **migration))
+        (closed,) = self.invoke(
+            "register", ACTIVE="true", ALLOW_ROUTE_DOWNTIME="true", **migration
+        )
+        self.assertIn("gateway.origin=https://new.example.ts.net", closed)
         self.assertIn("gateway.routes.enabled=false", closed)

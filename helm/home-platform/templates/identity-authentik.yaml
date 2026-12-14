@@ -30,6 +30,7 @@
 {{- range $cm := $maps.items }}
 {{- $name := $cm.metadata.name }}
 {{- if regexMatch "^platform-application-registration(-[1-9][0-9]*)?$" $name }}
+{{- if and $id.sharedGatewayProvider (contains "authentik_providers_proxy.proxyprovider" (index ($cm.data | default dict) "application.yaml" | default "")) }}{{ fail "retire application-owned proxy providers before enabling shared sign-in" }}{{ end }}
 {{- $suffix := trimPrefix "platform-application-registration" $name }}
 {{- if ge (int (trimPrefix "-" $suffix)) $capacity }}{{ fail "registration capacity would exclude an existing slot" }}{{ end }}
 {{- if or (not $worker) (ne (include "home-platform.registrationMounted" (dict "worker" $worker "suffix" $suffix)) "true") }}{{ fail "registration slot preexists before protected mount; inspect it before enabling the slot" }}{{ end }}
@@ -43,7 +44,13 @@
 {{- range $component := list "server" "worker" }}
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: platform-authentik-{{ $component }}, namespace: {{ $.Release.Namespace }} }
+metadata:
+  name: platform-authentik-{{ $component }}
+  namespace: {{ $.Release.Namespace }}
+  {{- if and $id.sharedGatewayProvider (eq $component "worker") }}
+  annotations:
+    home-platform.hehmde.dev/shared-origin: {{ $baseUrl | quote }}
+  {{- end }}
 spec:
   replicas: 1
   selector: { matchLabels: { app: platform-authentik-{{ $component }} } }

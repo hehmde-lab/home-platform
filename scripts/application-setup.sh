@@ -25,7 +25,20 @@ done
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 export KUBECONFIG=${KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}
 chart=$root/helm/application
-args=(--namespace "$app" --wait --wait-for-jobs --timeout 25m)
+# Pin both stages to the same portal, regardless of values-file overrides.
+origin=$(kubectl -n platform get ingress platform-authentik-portal -o json | python3 -c '
+import json, re, sys
+spec = json.load(sys.stdin).get("spec", {})
+rules = spec.get("rules", [])
+if spec.get("ingressClassName") != "traefik" or len(rules) != 1:
+    sys.exit("Expected a single Traefik portal rule")
+host = rules[0].get("host", "")
+label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+if not re.fullmatch(rf"{label}\.{label}\.ts\.net", host):
+    sys.exit("Expected the Tailscale HTTPS portal hostname")
+print("https://" + host)
+') || fail "Cannot determine the shared gateway origin"
+args=(--namespace "$app" --wait --wait-for-jobs --timeout 25m --set-string "gateway.origin=$origin")
 # Inspect existing state before deciding whether to close published routes.
 existing=$(helm list --namespace "$app" --filter "^$app$" -o json | python3 -c '
 import json, sys
@@ -43,11 +56,15 @@ if [[ -n $existing ]]; then
   [[ $existing == deployed || $existing == failed ]] || fail "Resolve existing Helm state: $existing"
   active=$(helm get values "$app" --namespace "$app" --all -o json | python3 -c '
 import json, sys
-enabled = json.load(sys.stdin)["gateway"]["routes"]["enabled"]
+gateway = json.load(sys.stdin)["gateway"]
+enabled = gateway["routes"]["enabled"]
 if type(enabled) is not bool:
     sys.exit("Cannot determine current gateway state")
+origin, mode, downtime = sys.argv[1:]
+if gateway.get("origin") != origin and (mode == "activate" or (enabled and downtime != "true")):
+    sys.exit("Gateway origin changed. Register with routes closed before activation. Use ALLOW_ROUTE_DOWNTIME=true for active routes.")
 print(str(enabled).lower())
-')
+' "$origin" "$mode" "$downtime")
 fi
 
 if [[ $mode == activate ]]; then
@@ -74,7 +91,7 @@ else
     --set gateway.routes.enabled="$publish" --set gateway.policyConfigured="$publish"
   if [[ $publish == true || $mode == register ]]; then exit 0; fi
   if [[ $verified != true ]]; then
-    echo "Routes remain closed. Verify membership, MFA and outpost assignment, then run:"
+    echo "Routes remain closed. Verify the app users group, MFA and shared outpost assignment, then run:"
     echo "APP_NAME=$app GATEWAY_ACCESS_VERIFIED=true $0 activate"
     exit 0
   fi

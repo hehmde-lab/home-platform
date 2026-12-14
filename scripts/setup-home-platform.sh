@@ -18,7 +18,8 @@ gateway_name=${HOME_PLATFORM_GATEWAY_NAME:-}
 prepare_isolation=${HOME_PLATFORM_PREPARE_ISOLATION:-false}
 gateway_ready=${HOME_PLATFORM_GATEWAY_READY:-false}
 publish_ingress=${HOME_PLATFORM_PUBLISH_INGRESS:-false}
-for flag in "$prepare_isolation" "$gateway_ready" "$publish_ingress"; do
+migration_ready=${HOME_PLATFORM_SHARED_PROVIDER_MIGRATION_READY:-false}
+for flag in "$prepare_isolation" "$gateway_ready" "$publish_ingress" "$migration_ready"; do
   [[ $flag == true || $flag == false ]] || {
     echo 'Gateway flags must be true or false.' >&2
     exit 1
@@ -136,8 +137,8 @@ chart_source=$(awk '/^appVersion:/ {gsub(/"/, "", $2); print $2; exit}' <<<"$cha
 }
 echo "Using platform chart version $chart_version from commit $chart_source."
 
-if ! helm show values "$PLATFORM_CHART" --version "$chart_version" | grep -E '^[[:space:]]+registrationGuardUpgrade: false[[:space:]]*$' >/dev/null; then
-  echo 'Cannot verify multi-application registration support in the published platform chart.' >&2
+if ! helm show values "$PLATFORM_CHART" --version "$chart_version" | grep -E '^[[:space:]]+sharedGatewayProvider: false[[:space:]]*$' >/dev/null; then
+  echo 'Cannot verify shared gateway provider support in the published platform chart.' >&2
   exit 1
 fi
 
@@ -233,6 +234,7 @@ slot_enabled=false
 gateway_enabled=false
 isolation_prepared=false
 reconciler_enabled=false
+shared_provider=false
 upgrade_guard=false
 if $upgrading; then
   identity_state=$(helm get values home-platform --namespace platform --all -o json | python3 -c '
@@ -252,7 +254,8 @@ if gateway.get("enabled") and identity.get("enabled") and not gateway.get("appli
     sys.exit("Review and migrate legacy gateway ownership before managed setup.")
 for flag in (gateway.get("enabled"), identity.get("applicationRegistrationSlotEnabled"),
              all(tailscale.get(k) is True for k in ("enabled", "httpsIngress", "isolationManaged")),
-             identity.get("reconciler", {}).get("enabled")):
+             identity.get("reconciler", {}).get("enabled"), identity.get("sharedGatewayProvider"),
+             tailscale.get("publishIngress") is not False):
     print("true" if flag is True else "false")
 ') || {
     echo 'Cannot inspect existing authentik settings.' >&2
@@ -265,6 +268,8 @@ for flag in (gateway.get("enabled"), identity.get("applicationRegistrationSlotEn
   slot_enabled=${identity_parts[3]}
   isolation_prepared=${identity_parts[4]}
   reconciler_enabled=${identity_parts[5]}
+  shared_provider=${identity_parts[6]}
+  ingress_published=${identity_parts[7]}
   if [[ $identity_enabled != true && $gateway_enabled == true ]]; then
     echo 'Disable and review the existing authorization gateway before initializing authentik.' >&2
     exit 1
@@ -280,15 +285,35 @@ for flag in (gateway.get("enabled"), identity.get("applicationRegistrationSlotEn
     fi
   fi
 fi
+# A previous app blueprint can recreate a conflicting proxy provider on import.
+# Retire it through its owning release, never by deleting application resources here.
+if $upgrading && ! $shared_provider; then
+  maps=$(kubectl -n platform get configmaps -o name)
+  if grep -Eq '^configmap/platform-application-registration(-[0-9]+)?$' <<<"$maps"; then
+    echo 'Withdraw app routes, restrict direct access, and retire existing registrations and per-app providers before shared provider migration.' >&2
+    exit 1
+  fi
+  if $gateway_enabled; then
+    ingress=$(kubectl get ingress --all-namespaces --field-selector metadata.name=platform-tailscale-gateway -o name)
+    if $ingress_published || [[ -n $ingress ]]; then
+      echo 'Disable gateway publication and verify that ingress is withdrawn before shared provider migration.' >&2
+      exit 1
+    fi
+    if ! $migration_ready; then
+      echo 'After retiring per-app proxy providers and routes, set HOME_PLATFORM_SHARED_PROVIDER_MIGRATION_READY=true.' >&2
+      exit 1
+    fi
+  fi
+fi
 if $slot_enabled; then
   condition=$(kubectl get validatingadmissionpolicy platform-protect-application-registration -o jsonpath='{.spec.matchConditions[0].name}')
   if [[ $condition == fixed-registration-slot ]]; then upgrade_guard=true; fi
 fi
-if $gateway_ready && ! ($isolation_prepared && $identity_enabled && $slot_enabled); then
+if $gateway_ready && ! ($isolation_prepared && $identity_enabled && $slot_enabled && $shared_provider); then
   echo 'Run with HOME_PLATFORM_PREPARE_ISOLATION=true first, then verify isolation, MFA, recovery, gateway ownership and reconciler permissions.' >&2
   exit 1
 fi
-if $publish_ingress && ! ($gateway_enabled && $reconciler_enabled && $isolation_prepared); then
+if $publish_ingress && ! ($gateway_enabled && $reconciler_enabled && $isolation_prepared && $shared_provider); then
   echo 'Verify the isolated gateway and reconciler in a previous setup before publishing ingress.' >&2
   exit 1
 fi
@@ -458,7 +483,7 @@ else
   authentik_origin=$existing_origin
 fi
 helm_args+=(--set identity.authentik.bootstrap.automated=true --set tailscaleOperator.enabled=true
-  --set identity.authentik.applicationRegistrationGuardEnabled=true --wait --wait-for-jobs --timeout 25m)
+  --set identity.authentik.sharedGatewayProvider=true --set identity.authentik.applicationRegistrationGuardEnabled=true --wait --wait-for-jobs --timeout 25m)
 
 # The worker chart verifies the live guard before mounting protected registrations.
 # Retain the original mount while upgrading a deployed single-registration guard.

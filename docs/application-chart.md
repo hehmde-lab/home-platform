@@ -55,11 +55,11 @@ Use `infrastructure.runProvisionJobs: false` only for a reviewed handoff of exis
 
 ## Choose routing
 
-- **Shared gateway** — `gateway.registration.enabled` installs the app blueprint and admission guards. Keep `gateway.routes.enabled` false while verifying import, access policy and outpost assignment. The release selects a protected slot and retains it across upgrades. Each app needs its own origin on the portal tailnet. Activation requires live checks and a separate upgrade. See [gateway requirements](../helm/home-platform/AUTHORIZATION.md).
+- **Shared gateway** — `gateway.registration.enabled` installs the app blueprint and admission guards. Keep `gateway.routes.enabled` false while verifying import, access policy and outpost assignment. The release selects a protected slot and retains it across upgrades. Each app uses its own path on the portal host. Activation requires live checks and a separate upgrade. See [gateway requirements](../helm/home-platform/AUTHORIZATION.md).
 - **Standalone Tailscale** — `tailscaleIngress` targets one Service. Supply its name and port, the Ingress name, tags, hostname and matching MagicDNS FQDN. For a named entry in `configMaps`, `endpointKey` sets the HTTPS origin or `endpointListKey` appends it to an existing comma-separated list.
 - **Traefik routes** — Enable each `routes` entry and its desired hosts. Set the path, Service, port, host and entrypoint. Prefix stripping defaults on and requires `middlewareName`. Put the Ingress and any TLS Secret in the target Service namespace.
 
-For the shared gateway, use a unique HTTPS `.ts.net` origin on the platform tailnet without a port or path. The UI and API must be distinct components with the same container port. The default UI prefix is `/<app>` and the API sits under `/<app>/api`. The chart removes the UI prefix for both. The signed-media prefix must be separate and the configured media endpoint must equal the platform Silo service URL.
+For the shared gateway, use the portal's exact HTTPS `.ts.net` origin without a port or path. The UI and API must be distinct components with the same container port. The required UI prefix is `/<app>` and the API sits under `/<app>/api`. The chart removes the UI prefix for both. The signed-media prefix must be separate and the configured media endpoint must equal the platform Silo service URL.
 
 Standalone routes do not add Authentik protection. Never create a second path around a protected gateway.
 
@@ -73,13 +73,33 @@ Follow [onboarding](https://github.com/hehmde-lab/agent-team/blob/main/docs/orga
 
 ## Deploy a protected application
 
-Use a trusted Home Platform checkout with the local `helm/application` chart matching the installed platform. The [managed gateway](runbooks/tailscale-access.md#managed-setup) and reconciler must be ready. Run as a trusted operator with Helm, Python 3 and the intended kubeconfig. The default is `/etc/rancher/k3s/k3s.yaml`.
+Use a trusted Home Platform checkout with the local `helm/application` chart matching the installed platform. The [managed gateway](runbooks/tailscale-access.md#managed-setup) and reconciler must be ready. Run as a trusted operator with Helm, kubectl, Python 3 and the intended kubeconfig. The default is `/etc/rancher/k3s/k3s.yaml`.
 
-`APP_NAME` selects the release, namespace and sibling `../$APP_NAME/platform-values.yaml`. Use `APP_VALUES_FILE` for another location. Provide reviewed environment settings such as the actual origin, logout URL, media endpoints and pinned component images via `APP_OVERRIDES_FILE`. Repeat that file on every deploy or registration because the script resets the release inputs. Supply private image pull Secrets in the application namespace before installation. The platform pull Secret stays in its own namespace.
+`APP_NAME` selects the release, namespace and sibling `../$APP_NAME/platform-values.yaml`. Use `APP_VALUES_FILE` for another location. Provide reviewed environment settings such as pinned component images and application-specific settings via `APP_OVERRIDES_FILE`. Repeat that file on every deploy or registration because the script resets the release inputs. Supply private image pull Secrets in the application namespace before installation. The platform pull Secret stays in its own namespace.
 
-Each application needs a unique slug and HTTPS host. One app can use the portal host. For a dedicated host, choose a free MagicDNS name in the portal tailnet. Activation creates an additional Tailscale ingress and an Authentik outpost callback route for that host. Verify the assigned DNS name and certificate.
+The script reads the host from `platform/platform-authentik-portal` and pins `gateway.origin` to that HTTPS origin for both stages. Application releases create no additional Tailscale endpoints. The slug is the release name unless `nameOverride` is set. Keep it unique and immutable. Paths belonging to the portal and other platform services are reserved.
 
-For a first deployment, register with routes closed and inspect the imported provider, outpost assignment and users-group binding.
+| Request for the example release | Access |
+| --- | --- |
+| `/example-app/` | Shared sign-in and `example-app-users` membership |
+| `/example-app/api/` | Same checks, then backend authorization |
+| `/signed-media/example-app/` | Short-lived Silo signature after the app checks access |
+
+Serve assets under the app prefix and use app-specific cookie paths. The chart strips the UI prefix for the workloads. Use the following key mappings in your application's values to populate the runtime ConfigMap. Replace the example keys with the variable names your application reads. Omit optional logout and public endpoint mappings if the app has no such settings. Keep the internal Silo endpoint in the app configuration.
+
+```yaml
+gateway:
+  originConfigKey: PUBLIC_ORIGIN
+  logoutUrlConfigKey: LOGOUT_URL
+  media:
+    endpointKey: S3_ENDPOINT
+    prefixKey: MEDIA_PREFIX
+    publicEndpointsConfigKey: MEDIA_PUBLIC_ENDPOINTS
+```
+
+The chart supplies the shared origin, the outpost sign-out URL and the app's signed-media prefix. It rolls the workloads when rendered configuration changes. Explicitly override any unmapped URLs. The [migration procedure](../helm/home-platform/AUTHORIZATION.md#migrate-from-per-application-providers) applies to existing per-app providers.
+
+For a first deployment, register with routes closed and inspect the shared provider, outpost assignment and app-specific users-group binding.
 
 ```bash
 export APP_NAME=example-app

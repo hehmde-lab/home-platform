@@ -10,7 +10,7 @@
 {{- end -}}
 {{- $code := lookup "v1" "ConfigMap" "platform" "platform-authentik-reconciler-code" -}}
 {{- if not $code }}{{ fail "platform reconciler code is missing" }}{{ end -}}
-{{- if or $code.binaryData (ne (len ($code.data | default dict)) 1) (ne (sha256sum (index $code.data "authentik_gateway.py" | default "")) "74c1e297801fa31d7fba0260e5c2c6964634d8fe298cb2a91da7e2d4074907da") }}{{ fail "platform reconciler code differs from the reviewed version" }}{{ end -}}
+{{- if or $code.binaryData (ne (len ($code.data | default dict)) 1) (ne (sha256sum (index $code.data "authentik_gateway.py" | default "")) "63d240a03b6573f80dcd5a802965f2de2952c3551d1b3acea94110e1161b0d7f") }}{{ fail "platform reconciler code differs from the reviewed version" }}{{ end -}}
 {{- $sa := lookup "v1" "ServiceAccount" "platform" "platform-authentik-reconciler" -}}
 {{- if or (not $sa) (ne (toString $sa.automountServiceAccountToken) "false") }}{{ fail "platform reconciler service account is missing or altered" }}{{ end -}}
 {{- $role := lookup "rbac.authorization.k8s.io/v1" "Role" "platform" "platform-authentik-reconciler" -}}

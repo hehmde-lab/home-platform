@@ -1,4 +1,7 @@
 import copy
+import http.client
+import socket
+import time
 import hashlib
 import pathlib
 import shutil
@@ -77,13 +80,13 @@ class RegistrationTest(unittest.TestCase):
         for field in (
             "example-users",
             "example-admins",
-            "example-forward-auth",
-            "https://gateway.example.com",
-            "!Find",
+            "https://gateway.example.com/example/",
             "!KeyOf",
         ):
             self.assertIn(field, body)
         self.assertNotIn("outpost", body.lower())
+        self.assertNotIn("proxyprovider", body)
+        self.assertNotIn("provider:", body)
         policies = [r for r in resources if r["kind"] == "ValidatingAdmissionPolicy"]
         self.assertEqual(len(policies), 5)
         for policy in policies:
@@ -104,11 +107,91 @@ class RegistrationTest(unittest.TestCase):
             "unguarded routes", self.render("--set", "routes[0].enabled=true").stderr
         )
 
+    @unittest.skipUnless(shutil.which("nginx"), "optional local Nginx runtime test")
+    def test_access_listener_matches_only_this_app(self):
+        # Run the rendered configuration against a temporary Unix socket.
+        root = pathlib.Path(self.temp.name)
+        chart = root / "listener"
+        (chart / "templates").mkdir(parents=True)
+        shutil.copy(CHART / "Chart.yaml", chart)
+        shutil.copy(CHART / "templates/gateway-api-errors.yaml", chart / "templates")
+        for app, other in (("example", "second"), ("second", "example")):
+            rendered = subprocess.check_output(
+                [
+                    "helm",
+                    "template",
+                    app,
+                    str(chart),
+                    "-n",
+                    app,
+                    "--set",
+                    "gateway.routes.enabled=true,gateway.apiErrorsImage=nginx",
+                ],
+                text=True,
+            )
+            config = next(yaml.safe_load_all(rendered))["data"]["nginx.conf"]
+            endpoint = root / f"{app}.sock"
+            config = (
+                config.replace("listen 8081;", f"listen unix:{endpoint};")
+                .replace("listen 8080;", f"listen unix:{root}/{app}-errors.sock;")
+                .replace("/tmp/nginx.pid", str(root / "test.pid"))
+            )
+            (root / "nginx.conf").write_text(config)
+            process = subprocess.Popen(
+                [
+                    "nginx",
+                    "-e",
+                    "stderr",
+                    "-p",
+                    str(root),
+                    "-c",
+                    str(root / "nginx.conf"),
+                    "-g",
+                    "daemon off; master_process off;",
+                ],
+                cwd=root,
+            )
+            try:
+                for _ in range(100):
+                    if endpoint.exists() or process.poll() is not None:
+                        break
+                    time.sleep(0.02)
+                self.assertIsNone(process.poll())
+                member = f"{app}-users"
+                for groups, uid, expected in (
+                    (member, "a" * 64, 204),
+                    (f"staff|{member}|friends", "b" * 64, 204),
+                    (f"{other}-users", "a" * 64, 403),
+                    (f"{app}-admins", "a" * 64, 403),
+                    (f"x{member}", "a" * 64, 403),
+                    (f"{member}-extra", "a" * 64, 403),
+                    (member.upper(), "a" * 64, 403),
+                    ("", "a" * 64, 403),
+                    (member, "", 403),
+                    (member, "invalid", 403),
+                ):
+                    with socket.socket(socket.AF_UNIX) as sock:
+                        sock.connect(str(endpoint))
+                        sock.sendall(
+                            (
+                                f"GET /authorize HTTP/1.0\r\nHost: localhost\r\nX-authentik-uid: {uid}\r\nX-authentik-groups: {groups}\r\n\r\n"
+                            ).encode()
+                        )
+                        response = http.client.HTTPResponse(sock)
+                        response.begin()
+                        self.assertEqual(response.status, expected, (app, groups))
+                        response.close()
+            finally:
+                process.terminate()
+                process.wait(timeout=5)
+
     def test_bad_names_origins_and_missing_guards_fail_closed(self):
         for override in (
             "gateway.origin=http://gateway.example.com",
             "gateway.origin=https://gateway.example.com/path",
             "nameOverride=evil/path",
+            "nameOverride=api",
+            "nameOverride=signed-media",
             "platform.namespace=other",
         ):
             self.assertNotEqual(self.render("--set", override).returncode, 0, override)
@@ -127,6 +210,8 @@ class RegistrationTest(unittest.TestCase):
             "identity.authentik.enabled=true",
             "--set",
             "identity.authentik.applicationRegistrationGuardEnabled=true",
+            "--set",
+            "identity.authentik.sharedGatewayProvider=true",
             "--set",
             "identity.authentik.baseUrl=https://platform-gateway.tail1234.ts.net",
         ]
@@ -218,7 +303,7 @@ class RegistrationTest(unittest.TestCase):
                     "--set",
                     "gateway.registration.enabled=true",
                     "--set",
-                    "gateway.origin=https://gateway.example.com",
+                    "gateway.origin=https://platform-gateway.tail1234.ts.net",
                     "--set",
                     "infrastructure.useNameConventions=true",
                 ],
@@ -256,6 +341,8 @@ class RegistrationTest(unittest.TestCase):
             "identity.authentik.enabled=true",
             "--set",
             "identity.authentik.applicationRegistrationGuardEnabled=true",
+            "--set",
+            "identity.authentik.sharedGatewayProvider=true",
             "--set",
             "identity.authentik.baseUrl=https://platform-gateway.tail1234.ts.net",
             "--set",
@@ -299,6 +386,14 @@ class RegistrationTest(unittest.TestCase):
             for r in resources
         }
         self.assertIn(("Ingress", "platform", "platform-authentik-portal"), names)
+        shared = next(
+            r
+            for r in resources
+            if r["metadata"]["name"] == "platform-authentik-blueprint"
+        )["data"]["platform-gateway.yaml"]
+        self.assertIn("platform-shared-forward-auth", shared)
+        self.assertIn("platform-shared-gateway", shared)
+        self.assertNotIn("example", shared)
         self.assertIn(
             (
                 "ValidatingAdmissionPolicy",
@@ -326,12 +421,18 @@ class RegistrationTest(unittest.TestCase):
             "gateway": {
                 "registration": {"enabled": True},
                 "origin": origin,
+                "originConfigKey": "ORIGIN",
+                "logoutUrlConfigKey": "LOGOUT",
                 "routes": {
                     "enabled": True,
                     "ui": {"component": "frontend"},
                     "api": {"component": "backend"},
                 },
-                "media": {"prefixKey": "MEDIA_PREFIX", "endpointKey": "MEDIA_ENDPOINT"},
+                "media": {
+                    "prefixKey": "MEDIA_PREFIX",
+                    "endpointKey": "MEDIA_ENDPOINT",
+                    "publicEndpointsConfigKey": "PUBLIC_MEDIA",
+                },
                 "policyConfigured": True,
             },
             "infrastructure": {"useNameConventions": True},
@@ -408,6 +509,8 @@ class RegistrationTest(unittest.TestCase):
             "identity.authentik.enabled=true",
             "--set",
             "identity.authentik.applicationRegistrationGuardEnabled=true",
+            "--set",
+            "identity.authentik.sharedGatewayProvider=true",
             "--set",
             "identity.authentik.baseUrl=" + origin,
             "--set",
@@ -542,9 +645,6 @@ class RegistrationTest(unittest.TestCase):
         substitutions['lookup "v1" "ConfigMap" "platform" ""'] = (
             'index .Values "testMaps"'
         )
-        substitutions[
-            'lookup "networking.k8s.io/v1" "Ingress" "kube-system" "platform-tailscale-gateway"'
-        ] = 'index .Values "testGateway"'
         for template in (
             "_gateway.tpl",
             "gateway-registration.yaml",
@@ -626,7 +726,7 @@ class RegistrationTest(unittest.TestCase):
         }
         automatic["testEvidence"]["data"].update(
             {
-                "code-sha256": "74c1e297801fa31d7fba0260e5c2c6964634d8fe298cb2a91da7e2d4074907da",
+                "code-sha256": "63d240a03b6573f80dcd5a802965f2de2952c3551d1b3acea94110e1161b0d7f",
                 "provider-id": "42",
                 "outpost-id": "01234567-89ab-cdef-0123-456789abcdef",
             }
@@ -644,17 +744,15 @@ class RegistrationTest(unittest.TestCase):
             altered["testEvidence"]["data"][field] = value
             self.assertNotEqual(activate(altered).returncode, 0, field)
 
-        # A second release keeps a distinct host, blueprint, hook and evidence.
+        # A second release shares the host, with its own blueprint, hook and evidence.
         second = copy.deepcopy(automatic)
         first = copy.deepcopy(slot)
         first["metadata"]["annotations"] = {
             "meta.helm.sh/release-name": "first",
             "meta.helm.sh/release-namespace": "first",
         }
-        first["data"]["application.yaml"] = (
-            first["data"]["application.yaml"]
-            .replace("example", "first")
-            .replace(origin, "https://first.tail1234.ts.net")
+        first["data"]["application.yaml"] = first["data"]["application.yaml"].replace(
+            "example", "first"
         )
         second["testMaps"] = {"items": [first]}
         self.assertIn("registrationCapacity", activate(second).stderr)
@@ -676,33 +774,8 @@ class RegistrationTest(unittest.TestCase):
         )
         second["testSlot"]["metadata"]["name"] += "-1"
         second["testPortal"]["spec"]["rules"][0]["host"] = "portal.tail1234.ts.net"
-        second["testGateway"] = {
-            "metadata": {
-                "annotations": {
-                    "tailscale.com/proxy-group": "platform-gateway",
-                    "tailscale.com/tags": "tag:k8s",
-                }
-            },
-            "spec": {
-                "ingressClassName": "tailscale",
-                "rules": [
-                    {
-                        "http": {
-                            "paths": [
-                                {
-                                    "backend": {
-                                        "service": {
-                                            "name": "traefik",
-                                            "port": {"number": 80},
-                                        }
-                                    }
-                                }
-                            ]
-                        }
-                    }
-                ],
-            },
-        }
+        self.assertIn("shared portal host", activate(second).stderr)
+        second["testPortal"]["spec"]["rules"][0]["host"] = origin[8:]
         rendered = activate(second)
         self.assertEqual(rendered.returncode, 0, rendered.stderr)
         resources = {
@@ -711,11 +784,53 @@ class RegistrationTest(unittest.TestCase):
         self.assertIn("platform-application-registration-1", resources)
         self.assertIn("platform-strip-media-1", resources)
         self.assertIn("platform-signed-media-1", resources)
-        self.assertIn("platform-app-outpost-example", resources)
-        self.assertEqual(
-            resources["platform-app-gateway-example"]["spec"]["tls"][0]["hosts"],
-            ["platform-gateway"],
+        self.assertIn(
+            "platform-media-sandbox-1",
+            resources["platform-signed-media-1"]["metadata"]["annotations"][
+                "traefik.ingress.kubernetes.io/router.middlewares"
+            ],
         )
+        self.assertTrue(
+            resources["platform-media-sandbox-1"]["spec"]["headers"][
+                "contentTypeNosniff"
+            ]
+        )
+        for route, route_path in (
+            ("application-ui", "/example"),
+            ("application-api", "/example/api"),
+            ("platform-signed-media-1", "/signed-media/example"),
+        ):
+            spec = resources[route]["spec"]
+            self.assertEqual(spec["ingressClassName"], "traefik")
+            self.assertEqual(spec["rules"][0]["host"], origin[8:])
+            self.assertEqual(spec["rules"][0]["http"]["paths"][0]["path"], route_path)
+        self.assertNotIn("platform-app-gateway-example", resources)
+        self.assertNotIn("platform-app-outpost-example", resources)
+        self.assertEqual(
+            resources["example-platform-contract"]["data"]["MEDIA_PREFIX"],
+            "/signed-media/example",
+        )
+        config = resources["example-platform-contract"]["data"]
+        self.assertEqual(config["ORIGIN"], origin)
+        self.assertEqual(config["PUBLIC_MEDIA"], origin)
+        self.assertEqual(config["LOGOUT"], origin + "/outpost.goauthentik.io/sign_out")
+
+        def digest(manifest):
+            deployment = next(
+                obj
+                for obj in yaml.safe_load_all(manifest)
+                if obj
+                and obj["kind"] == "Deployment"
+                and obj["metadata"]["name"] == "example-backend"
+            )
+            return deployment["spec"]["template"]["metadata"]["annotations"][
+                "home-platform.hehmde.dev/config-sha256"
+            ]
+
+        updated = copy.deepcopy(second)
+        updated["applicationConfig"]["data"]["NEW_SETTING"] = "new value"
+        self.assertNotEqual(digest(rendered.stdout), digest(activate(updated).stdout))
+        self.assertEqual(digest(rendered.stdout), digest(activate(second).stdout))
         pod = resources["platform-authentik-reconcile-1"]["spec"]["template"]["spec"]
         self.assertEqual(
             pod["volumes"][0]["configMap"]["name"], "platform-authentik-reconciler-code"
@@ -728,7 +843,7 @@ class RegistrationTest(unittest.TestCase):
         self.assertIn("platform-application-registration-1", activate(second).stdout)
         second["testMaps"]["items"] = [first]
         first["data"]["application.yaml"] = first["data"]["application.yaml"].replace(
-            "https://first.tail1234.ts.net", origin
+            "first", "example"
         )
         self.assertIn("owned by another release", activate(second).stderr)
 
@@ -1020,7 +1135,11 @@ class RegistrationTest(unittest.TestCase):
                     "ui": {"component": "frontend"},
                     "api": {"component": "backend"},
                 },
-                "media": {"prefixKey": "MEDIA_PREFIX", "endpointKey": "MEDIA_ENDPOINT"},
+                "media": {
+                    "prefixKey": "MEDIA_PREFIX",
+                    "endpointKey": "MEDIA_ENDPOINT",
+                    "publicEndpointsConfigKey": "PUBLIC_MEDIA",
+                },
             },
             "infrastructure": {"useNameConventions": True},
             "applicationConfig": {
@@ -1108,7 +1227,6 @@ class RegistrationTest(unittest.TestCase):
             "platform-api-request",
             "platform-forward-auth",
             "platform-strip-application",
-            "platform-strip-media",
         ):
             key = (
                 "Middleware",
@@ -1116,25 +1234,42 @@ class RegistrationTest(unittest.TestCase):
                 name,
             )
             self.assertEqual(new[key], legacy[key], key)
-        for name in ("application-ui", "application-api", "platform-signed-media"):
-            key = (
-                "Ingress",
-                "platform" if name == "platform-signed-media" else "example",
-                name,
-            )
-            self.assertEqual(new[key], legacy[key], key)
-        api = new[("Ingress", "example", "application-api")]["metadata"]["annotations"][
-            "traefik.ingress.kubernetes.io/router.middlewares"
+        for name in ("application-ui", "application-api"):
+            key = ("Ingress", "example", name)
+            self.assertEqual(new[key]["spec"], legacy[key]["spec"])
+            chain = new[key]["metadata"]["annotations"][
+                "traefik.ingress.kubernetes.io/router.middlewares"
+            ]
+            steps = [
+                "platform-clear-identity",
+                "platform-forward-auth",
+                "platform-app-access",
+                "platform-strip-application",
+            ]
+            positions = [chain.index(step) for step in steps]
+            self.assertEqual(positions, sorted(positions))
+        check = new[("Middleware", "example", "platform-app-access")]["spec"][
+            "forwardAuth"
         ]
-        self.assertLess(
-            api.index("platform-clear-identity"), api.index("platform-forward-auth")
+        self.assertEqual(
+            check["address"],
+            "http://platform-api-errors.example.svc.cluster.local:8081/authorize",
         )
-        self.assertLess(
-            api.index("platform-forward-auth"), api.index("platform-strip-application")
+        self.assertEqual(
+            check["authRequestHeaders"], ["X-authentik-uid", "X-authentik-groups"]
+        )
+        policy = new[("NetworkPolicy", "example", "platform-api-errors-ingress")][
+            "spec"
+        ]["ingress"][0]
+        self.assertEqual([p["port"] for p in policy["ports"]], [8080, 8081])
+        self.assertEqual(
+            policy["from"],
+            legacy[("NetworkPolicy", "example", "platform-api-errors-ingress")]["spec"][
+                "ingress"
+            ][0]["from"],
         )
         for name in (
             "platform-gateway-only",
-            "platform-api-errors-ingress",
             "platform-application-egress",
         ):
             self.assertEqual(
@@ -1159,7 +1294,7 @@ class RegistrationTest(unittest.TestCase):
             text=True,
         )
         self.assertNotEqual(overlap.returncode, 0)
-        self.assertIn("media path must not overlap", overlap.stderr)
+        self.assertIn("gateway paths must match", overlap.stderr)
 
 
 if __name__ == "__main__":

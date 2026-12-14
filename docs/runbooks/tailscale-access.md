@@ -33,9 +33,9 @@ Run each command separately on the server, after the corresponding checks below.
 
 1. Review the impact on LAN services, then run `sudo env HOME_PLATFORM_PREPARE_ISOLATION=true bash scripts/setup-home-platform.sh`. This switches Traefik to ClusterIP.
 2. Verify isolation, MFA, administrator recovery, existing workload protection and [reconciler permissions](../../helm/home-platform/AUTHORIZATION.md). Run `sudo env HOME_PLATFORM_GATEWAY_READY=true bash scripts/setup-home-platform.sh` to enable the portal, admission controls and automatic reconciliation. First enablement leaves the portal unpublished.
-3. Test the portal and isolation. Run `sudo env HOME_PLATFORM_PUBLISH_INGRESS=true bash scripts/setup-home-platform.sh` to publish it. Verify DNS and TLS before enabling [additional application hosts](../application-chart.md#deploy-a-protected-application).
+3. Test the portal and isolation. Run `sudo env HOME_PLATFORM_PUBLISH_INGRESS=true bash scripts/setup-home-platform.sh` to publish it. Verify DNS and TLS before enabling [application routes](../application-chart.md#deploy-a-protected-application).
 
-Each dedicated app ingress uses the same isolated proxy group, tags and Traefik backend. Turning off platform publication alone does **not** withdraw those app-owned ingresses. Close each app's routes and verify denial before removing shared isolation.
+All applications share one Tailscale ingress. Withdrawing it affects every app and the portal. Close an individual app by repeating its registration stage with routes disabled. Keep the shared provider and proxy group in place. For existing per-app hosts, follow [provider migration](../../helm/home-platform/AUTHORIZATION.md#migrate-from-per-application-providers) first.
 
 ## Isolate Traefik before publishing
 
@@ -67,7 +67,7 @@ ownership first. Switching Traefik to ClusterIP can interrupt other LAN routes.
 Coordinate with [application registration](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/application-onboarding.md).
 Use one host for `authorization.domain` and `authorization.authHost`, such
 as `platform-gateway.example.ts.net`. Its first label must match
-`authorization.tailscale.hostname`. The portal origin must match `identity.authentik.baseUrl`. One protected app may share that origin. Every additional app uses a distinct HTTPS MagicDNS name on the same tailnet.
+`authorization.tailscale.hostname`. The portal origin must match `identity.authentik.baseUrl`. Every protected release uses that origin and a unique path.
 
 After checking provider, binding, MFA and outpost assignment, acknowledge
 `identity.authentik.policyConfigured`. For app-owned routing, review the

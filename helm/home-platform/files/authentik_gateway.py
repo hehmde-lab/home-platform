@@ -232,16 +232,23 @@ def verify_import(api, slug, origin, content, suffix=""):
     )
     if (
         app.get("slug") != slug
-        or type(app.get("provider")) is not int
+        or app.get("provider") is not None
+        or app.get("meta_launch_url") != f"{origin}/{slug}/"
         or not isinstance(app.get("pk"), str)
     ):
         raise ReconciliationError(
             "application registration differs from the expected blueprint"
         )
-    provider = api.request(f"providers/proxy/{app['provider']}/", missing_ok=True)
+    shared = api.request("core/applications/platform-shared-gateway/", missing_ok=True)
     if (
-        provider.get("pk") != app["provider"]
-        or provider.get("name") != slug + "-forward-auth"
+        shared.get("slug") != "platform-shared-gateway"
+        or type(shared.get("provider")) is not int
+    ):
+        raise ReconciliationError("shared sign-in provider is missing or invalid")
+    provider = api.request(f"providers/proxy/{shared['provider']}/", missing_ok=True)
+    if (
+        provider.get("pk") != shared["provider"]
+        or provider.get("name") != "platform-shared-forward-auth"
         or provider.get("mode") != "forward_single"
         or provider.get("external_host") != origin
         or provider.get("skip_path_regex") != ""
@@ -250,7 +257,7 @@ def verify_import(api, slug, origin, content, suffix=""):
             "proxy provider differs from the expected secure configuration"
         )
     for other in api.listing("providers/proxy/"):
-        if other.get("pk") == app["provider"]:
+        if other.get("pk") == shared["provider"]:
             continue
         host = urllib.parse.urlsplit(other.get("external_host") or "").hostname
         if host == urllib.parse.urlsplit(origin).hostname:
@@ -269,8 +276,13 @@ def verify_import(api, slug, origin, content, suffix=""):
         flow = api.request("flows/instances/" + expected + "/")
         if flow.get("slug") != expected or flow.get("pk") != flow_id:
             raise ReconciliationError("proxy provider uses an unexpected flow")
+    groups = api.listing("core/groups/", include_users="false")
+    if any("|" in item["name"] for item in groups):
+        raise ReconciliationError(
+            "group names cannot contain the outpost group separator"
+        )
     group = unique(
-        api.listing("core/groups/", name=slug + "-users", include_users="false"),
+        groups,
         "name",
         slug + "-users",
         missing_pending=True,
@@ -299,7 +311,7 @@ def verify_import(api, slug, origin, content, suffix=""):
         raise ReconciliationError(
             "application policy bindings do not enforce the expected users group"
         )
-    return app["provider"]
+    return shared["provider"]
 
 
 def wait_for_import(api, slug, origin, content, timeout=300, suffix=""):

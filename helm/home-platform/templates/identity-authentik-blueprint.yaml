@@ -12,6 +12,28 @@ apiVersion: v1
 kind: ConfigMap
 metadata: { name: platform-authentik-blueprint, namespace: {{ .Release.Namespace }} }
 data:
+{{- if $id.sharedGatewayProvider }}
+{{- if or $id.applicationBlueprint $id.applicationBlueprintConfigMap }}{{ fail "retire legacy blueprints before enabling the shared provider" }}{{ end }}
+  platform-gateway.yaml: |
+    version: 1
+    metadata:
+      name: Home Platform - shared sign-in
+    entries:
+      - model: authentik_providers_proxy.proxyprovider
+        id: shared-provider
+        identifiers: { name: platform-shared-forward-auth }
+        attrs:
+          mode: forward_single
+          external_host: {{ $id.baseUrl | quote }}
+          authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+          invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+      - model: authentik_core.application
+        identifiers: { slug: platform-shared-gateway }
+        attrs:
+          name: Home Platform
+          provider: !KeyOf shared-provider
+          meta_launch_url: blank://blank
+{{- end }}
   platform-mfa.yaml: |
     version: 1
     metadata:

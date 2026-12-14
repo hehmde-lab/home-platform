@@ -9,6 +9,6 @@
 {{- $provider := index $data "provider-id" | default "" -}}
 {{- $outpost := index $data "outpost-id" | default "" -}}
 {{- if or (not (regexMatch `^[1-9][0-9]*$` $provider)) (not (regexMatch `^[a-f0-9-]{36}$` $outpost)) }}{{ fail "verified Authentik provider and outpost identifiers are required" }}{{ end -}}
-{{- $expected := dict "state" "verified" "sha256" .sha256 "slug" .slug "origin" .origin "slot-uid" $uid "slot-resource-version" $rv "release" .release "namespace" .namespace "revision" (toString (sub $revision 1)) "code-sha256" "74c1e297801fa31d7fba0260e5c2c6964634d8fe298cb2a91da7e2d4074907da" "provider-id" $provider "outpost-id" $outpost -}}
+{{- $expected := dict "state" "verified" "sha256" .sha256 "slug" .slug "origin" .origin "slot-uid" $uid "slot-resource-version" $rv "release" .release "namespace" .namespace "revision" (toString (sub $revision 1)) "code-sha256" "63d240a03b6573f80dcd5a802965f2de2952c3551d1b3acea94110e1161b0d7f" "provider-id" $provider "outpost-id" $outpost -}}
 {{- if or (not .evidence) (ne (toJson (.evidence.data | default dict)) (toJson $expected)) }}{{ fail "verified Authentik evidence for the preceding release revision is required" }}{{ end -}}
 {{- end -}}

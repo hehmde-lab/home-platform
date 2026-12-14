@@ -1,5 +1,9 @@
 {{- $root := . }}
 {{- $app := default .Release.Name .Values.nameOverride }}
+{{- $configDigest := "" }}
+{{- if and .Values.gateway.registration.enabled .Values.applicationConfig.enabled }}
+{{- $configDigest = include (print .Template.BasePath "/configmaps.yaml") . | sha256sum }}
+{{- end }}
 {{- range $name, $componentValues := .Values.components }}
 {{- $component := mustMergeOverwrite (deepCopy $root.Values.componentDefaults) (deepCopy $componentValues) }}
 {{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $name) }}{{ fail (printf "invalid component name %s" $name) }}{{ end }}
@@ -22,7 +26,9 @@ spec:
       app.kubernetes.io/component: {{ $name | quote }}
   template:
     metadata:
-      {{- with $component.podAnnotations }}
+      {{- $annotations := deepCopy ($component.podAnnotations | default dict) }}
+      {{- if $configDigest }}{{ $_ := set $annotations "home-platform.hehmde.dev/config-sha256" $configDigest }}{{ end }}
+      {{- with $annotations }}
       annotations: {{- toYaml . | nindent 8 }}
       {{- end }}
       labels:

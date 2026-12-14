@@ -16,11 +16,11 @@ The [platform chart](platform-chart.md) defaults to storage and data services wi
 
 ### Request paths
 
-When the shared gateway is enabled, Tailscale terminates HTTPS and sends requests to an isolated Traefik entrypoint. Traefik removes caller-supplied identity headers and checks access with Authentik before forwarding the UI and API requests. The application enforces access to its own data.
+When the shared gateway is enabled, Tailscale terminates HTTPS and sends requests to an isolated Traefik entrypoint. Traefik removes caller-supplied identity headers and checks the session with the shared Authentik provider. A second Traefik forward-auth check calls the application namespace’s existing Nginx service. Its access listener requires a valid UID and exact membership in the app’s users group before Traefik strips the prefix and forwards the UI or API request. The application enforces access to its own data.
 
 For signed media, the app checks permissions and issues a short-lived URL. Traefik strips the external media prefix and forwards the request to Silo, preserving the host, method, body and query. Silo verifies the signature. Keep the bucket private.
 
-The [application chart](application-chart.md) supports multiple independent releases. Each protected release has its own Authentik blueprint, forward-auth host, provider, group binding and verification evidence. The worker projects a configurable number of optional files. The platform stores no application list. A single lock serializes changes to the embedded outpost. Review the [gateway procedure](runbooks/tailscale-access.md) and [security controls](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/security.md) before enabling a route.
+The [application chart](application-chart.md) supports multiple independent releases. Each protected release has its own path, Authentik application blueprint, group binding and verification evidence. All releases share the portal host and one proxy provider. The worker projects a configurable number of optional files. The platform stores no application list. A single lock serializes changes to the embedded outpost. Review the [gateway procedure](runbooks/tailscale-access.md) and [security controls](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/security.md) before enabling a route.
 
 ### Data paths
 

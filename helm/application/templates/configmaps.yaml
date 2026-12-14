@@ -7,6 +7,17 @@
 {{- if or (gt (len $name) 253) (not (regexMatch `^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$` $name)) }}{{ fail "invalid applicationConfig name" }}{{ end }}
 {{- if hasKey $maps $name }}{{ fail "applicationConfig name collides with configMaps" }}{{ end }}
 {{- $data := deepCopy ($config.data | default dict) }}
+{{- if .Values.gateway.registration.enabled }}
+{{- $gateway := .Values.gateway }}
+{{- $origin := include "application.gatewayOrigin" . }}
+{{- $media := $gateway.media | default dict }}
+{{- $keys := compact (list $gateway.originConfigKey $gateway.logoutUrlConfigKey $media.publicEndpointsConfigKey $media.prefixKey $media.endpointKey) }}
+{{- if ne (len $keys) (len (uniq $keys)) }}{{ fail "gateway configuration keys must be distinct" }}{{ end }}
+{{- if $gateway.originConfigKey }}{{ $_ := set $data $gateway.originConfigKey $origin }}{{ end }}
+{{- if $gateway.logoutUrlConfigKey }}{{ $_ := set $data $gateway.logoutUrlConfigKey (printf "%s/outpost.goauthentik.io/sign_out" $origin) }}{{ end }}
+{{- if $media.publicEndpointsConfigKey }}{{ $_ := set $data $media.publicEndpointsConfigKey $origin }}{{ end }}
+{{- if $media.prefixKey }}{{ $_ := set $data $media.prefixKey (include "application.mediaPath" .) }}{{ end }}
+{{- end }}
 {{- if $config.mediaBucketKey }}
 {{- if not (regexMatch `^[A-Za-z0-9._-]+$` $config.mediaBucketKey) }}{{ fail "invalid applicationConfig.mediaBucketKey" }}{{ end }}
 {{- $infra := include "application.infrastructure" . | fromYaml }}

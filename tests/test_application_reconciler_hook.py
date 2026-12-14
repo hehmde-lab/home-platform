@@ -28,7 +28,7 @@ class ReconcilerHookTest(unittest.TestCase):
         helper.write_text(
             helper.read_text().replace(
                 'lookup "networking.k8s.io/v1" "Ingress" "platform" "platform-authentik-portal"',
-                'dict "spec" (dict "ingressClassName" "traefik" "rules" (list (dict "host" "portal.tail123.ts.net")))',
+                'dict "spec" (dict "ingressClassName" "traefik" "rules" (list (dict "host" "lab.tail123.ts.net")))',
             )
         )
         job = self.chart / "templates/gateway-reconcile-job.yaml"
@@ -63,7 +63,7 @@ class ReconcilerHookTest(unittest.TestCase):
             "--set",
             "gateway.registration.enabled=true,gateway.automaticReconciliation=true,gateway.origin=https://app.other.ts.net",
         )
-        self.assertIn("portal tailnet", result.stderr)
+        self.assertIn("shared portal host", result.stderr)
 
     def test_registration_hook_is_restricted_and_hash_bound(self):
         result = self.render(
@@ -147,7 +147,7 @@ class ReconcilerHookTest(unittest.TestCase):
         }
         args["evidence"]["data"].update(
             {
-                "code-sha256": "74c1e297801fa31d7fba0260e5c2c6964634d8fe298cb2a91da7e2d4074907da",
+                "code-sha256": "63d240a03b6573f80dcd5a802965f2de2952c3551d1b3acea94110e1161b0d7f",
                 "provider-id": "42",
                 "outpost-id": "01234567-89ab-cdef-0123-456789abcdef",
             }

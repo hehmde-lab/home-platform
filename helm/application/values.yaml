@@ -18,7 +18,10 @@ platformBootstrap: { enabled: false }
 # Gateway registration and routing are separate operator-controlled stages.
 gateway:
   origin: ""
+  # Optional applicationConfig keys populated from the shared portal.
   originConfigKey: ""
+  logoutUrlConfigKey: ""
+  # gateway.media.publicEndpointsConfigKey can also receive the portal origin.
   registration: { enabled: false }
   automaticReconciliation: false
   policyConfigured: false

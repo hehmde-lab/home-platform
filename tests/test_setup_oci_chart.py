@@ -32,7 +32,9 @@ class SetupOciTests(unittest.TestCase):
             "helm",
             """echo "helm $*" >> "$TRACE"
         case "$1 $2" in
-          'show values') [[ ${TEST_OLD_CHART:-} ]] || echo '    registrationGuardUpgrade: false' ;;
+          'show values')
+            echo '    registrationGuardUpgrade: false'
+            [[ ${TEST_OLD_CHART:-} ]] || echo '    sharedGatewayProvider: false' ;;
           'show chart')
             [[ -f $AUTH_FILE ]] || exit 1
             echo 'appVersion: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
@@ -56,6 +58,13 @@ class SetupOciTests(unittest.TestCase):
             """echo "kubectl $*" >> "$TRACE"
         if env | grep -Eq 'fixture-registry-token|fixture-auth-token'; then exit 97; fi
         if [[ $* == 'get validatingadmissionpolicy platform-protect-application-registration '* ]]; then echo "${TEST_GUARD:-multi}"; fi
+        if [[ $* == '-n platform get configmaps -o name' ]]; then
+          [[ -z ${TEST_CONFIGMAP_ERROR:-} ]] || exit 1
+          echo "${TEST_CONFIGMAPS:-}"
+        fi
+        if [[ $* == 'get ingress --all-namespaces --field-selector metadata.name=platform-tailscale-gateway -o name' && ${TEST_LIVE_INGRESS:-} ]]; then
+          echo ingress.networking.k8s.io/platform-tailscale-gateway
+        fi
         if [[ $* == *'get namespace platform'* ]]; then echo namespace/platform; fi
         if [[ $* == *'get secret ghcr-pull'* ]]; then
           if [[ ${TEST_BAD_PULL:-} ]]; then echo 'Opaque present'
@@ -377,6 +386,7 @@ class SetupOciTests(unittest.TestCase):
         self.assertIn("applicationRegistrationGuardEnabled=true", upgrades[1])
         self.assertNotIn("applicationRegistrationSlotEnabled=true", upgrades[1])
         self.assertIn("applicationRegistrationSlotEnabled=true", upgrades[2])
+        self.assertIn("identity.authentik.sharedGatewayProvider=true", upgrades[2])
         self.assertNotIn("authorization.enabled=true", trace)
         self.assertNotIn("reconciler.enabled=true", trace)
 
@@ -392,7 +402,9 @@ class SetupOciTests(unittest.TestCase):
         self.assertNotIn("identity.authentik.enabled", upgrades[0])
         self.assertIn("identity.authentik.enabled=true", upgrades[1])
 
-    def existing_gateway(self, isolated=True, enabled=False, **options):
+    def existing_gateway(
+        self, isolated=True, enabled=False, shared=True, published=False, **options
+    ):
         self.auth.touch()
         values = {
             "identity": {
@@ -410,16 +422,78 @@ class SetupOciTests(unittest.TestCase):
                     "isolationManaged": isolated,
                     "enabled": isolated,
                     "httpsIngress": isolated,
+                    "publishIngress": published,
                 },
             },
         }
+        if shared:
+            values["identity"]["authentik"]["sharedGatewayProvider"] = True
         return self.run_setup(
             TEST_EXISTING="1", TEST_VALUES=json.dumps(values), **options
         )
 
+    def test_upgrade_empty_slots_stages_shared_provider_without_attestation(self):
+        result, trace = self.existing_gateway(shared=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("identity.authentik.sharedGatewayProvider=true", trace)
+        self.assertNotIn("authorization.enabled=true", trace)
+
+    def test_provider_migration_needs_explicit_confirmation(self):
+        result, trace = self.existing_gateway(enabled=True, shared=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("HOME_PLATFORM_SHARED_PROVIDER_MIGRATION_READY", result.stderr)
+        self.assertNotIn("helm upgrade", trace)
+
+    def test_provider_migration_requires_unpublished_gateway(self):
+        for options in (
+            {"published": True},
+            {"TEST_LIVE_INGRESS": "1"},
+            {"HOME_PLATFORM_PUBLISH_INGRESS": "true"},
+        ):
+            with self.subTest(options=options):
+                result, trace = self.existing_gateway(
+                    enabled=True,
+                    shared=False,
+                    HOME_PLATFORM_SHARED_PROVIDER_MIGRATION_READY="true",
+                    **options,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("helm upgrade", trace)
+
+    def test_provider_migration_refuses_remaining_or_unreadable_slots(self):
+        for options in (
+            {"TEST_CONFIGMAPS": "configmap/platform-application-registration"},
+            {
+                "TEST_CONFIGMAPS": "configmap/other\nconfigmap/platform-application-registration-12"
+            },
+            {"TEST_CONFIGMAP_ERROR": "1"},
+        ):
+            with self.subTest(options=options):
+                result, trace = self.existing_gateway(
+                    shared=False,
+                    HOME_PLATFORM_SHARED_PROVIDER_MIGRATION_READY="true",
+                    **options,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("helm upgrade", trace)
+
+    def test_shared_gateway_repeat_preserves_current_registrations(self):
+        result, trace = self.existing_gateway(
+            enabled=True,
+            published=True,
+            TEST_CONFIGMAPS="configmap/platform-application-registration-1",
+            TEST_LIVE_INGRESS="1",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("identity.authentik.sharedGatewayProvider=true", trace)
+        self.assertNotIn("publishIngress=", trace)
+
     def test_upgrade_old_guard_keeps_slot_mounted(self):
         result, trace = self.existing_gateway(
-            enabled=True, TEST_GUARD="fixed-registration-slot"
+            enabled=True,
+            shared=False,
+            TEST_GUARD="fixed-registration-slot",
+            HOME_PLATFORM_SHARED_PROVIDER_MIGRATION_READY="true",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         upgrades = [
