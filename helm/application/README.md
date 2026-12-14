@@ -1,6 +1,6 @@
 # Application chart conventions
 
-Use one app-owned `platform-values.yaml`. See the [chart guide](https://github.com/hehmde-lab/agent-team/blob/main/docs/home-platform/application-chart.md), [worked example](https://github.com/hehmde-lab/agent-team/blob/main/docs/home-platform/runbooks/application-onboarding.md) and [defaults](values.yaml). The chart creates no components until configured.
+Use one app-owned `platform-values.yaml`. See the [chart guide](https://github.com/hehmde-lab/home-platform/blob/main/docs/application-chart.md), [worked example](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/application-onboarding.md) and [defaults](values.yaml). The chart creates no components until configured.
 
 ## Names and defaults
 

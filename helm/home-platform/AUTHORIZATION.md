@@ -1,8 +1,8 @@
 # Authentik and the shared gateway
 
-The gateway starts disabled. A platform administrator installs the shared controls. Each app defines its registration and protected routes through the [application chart](https://github.com/hehmde-lab/agent-team/blob/main/docs/home-platform/application-chart.md). The protected registration slot supports **one application release**.
+The gateway starts disabled. A platform administrator installs the shared controls. Each app defines its registration and protected routes through the [application chart](https://github.com/hehmde-lab/home-platform/blob/main/docs/application-chart.md). The protected registration slot supports **one application release**.
 
-Use this reference with [private access](https://github.com/hehmde-lab/agent-team/blob/main/docs/home-platform/runbooks/tailscale-access.md), [onboarding](https://github.com/hehmde-lab/agent-team/blob/main/docs/home-platform/runbooks/application-onboarding.md) and [security](https://github.com/hehmde-lab/agent-team/blob/main/docs/security.md). Keep credentials out of Git, Helm values and command arguments.
+Use this reference with [private access](https://github.com/hehmde-lab/home-platform/blob/main/docs/runbooks/tailscale-access.md), [onboarding](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/application-onboarding.md) and [security](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/security.md). Keep credentials out of Git, Helm values and command arguments.
 
 ## 1. Initialize identity
 
@@ -12,7 +12,7 @@ The database Job creates the Authentik role and database on the shared PostgreSQ
 
 - Use an administrator-only port-forward to `service/platform-authentik` on port 9000 for initial access. Protect the initial password in `platform-authentik` and verify the selected administrator, MFA enrollment and recovery. Worker bootstrap values apply at initialization only.
 - The platform blueprint requires TOTP setup on the default MFA validation stage. Verify that the active login flow uses it. For email, configure `identity.authentik.smtp` with implicit TLS and store `smtp-password` in the identity Secret.
-- For direct Helm setup, follow [administrator identity](https://github.com/hehmde-lab/agent-team/blob/main/docs/home-platform/platform-chart.md#administrator-identity). Connected Helm discovers the Kubernetes API Service and endpoints for bootstrap and reconciliation egress policies. Review these after control-plane changes.
+- For direct Helm setup, follow [administrator identity](https://github.com/hehmde-lab/home-platform/blob/main/docs/platform-chart.md#administrator-identity). Connected Helm discovers the Kubernetes API Service and endpoints for bootstrap and reconciliation egress policies. Review these after control-plane changes.
 - Recover PostgreSQL, the Authentik and reconciler Secrets, the administrator UID and app copies together. A new installation can assign different UIDs. Never replace a missing Secret or UID to bypass a mismatch. A standalone identity ConfigMap requires a rehearsed ownership transfer.
 
 ## 2. Protect the gateway and registration

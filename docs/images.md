@@ -1,0 +1,29 @@
+# Images and runtime dependencies
+
+The managed server uses upstream PostgreSQL, Silo and Authentik images. Home Platform builds two short-lived provisioning tools. App teams choose their workload images. See [CI/CD](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/ci-cd.md) for publication, permissions and scan reports.
+
+## Implemented
+
+[Platform defaults](../helm/home-platform/values.yaml) and [application defaults](../helm/application/values.yaml) contain the exact image pins. The managed setup uses the **published chart version**. Check its effective values before rollout.
+
+| Image | Where and why it runs |
+| --- | --- |
+| `postgres:17.11` pinned by digest | `postgres.image` supplies the server and the database Jobs for Authentik and apps. The server runs as UID 999 with `PGDATA` under its mounted claim. Keep the two charts' client and server versions compatible. |
+| `docker.io/pgsty/silo` pinned by digest | `silo.image` serves private S3 objects. Silo keeps the `MINIO_ROOT_USER` and `MINIO_ROOT_PASSWORD` environment names for compatibility. The server runs as UID and GID 1000 by default. |
+| `busybox:1.37.0` | `silo.initImage` runs as root before Silo starts and changes ownership of the mounted directory. |
+| `ghcr.io/goauthentik/server:2026.8.5` pinned by digest | Authentik server, worker, bootstrap and reconciliation use this image. The application reconciliation hook pins it separately. Verify the two charts together. |
+| `ghcr.io/nginx/nginx-unprivileged:1.30.9-alpine` | The gateway's API error service handles authentication errors without sending an interactive login page to an API client. |
+| [mc](../images/mc/Dockerfile) | Silo provisioning uses `silo.clientImage` in the application chart. The Dockerfile builds the pinned S3 administration client from source and includes its AGPL license in the Debian slim runtime. |
+| [kubectl](../images/kubectl/Dockerfile) | `tooling.kubectlImage` combines kubectl 1.36.8 with BusyBox shell tools. It creates or checks the app Secret and reads credentials into the provisioning Jobs. |
+
+The K3s version selects the bundled Traefik controller. `tailscaleOperator.version` pins the separate operator chart. Review controller and proxy compatibility when changing either version.
+
+## Select and update a build
+
+1. Verify architecture support for every image. The publishing workflows target `linux/arm64`. Server initialization also supports AMD64, which requires compatible images and reviewed chart overrides.
+2. Review upstream advisories separately from the helper scans. Trivy reports HIGH and CRITICAL findings. Their presence alone does not block promotion. A rebuild does not automatically advance upstream source pins.
+3. Confirm namespace-local pull credentials. For private images, the application chart can reference `ghcr-pull` in both the platform and app namespaces. Helm registry login is separate. See [chart conventions](../helm/application/README.md).
+4. Record old and new digests. The tools use `ghcr.io/hehmde-lab/home-platform/{mc,kubectl}` with `latest` and `Always` by default. A new Job can pull a different build under the same tag. For reproducibility set the helper's `tag` to the full `sha256:…` digest. App containers use `image.digest` instead.
+5. Test provisioning, identity checks and signed object operations in isolation. Verify a [recoverable backup](runbooks/backup-restore.md) and schedule downtime for shared server restarts.
+
+Keep prior images available. Rolling Helm back to a mutable tag can still select a newer build. Check storage and schema compatibility before reverting a server image.

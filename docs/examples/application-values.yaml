@@ -1,0 +1,50 @@
+# Reference for home-platform/helm/application. Replace example names and image.
+# Keep only settings the service needs; never put secret values in this file.
+components:
+  api:
+    replicas: 1
+    image:
+      repository: example-api
+      tag: "1.0.0"
+    service:
+      port: 80
+      targetPort: 8080
+    # Refer to existing Secrets with env[].valueFrom.secretKeyRef.
+    # Add application-specific probes and resource requests/limits as needed.
+
+# Optional, operator-provisioned resources. The application namespace must
+# match the Helm release namespace. Enable either or both as required.
+# infrastructure:
+#   name: example
+#   namespace: example
+#   credentialsSecretName: example-platform-secret
+#   provisionerServiceAccountName: example-provisioner
+#   database:
+#     enabled: true
+#     clientPodSelectors:
+#       - app.kubernetes.io/name: example
+#         app.kubernetes.io/component: api
+#     name: example_db
+#     username: example_user
+#   media:
+#     enabled: true
+#     clientPodSelectors:
+#       - app.kubernetes.io/name: example
+#         app.kubernetes.io/component: api
+#     bucket: example-media
+#     policyName: example-media
+#     quota: 10GB
+
+# Optional routes belong to the service. An Ingress must be in the namespace
+# of its target Service. Configure host, TLS Secret and middleware as needed.
+# routes:
+#   - enabled: true
+#     middlewareName: strip-example-prefix
+#     path: /example
+#     serviceName: example-api
+#     servicePort: 80
+#     hosts:
+#       - enabled: true
+#         name: example-local
+#         host: example.local
+#         entrypoint: web

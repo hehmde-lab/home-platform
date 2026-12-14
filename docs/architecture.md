@@ -1,0 +1,44 @@
+# Home Platform architecture
+
+A Debian 13 host runs K3s. One platform release shares PostgreSQL, Silo object storage and an identity service across applications. A separate release per app supplies its workloads and declares which services it needs. The [platform contract](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/platform-contract.md) defines who approves and maintains each resource.
+
+## Implemented
+
+| Layer | Components and responsibilities |
+| --- | --- |
+| Host | [Server initialization](runbooks/debian-bootstrap.md) prepares persistent directories, K3s with encrypted Secrets, Helm and the storage node label. |
+| Cluster | K3s supplies cluster networking, DNS, Traefik and the Helm controller. The controller installs the Tailscale operator when requested by the platform release. |
+| `platform` namespace | PostgreSQL and Silo each have an internal Service and a retained local volume. Authentik uses its own PostgreSQL database, server, worker and embedded outpost for authentication. |
+| App namespace | Deployments, Services, runtime configuration and restricted credentials belong to one app. Its release can also create provisioning Jobs and access policies in `platform`. |
+
+The [platform chart](platform-chart.md) defaults to storage and data services with admission controls. The server setup script also enables the operator and Authentik bootstrap. **A fresh setup leaves gateway access disabled.** The operator must verify identity, isolation and app access before publishing routes.
+
+### Request paths
+
+When the shared gateway is enabled, Tailscale terminates HTTPS and sends requests to an isolated Traefik entrypoint. Traefik removes caller-supplied identity headers and checks access with Authentik before forwarding the UI and API requests. The application enforces access to its own data.
+
+For signed media, the app checks permissions and issues a short-lived URL. Traefik strips the external media prefix and forwards the request to Silo, preserving the host, method, body and query. Silo verifies the signature. Keep the bucket private.
+
+The [application chart](application-chart.md) supports multiple independent releases. The protected Authentik registration currently has **one slot**. A second app cannot take over the occupied slot. Review the [gateway procedure](runbooks/tailscale-access.md) and [security controls](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/security.md) before enabling a route.
+
+### Data paths
+
+| Default destination | Use |
+| --- | --- |
+| `postgres.platform.svc.cluster.local:5432` | SQL connections with a separate database owner per app. Each app runs its own migrations. |
+| `http://silo.platform.svc.cluster.local:9000` | S3 operations using bucket-scoped credentials. The administrative console on port 9001 stays private. |
+| `http://platform-authentik.platform.svc.cluster.local:9000` | Internal identity checks and administration. Protect this unencrypted connection with network isolation. |
+
+Each data service runs one replica with a `Recreate` strategy. A restart interrupts clients. Local volumes follow the storage node and may share a filesystem. Watch actual free space because declared capacities do not reserve disk space. Node failure can interrupt every service.
+
+### Capacity checks
+
+Before approving a quota, compare total bucket limits with actual free space, database growth, temporary files and recovery needs. On the original 2 TB storage budget, the operating limits are 1,600 GB of aggregate bucket quotas and at least 200 GB free. Recalculate both for a different disk. Check bytes and inodes, investigate at 80% filesystem use and treat 90% as critical. These are operator checks. The charts do not enforce filesystem limits or send alerts.
+
+## Planned
+
+[Backup and restore](runbooks/backup-restore.md) covers paired recovery points and encrypted off-host copies. Retained volumes cannot recover a lost disk. The charts do not schedule backups or install a monitoring stack.
+
+## Next steps
+
+[Prepare the server](runbooks/debian-bootstrap.md) · [Review images](images.md) · [Onboard an application](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/application-onboarding.md) · [Release workflow](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/ci-cd.md)

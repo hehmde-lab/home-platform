@@ -1,0 +1,125 @@
+# Set up a Debian server
+
+Start here for a fresh single-node installation. Copy the complete
+[scripts directory](../../scripts)
+from a trusted Home Platform checkout. Run the commands **on the server**
+from the directory containing `scripts/`. The first script prepares the host.
+The second installs the shared services. Applications and gateway publication
+come later.
+
+## 1. Check the host and access
+
+- Use Debian 13 with sudo, working cgroups, synchronized time and a stable
+  private address. Ensure `hostname -f` resolves to the server. Restrict SSH
+  and the Kubernetes API (TCP 6443) to trusted administrators. Allow outbound
+  DNS and HTTPS for Debian, K3s, Helm, image registries and Tailscale.
+- The initializer accepts AMD64 and ARM64. **Check image compatibility before
+  installing.** The current Authentik pin and application image workflow target
+  ARM64. AMD64 host support alone does not establish that these workloads run.
+- Confirm the data filesystem is persistent and mounted on boot. The
+  [platform chart](../platform-chart.md) declares 50 GiB for PostgreSQL and
+  1500 GiB for Silo. Directory capacities share free space on one filesystem.
+  Allow room for logs, images, upgrades and recovery beyond application quotas.
+
+```bash
+cat /etc/os-release
+uname -m
+hostname -f
+free -h
+lsblk -f
+findmnt -T /var/lib
+df -h /var/lib
+df -i /var/lib
+```
+
+Review the [published chart and images](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/ci-cd.md) before setup. Have
+these credentials available for hidden prompts in a private terminal.
+
+| Purpose | What to prepare |
+| --- | --- |
+| Helm chart access | GitHub username and classic token with `read:packages`, private chart access and any required SSO approval. Helm stores the login base64-encoded in root's protected registry config. |
+| Platform image pulls | Separate GHCR login with read access to the required images. Setup creates `platform/ghcr-pull` if missing. |
+| First Tailscale setup | Short-lived API token allowed to manage tag ownership, DNS, HTTPS and OAuth clients. Review the [tailnet changes](tailscale-access.md) first. |
+
+## 2. Initialize the host
+
+```bash
+sudo bash scripts/init-server.sh
+sudo k3s secrets-encrypt status
+sudo k3s kubectl get nodes -l home-platform/storage=true -o wide
+sudo helm version --short
+```
+
+A fresh run upgrades Debian packages, prepares `/var/lib/platform/postgres`
+and `/var/lib/platform/silo`, and enables periodic TRIM if discard succeeds.
+It installs pinned K3s and Helm, sets kubeconfig permissions to `0600`,
+checks Secret encryption and labels the ready storage node. Expect one
+`Ready` node and an active `secretbox` key. Keep the administrator kubeconfig
+at `/etc/rancher/k3s/k3s.yaml` protected. If managing releases from a separate
+workstation, follow the [K3s access guide](https://docs.k3s.io/cluster-access).
+Transfer the file securely, keep permissions at `0600` and point the copy
+at the server's private DNS name covered by its certificate.
+
+Reruns require the pinned K3s version, compatible encryption and no K3s
+environment overrides. Stop on partial state or missing data and investigate
+before retrying. **The `--erase` option permanently removes the cluster,
+platform data and generated administrator credentials.** Reserve it for
+explicitly authorized resets after verifying recovery.
+
+## 3. Install the platform
+
+Choose an unused lowercase DNS label for the future shared gateway.
+
+```bash
+sudo env HOME_PLATFORM_GATEWAY_NAME=platform-gateway bash scripts/setup-home-platform.sh
+```
+
+1. Setup selects the latest published private OCI chart, prints its version
+   and source commit and prepares the platform and Tailscale namespaces.
+   The published chart may lag the repository.
+2. It creates or reuses administrator Secrets for PostgreSQL and Silo and
+   the Tailscale operator credentials. It installs the base release and waits
+   for the operator. Revoke the temporary Tailscale API token after use.
+3. Setup discovers the tailnet DNS suffix and upgrades the release to
+   initialize Authentik. The bootstrap Job establishes the
+   [administrator identity](../platform-chart.md#administrator-identity)
+   and scoped reconciler credentials. Setup waits for Jobs and rollouts.
+   The configured HTTPS origin is reserved for the gateway. A fresh setup
+   leaves the gateway disabled.
+
+## 4. Verify the result
+
+```bash
+sudo env KUBECONFIG=/etc/rancher/k3s/k3s.yaml helm -n platform history home-platform
+sudo k3s kubectl -n platform get pvc,deployments,jobs,services,networkpolicies
+sudo k3s kubectl -n platform get configmap platform-bootstrap
+sudo k3s kubectl -n platform get secret platform-authentik platform-authentik-reconciler ghcr-pull
+sudo k3s kubectl -n tailscale rollout status deployment/operator --timeout=10m
+```
+
+Expect a deployed release, bound volumes, ready PostgreSQL, Silo and
+Authentik server and worker, and completed initialization Jobs. Confirm
+the operator registered in the tailnet. Review Silo browser origins and
+restrict them to approved clients before exposing an application.
+For first sign-in, the initial `akadmin` password is in the
+`bootstrap-admin-password` key of `platform/platform-authentik`.
+Retrieve it through a protected Secret viewer and keep it out of logs.
+
+Protect `/root/home-platform-credentials`, the Kubernetes Secrets, Authentik
+identity and K3s recovery material in a [verified off-host backup](backup-restore.md).
+Next, [prepare private access](tailscale-access.md) and
+[onboard the application](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/application-onboarding.md).
+
+## Reruns and failed upgrades
+
+Running setup again can upgrade a managed release. Review chart changes and
+verify backups first. It carries existing values forward and keeps the
+identity origin. It does not migrate databases or compare all resource changes.
+
+If DNS discovery failed after the base release deployed, check the operator
+and its API permissions before retrying. For other failures, inspect Helm
+history, resource ownership, volumes and namespace events. Setup stops for
+unmanaged, failed or pending releases, downgrades, legacy database resources
+or missing Silo state. A partial installation can leave the management marker
+without a usable release. Preserve that state while planning recovery. Avoid
+forced adoption, blind rollback or deleting volumes to get past a check.
