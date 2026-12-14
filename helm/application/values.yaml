@@ -27,7 +27,7 @@ gateway:
   policyConfigured: false
   acknowledgedBlueprintSha256: ""
   apiErrorsImage: ghcr.io/nginx/nginx-unprivileged:1.30.9-alpine
-  routes: { enabled: false }
+  routes: { enabled: false, apiOnly: false }
 routes: []
 tailscaleIngress: { enabled: false }
 

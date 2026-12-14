@@ -147,7 +147,7 @@ class ReconcilerHookTest(unittest.TestCase):
         }
         args["evidence"]["data"].update(
             {
-                "code-sha256": "63d240a03b6573f80dcd5a802965f2de2952c3551d1b3acea94110e1161b0d7f",
+                "code-sha256": "198a870fec16782aa876ff6148624d20ac51ad69605c1da56899cf0b2293691f",
                 "provider-id": "42",
                 "outpost-id": "01234567-89ab-cdef-0123-456789abcdef",
             }

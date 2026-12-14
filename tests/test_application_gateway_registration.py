@@ -1,5 +1,6 @@
 import copy
 import http.client
+import urllib.parse
 import socket
 import time
 import hashlib
@@ -726,7 +727,7 @@ class RegistrationTest(unittest.TestCase):
         }
         automatic["testEvidence"]["data"].update(
             {
-                "code-sha256": "63d240a03b6573f80dcd5a802965f2de2952c3551d1b3acea94110e1161b0d7f",
+                "code-sha256": "198a870fec16782aa876ff6148624d20ac51ad69605c1da56899cf0b2293691f",
                 "provider-id": "42",
                 "outpost-id": "01234567-89ab-cdef-0123-456789abcdef",
             }
@@ -734,6 +735,7 @@ class RegistrationTest(unittest.TestCase):
         okay = activate(automatic)
         self.assertEqual(okay.returncode, 0, okay.stderr)
         self.assertIn("name: application-ui", okay.stdout)
+        self.check_api_only_activation(activate, copy.deepcopy(automatic))
         for field, value in (
             ("state", "pending"),
             ("revision", "0"),
@@ -839,6 +841,7 @@ class RegistrationTest(unittest.TestCase):
             "containers"
         ][0]["args"]
         self.assertEqual(args[args.index("--slot-index") + 1], "1")
+        self.assertNotIn("--api-only", args)
         second["testMaps"]["items"] = [second["testSlot"]]
         self.assertIn("platform-application-registration-1", activate(second).stdout)
         second["testMaps"]["items"] = [first]
@@ -846,6 +849,117 @@ class RegistrationTest(unittest.TestCase):
             "first", "example"
         )
         self.assertIn("owned by another release", activate(second).stderr)
+
+    def check_api_only_activation(self, activate, values):
+        gateway = values["gateway"]
+        for key in ("media", "originConfigKey", "logoutUrlConfigKey"):
+            del gateway[key]
+        del values["applicationConfig"]
+        values["components"] = {"api": {"image": {"repository": "example/api"}}}
+        values["componentDefaults"]["service"] = {"port": 81, "targetPort": 8181}
+        routes = {"enabled": False, "apiOnly": True, "api": {"component": "api"}}
+        gateway["routes"] = routes
+
+        def render():
+            result = activate(values)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            objects = [r for r in yaml.safe_load_all(result.stdout) if r]
+            policies = {
+                r["metadata"]["name"]: r["spec"]
+                for r in objects
+                if r["kind"] == "NetworkPolicy"
+            }
+            self.assertEqual(policies["platform-application-egress"]["egress"], [])
+            hook = next(
+                r
+                for r in objects
+                if r["kind"] == "Job"
+                and r["metadata"]["name"] == "platform-authentik-reconcile"
+            )
+            self.assertIn(
+                "--api-only", hook["spec"]["template"]["spec"]["containers"][0]["args"]
+            )
+            return objects, policies["platform-gateway-only"]["ingress"]
+
+        closed, ingress = render()
+        self.assertFalse(ingress)
+        self.assertFalse(any(r["kind"] == "Ingress" for r in closed))
+        registration = next(
+            r
+            for r in closed
+            if r["metadata"]["name"] == "platform-application-registration"
+        )
+        blueprint = registration["data"]["application.yaml"]
+        destination = urllib.parse.quote(gateway["origin"] + "/example/api", safe="")
+        self.assertIn(
+            f'meta_launch_url: "{gateway["origin"]}/outpost.goauthentik.io/start?rd={destination}"',
+            blueprint,
+        )
+        values["testSlot"]["data"] = registration["data"]
+        routes["enabled"] = True
+        # Evidence for a UI registration cannot activate the new API blueprint.
+        self.assertNotEqual(activate(values).returncode, 0)
+        values["testEvidence"]["data"]["sha256"] = hashlib.sha256(
+            blueprint.encode()
+        ).hexdigest()
+        opened, ingress = render()
+        self.assertEqual(ingress[0]["ports"], [{"protocol": "TCP", "port": 8181}])
+        self.assertEqual(
+            ingress[0]["from"][0]["podSelector"]["matchLabels"],
+            {"app.kubernetes.io/name": "traefik"},
+        )
+        (route,) = (r for r in opened if r["kind"] == "Ingress")
+        self.assertEqual(route["metadata"]["name"], "application-api")
+        (rule,) = route["spec"]["rules"]
+        self.assertEqual(rule["host"], gateway["origin"][8:])
+        (path,) = rule["http"]["paths"]
+        self.assertEqual(path["path"], "/example/api")
+        self.assertEqual(
+            path["backend"]["service"], {"name": "example-api", "port": {"number": 81}}
+        )
+        chain = route["metadata"]["annotations"][
+            "traefik.ingress.kubernetes.io/router.middlewares"
+        ]
+        steps = (
+            "api-errors",
+            "clear-identity",
+            "api-request",
+            "forward-auth",
+            "app-access",
+            "strip-application",
+        )
+        self.assertEqual(
+            chain.split(","),
+            [f"example-platform-{step}@kubernetescrd" for step in steps],
+        )
+        middleware = {
+            r["metadata"]["name"]: r["spec"]
+            for r in opened
+            if r["kind"] == "Middleware"
+        }
+        self.assertEqual(
+            middleware["platform-strip-application"]["stripPrefix"]["prefixes"],
+            ["/example"],
+        )
+        self.assertFalse(any("media" in name for name in middleware))
+
+        # Reject inconsistent API-only declarations before publishing a registration.
+        routes["enabled"] = False
+        for overrides, error in (
+            ({"apiOnly": "false"}, "apiOnly must be a boolean"),
+            ({"ui": {"component": "api"}}, "cannot configure UI or signed media"),
+            ({"api": {"component": "missing"}}, "gateway API component must exist"),
+            (
+                {"api": {"component": "api", "path": "/other/api"}},
+                "gateway paths must match",
+            ),
+        ):
+            with self.subTest(overrides=overrides):
+                gateway["routes"] = routes | overrides
+                self.assertIn(error, activate(values).stderr)
+        gateway["routes"] = routes
+        gateway["media"] = {"prefixKey": "PREFIX", "endpointKey": "ENDPOINT"}
+        self.assertIn("cannot configure UI or signed media", activate(values).stderr)
 
     def test_policy_verifier_rejects_tampering(self):
         rendered = self.render()

@@ -123,6 +123,20 @@ class AuthentikGatewayTest(unittest.TestCase):
         with self.assertRaises(gateway.PendingImport):
             gateway.verify_import(api, "example", ORIGIN, CONTENT)
 
+    def test_api_only_requires_exact_api_launch_path(self):
+        api = FakeAPI()
+        with self.assertRaises(gateway.ReconciliationError):
+            gateway.verify_import(api, "example", ORIGIN, CONTENT, api_only=True)
+        api.app["meta_launch_url"] = (
+            ORIGIN
+            + "/outpost.goauthentik.io/start?rd=https%3A%2F%2Fplatform.tail1234.ts.net%2Fexample%2Fapi"
+        )
+        self.assertEqual(
+            gateway.verify_import(api, "example", ORIGIN, CONTENT, api_only=True), 7
+        )
+        with self.assertRaises(gateway.ReconciliationError):
+            gateway.verify_import(api, "example", ORIGIN, CONTENT)
+
     def test_distinct_blueprint_and_origin(self):
         api = FakeAPI()
         with self.assertRaises(gateway.PendingImport):

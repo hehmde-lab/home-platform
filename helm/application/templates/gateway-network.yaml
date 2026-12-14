@@ -1,17 +1,16 @@
+{{- $app := default .Release.Name .Values.nameOverride }}
+{{- $apiOnly := .Values.gateway.routes.apiOnly | default false }}
 {{- if and .Values.gateway.registration.enabled (not .Values.gateway.routes.enabled) }}
 # Keep the same policy identity while changing from closed to Traefik-only.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata: { name: platform-gateway-only, namespace: {{ .Release.Namespace }} }
 spec:
-  podSelector: { matchLabels: { app.kubernetes.io/name: {{ default .Release.Name .Values.nameOverride | quote }} } }
+  podSelector: { matchLabels: { app.kubernetes.io/name: {{ $app | quote }} } }
   policyTypes: [Ingress]
   ingress: []
 {{- else if .Values.gateway.routes.enabled }}
-{{- $app := default .Release.Name .Values.nameOverride }}
-{{- $ui := index .Values.components .Values.gateway.routes.ui.component }}
-{{- $comp := mustMergeOverwrite (deepCopy .Values.componentDefaults) (deepCopy $ui) }}
-{{- $port := required "gateway UI target port required" $comp.service.targetPort }}
+{{- $api := include "application.gatewayApi" . | fromYaml }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -23,7 +22,7 @@ spec:
     - from:
         - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
           podSelector: { matchLabels: { app.kubernetes.io/name: traefik } }
-      ports: [{ protocol: TCP, port: {{ $port }} }]
+      ports: [{ protocol: TCP, port: {{ $api.targetPort }} }]
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -37,6 +36,10 @@ spec:
           podSelector: { matchLabels: { app.kubernetes.io/name: traefik } }
       ports: [{ protocol: TCP, port: 8080 }, { protocol: TCP, port: 8081 }]
   egress: []
+{{- end }}
+{{- if or .Values.gateway.routes.enabled (and $apiOnly .Values.gateway.registration.enabled) }}
+{{- $postgres := or (not $apiOnly) .Values.infrastructure.database.enabled }}
+{{- $silo := or (not $apiOnly) .Values.infrastructure.media.enabled }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -44,17 +47,25 @@ metadata: { name: platform-application-egress, namespace: {{ .Release.Namespace 
 spec:
   podSelector: { matchLabels: { app.kubernetes.io/name: {{ $app | quote }} } }
   policyTypes: [Egress]
+{{- if or $postgres $silo }}
   egress:
     - to:
         - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
           podSelector: { matchLabels: { k8s-app: kube-dns } }
       ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+{{- if $postgres }}
     - to:
         - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.platform.namespace }} } }
           podSelector: { matchLabels: { app.kubernetes.io/name: {{ .Values.postgres.name | quote }} } }
       ports: [{ protocol: TCP, port: {{ .Values.postgres.service.port }} }]
+{{- end }}
+{{- if $silo }}
     - to:
         - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.platform.namespace }} } }
           podSelector: { matchLabels: { app.kubernetes.io/name: {{ .Values.silo.name | quote }} } }
       ports: [{ protocol: TCP, port: {{ .Values.silo.service.s3Port }} }]
+{{- end }}
+{{- else }}
+  egress: []
+{{- end }}
 {{- end }}

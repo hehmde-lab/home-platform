@@ -211,7 +211,7 @@ def unique(items, key, expected, *, missing_pending=False):
     return matches[0]
 
 
-def verify_import(api, slug, origin, content, suffix=""):
+def verify_import(api, slug, origin, content, suffix="", api_only=False):
     """Validate the applied exact file and security-relevant resulting objects."""
     digest = hashlib.sha512(content.encode("utf-8")).hexdigest()
     path = f"custom/application-registered{suffix}.yaml"
@@ -230,10 +230,14 @@ def verify_import(api, slug, origin, content, suffix=""):
     app = api.request(
         "core/applications/" + urllib.parse.quote(slug, safe="") + "/", missing_ok=True
     )
+    launch_url = f"{origin}/{slug}/"
+    if api_only:
+        destination = urllib.parse.quote(launch_url + "api", safe="")
+        launch_url = f"{origin}/outpost.goauthentik.io/start?rd={destination}"
     if (
         app.get("slug") != slug
         or app.get("provider") is not None
-        or app.get("meta_launch_url") != f"{origin}/{slug}/"
+        or app.get("meta_launch_url") != launch_url
         or not isinstance(app.get("pk"), str)
     ):
         raise ReconciliationError(
@@ -314,11 +318,11 @@ def verify_import(api, slug, origin, content, suffix=""):
     return shared["provider"]
 
 
-def wait_for_import(api, slug, origin, content, timeout=300, suffix=""):
+def wait_for_import(api, slug, origin, content, timeout=300, suffix="", api_only=False):
     deadline = time.monotonic() + timeout
     while True:
         try:
-            return verify_import(api, slug, origin, content, suffix)
+            return verify_import(api, slug, origin, content, suffix, api_only)
         except PendingImport:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -626,6 +630,7 @@ def reconcile(
     revision,
     timeout=300,
     suffix="",
+    api_only=False,
 ):
     """Verify the live slot and Authentik state, then reconcile the shared outpost."""
 
@@ -663,8 +668,8 @@ def reconcile(
         if expected_slot() != (content, uid, version):
             raise ReconciliationError("registration changed during reconciliation")
         preflight(api)
-        wait_for_import(api, slug, origin, content, timeout, suffix)
-        provider = verify_import(api, slug, origin, content, suffix)
+        wait_for_import(api, slug, origin, content, timeout, suffix, api_only)
+        provider = verify_import(api, slug, origin, content, suffix, api_only)
         reconcile_outpost(api, lock, provider)
         outpost = unique(
             api.listing(
@@ -701,6 +706,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Verify and reconcile an Authentik application registration"
     )
+    parser.add_argument("--api-only", action="store_true")
     parser.add_argument("--slot-index", type=int, default=0)
     parser.add_argument("--slug", required=True)
     parser.add_argument("--origin", required=True)
@@ -738,6 +744,7 @@ def main(argv=None):
             args.revision,
             args.timeout,
             suffix,
+            args.api_only,
         )
     except ReconciliationError as exc:
         print(f"reconciliation failed: {exc}")

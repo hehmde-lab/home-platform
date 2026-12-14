@@ -59,7 +59,7 @@ Use `infrastructure.runProvisionJobs: false` only for a reviewed handoff of exis
 - **Standalone Tailscale** — `tailscaleIngress` targets one Service. Supply its name and port, the Ingress name, tags, hostname and matching MagicDNS FQDN. For a named entry in `configMaps`, `endpointKey` sets the HTTPS origin or `endpointListKey` appends it to an existing comma-separated list.
 - **Traefik routes** — Enable each `routes` entry and its desired hosts. Set the path, Service, port, host and entrypoint. Prefix stripping defaults on and requires `middlewareName`. Put the Ingress and any TLS Secret in the target Service namespace.
 
-For the shared gateway, use the portal's exact HTTPS `.ts.net` origin without a port or path. The UI and API must be distinct components with the same container port. The required UI prefix is `/<app>` and the API sits under `/<app>/api`. The chart removes the UI prefix for both. The signed-media prefix must be separate and the configured media endpoint must equal the platform Silo service URL.
+For the shared gateway, use the portal's exact HTTPS `.ts.net` origin without a port or path. In the default mode, UI and API must be distinct components with the same container port. The required UI prefix is `/<app>` and the API sits under `/<app>/api`. The chart removes the UI prefix for both. The signed-media prefix must be separate and the configured media endpoint must equal the platform Silo service URL.
 
 Standalone routes do not add Authentik protection. Never create a second path around a protected gateway.
 
@@ -70,6 +70,10 @@ Follow [onboarding](https://github.com/hehmde-lab/agent-team/blob/main/docs/orga
 - Offline renders cannot verify registration, route activation or administrator lookup. Use a connected administrator context for those stages.
 - An existing Secret must include all requested keys, the matching database username and an alphanumeric database password when applicable. Jobs do not repair partial credentials.
 - Changing resource names does not migrate data. Uninstall leaves the generated Secret and external accounts and data behind. Verify backups and rehearse transfer before removing resources from an older release.
+
+## API-only services
+
+Set `gateway.routes.apiOnly: true` and `gateway.routes.api.component` to the API component name. Omit `gateway.routes.ui` and `gateway.media`. The only application route is `/<app>/api`. Its backend receives `/api`. Requests still pass through shared authentication and the release's users-group check. Launching from Authentik establishes an outpost session before opening the API because anonymous API calls receive an error instead of an interactive redirect. With database and media provisioning disabled, the chart gives the app no outbound network access.
 
 ## Deploy a protected application
 

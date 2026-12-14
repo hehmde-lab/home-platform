@@ -50,7 +50,12 @@ entries:
     identifiers: { slug: {{ $app | quote }} }
     attrs:
       name: {{ $app | title | quote }}
+      {{- if .Values.gateway.routes.apiOnly }}
+      # Establish the outpost session before entering a non-redirecting API.
+      meta_launch_url: {{ printf "%s/outpost.goauthentik.io/start?rd=%s" $origin (printf "%s/%s/api" $origin $app | urlquery) | quote }}
+      {{- else }}
       meta_launch_url: {{ printf "%s/%s/" $origin $app | quote }}
+      {{- end }}
   - model: authentik_policies.policybinding
     identifiers:
       target: !KeyOf {{ printf "%s-app" $app | quote }}
