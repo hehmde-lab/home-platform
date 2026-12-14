@@ -1,63 +1,30 @@
 # Application chart conventions
 
-`registryPullSecret.enabled: true` opts workloads and provisioning Jobs into the
-`ghcr-pull` Secret name; set `registryPullSecret.name` to change that convention.
-Kubernetes Secrets are namespace-local: separately create and rotate the named Secrets
-in the application and platform namespaces. The chart references names only and does
-not copy credentials. `imagePullSecrets` and `platform.imagePullSecrets` independently
-override the convention; use an explicit `[]` to disable it for either namespace, or
-leave the value null to inherit. With the convention disabled both defaults remain empty.
-When upgrading with reused Helm values, previously stored explicit lists, including
-`[]`, still override the convention; inspect effective release values and deliberately
-clear those overrides to inherit it.
+Use one app-owned `platform-values.yaml`. See the [chart guide](https://github.com/hehmde-lab/agent-team/blob/main/docs/home-platform/application-chart.md), [worked example](https://github.com/hehmde-lab/agent-team/blob/main/docs/home-platform/runbooks/application-onboarding.md) and [defaults](values.yaml). The chart creates no components until configured.
 
-The app-owned gateway mode generates registration and routes from this chart's values;
-it does not need a gateway transformer step. It requires staged platform-admin setup
-and a separate route activation. With `gateway.automaticReconciliation=true`, the
-platform-owned verifier checks Authentik import and reconciles the outpost; without
-it, administrators perform those checks manually.
-See `helm/home-platform/AUTHORIZATION.md` and the application gateway runbook for the
-one-slot limitation, migration prerequisites and security boundaries.
+## Names and defaults
 
-Applications may set `componentDefaults` for values shared by their components. The
-chart deep-merges each component over these defaults, including explicit zero values.
-`containerSecurityContext` supplies a common context unless a component overrides it.
-Set these explicitly; the chart does not infer application images or workload policies.
+`<app>` means `nameOverride` or the release name. Workload names always use `<release>-<component>`. Explicit component settings override `componentDefaults`, including zero replicas. A component security context takes precedence over `containerSecurityContext`.
 
-`infrastructure.useNameConventions: true` opts into the following defaults, using
-`nameOverride` or, if absent, the Helm release name as `<app>`:
+| Opt-in setting | Derived value |
+| --- | --- |
+| `imageRepositoryRoot` | `<root>/<app>/<component>` unless the component supplies a repository. Use a lowercase registry and optional namespace without a URL scheme. Publication also checks the authorized destination. |
+| `applicationConfig.enabled` | `<app>-platform-contract` unless `applicationConfig.name` is supplied. An unnamed `envFrom.configMapRef` selects this map. |
+| `infrastructure.useNameConventions` | Infrastructure name `<app>`, release namespace, Secret `<app>-platform-secret` and ServiceAccount `<app>-provisioner`. An unnamed `env[].valueFrom.secretKeyRef` selects the restricted Secret. |
+| Naming conventions with media enabled | Bucket `<app>-media` and a policy named after the effective bucket. Keep the quota explicit. |
 
-- infrastructure name `<app>` and namespace equal to the Helm release namespace;
-- restricted Secret `<app>-platform-secret` and provisioner `<app>-provisioner`;
-- media bucket `<app>-media` and policy with the bucket name, when media is enabled.
+Explicit names take precedence. Set the database name and username explicitly. Naming conventions do not enable either service. For each requested service choose a nonempty list of existing `clientComponents` or explicit `clientPodSelectors`. Verify actual network enforcement and restrict who can change labels.
 
-Explicit values override each default. Database name, username and media quota stay
-explicit; changing an identifier creates or targets different persistent resources,
-not a migration. Provisioning and access stay disabled unless explicitly enabled. When
-conventions are enabled, a component environment `secretKeyRef` without a name uses
-the restricted Secret; specify `name` to select another Secret. No secret values belong
-in chart values.
+`applicationConfig.mediaBucketKey` inserts the effective bucket into the chosen config key when media is enabled. Define that key only once. Avoid duplicate ConfigMap names and reserve `platform-bootstrap` for the operator.
 
-With `imageRepositoryRoot`, components without an explicit `image.repository` use
-`<root>/<app>/<component>`. The root is a lowercase registry and optional namespace,
-without a URL scheme. Explicit component repositories override it. The publishing
-workflow still requires each computed repository to match its authorized destination.
+## Registry access
 
-Enable `applicationConfig` to create `<app>-platform-contract` from its `data`; set
-`applicationConfig.name` to retain a different existing name. An unnamed component
-`envFrom.configMapRef` then references that ConfigMap. `mediaBucketKey` optionally
-inserts the actual effective media bucket into the chosen data key. It requires media
-to be enabled and rejects a duplicate key; override the bucket under infrastructure,
-not by adding a second value to the ConfigMap. Duplicate ConfigMap names fail.
+`registryPullSecret.enabled: true` selects `ghcr-pull` by default. Set `registryPullSecret.name` for another name. Create and rotate the Secret separately in the app and platform namespaces. Helm only references it.
 
-For either enabled service, specify either `clientPodSelectors` or `clientComponents`,
-not both. Each `clientComponents` entry must name an existing component and becomes a
-selector requiring both the application and component labels in the application
-namespace. Empty, missing or unknown client lists fail closed. Review Kubernetes RBAC,
-all additive NetworkPolicies and actual CNI enforcement before relying on these labels.
+`imagePullSecrets` for workloads and `platform.imagePullSecrets` for provisioning override the convention independently. A null value inherits, an explicit list replaces and `[]` disables inheritance. Check previously saved lists when upgrading with reused values.
 
-For an existing installation, compare rendered names, namespace, selectors, Secret
-references and persistent identities with the installed release before opting in.
-Do not rename databases, accounts, buckets, policies or Secrets as a side effect of
-simplifying values; supply explicit overrides for any nonconforming existing names.
-Rehearse Helm upgrades, ownership and rollback before applying.
+## Before changing an existing release
+
+Compare rendered names, selectors, Secret references and storage identities. Keep explicit overrides for existing names. Rehearse ownership transfers and rollback before applying changes.
+
+[Gateway registration](https://github.com/hehmde-lab/home-platform/blob/main/helm/home-platform/AUTHORIZATION.md) requires a protected platform slot and administrator access. Verify registration before activating routes. Keep credentials out of values.
