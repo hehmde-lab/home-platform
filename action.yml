@@ -1,7 +1,0 @@
-name: Select offline platform charts
-description: Expose the pinned provider checkout to application verification without cluster access
-runs:
-  using: composite
-  steps:
-    - shell: bash
-      run: echo "LAB_PLATFORM_ROOT=$GITHUB_ACTION_PATH" >> "$GITHUB_ENV"
