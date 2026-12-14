@@ -10,6 +10,7 @@ A Debian 13 host runs K3s. One platform release shares PostgreSQL, Silo object s
 | Cluster | K3s supplies cluster networking, DNS, Traefik and the Helm controller. The controller installs the Tailscale operator when requested by the platform release. |
 | `platform` namespace | PostgreSQL and Silo each have an internal Service and a retained local volume. Authentik uses its own PostgreSQL database, server, worker and embedded outpost for authentication. |
 | App namespace | Deployments, Services, runtime configuration and restricted credentials belong to one app. Its release can also create provisioning Jobs and access policies in `platform`. |
+| Atlas (optional) | A read-only [administrator view](platform-chart.md#atlas) of the Kubernetes resources in scope. One Helm release can install Atlas and its protected route on a prepared gateway. Without routing, the Atlas network policy denies ingress. The browser receives a topology graph. The service account and Kubernetes client stay inside the cluster. |
 
 The [platform chart](platform-chart.md) defaults to storage and data services with admission controls. The server setup script also enables the operator and Authentik bootstrap. **A fresh setup leaves gateway access disabled.** The operator must verify identity, isolation and app access before publishing routes.
 

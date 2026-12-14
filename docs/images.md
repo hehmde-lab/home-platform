@@ -1,6 +1,6 @@
 # Images and runtime dependencies
 
-The managed server uses upstream PostgreSQL, Silo and Authentik images. Home Platform builds two short-lived provisioning tools. App teams choose their workload images. See [CI/CD](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/ci-cd.md) for publication, permissions and scan reports.
+The managed server uses upstream PostgreSQL, Silo and Authentik images. Home Platform builds Atlas and two short-lived provisioning tools. App teams choose their workload images. See [CI/CD](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/ci-cd.md) for publication, permissions and scan reports.
 
 ## Implemented
 
@@ -13,10 +13,17 @@ The managed server uses upstream PostgreSQL, Silo and Authentik images. Home Pla
 | `busybox:1.37.0` | `silo.initImage` runs as root before Silo starts and changes ownership of the mounted directory. |
 | `ghcr.io/goauthentik/server:2026.8.5` pinned by digest | Authentik server, worker, bootstrap and reconciliation use this image. The application reconciliation hook pins it separately. Verify the two charts together. |
 | `ghcr.io/nginx/nginx-unprivileged:1.30.9-alpine` | The gateway's API error service handles authentication errors without sending an interactive login page to an API client. |
+| [Atlas](../atlas/Dockerfile) | The optional platform map runs as UID and GID 65532. Its Go 1.27.5 builder tests the module before cross-compiling a static server with embedded web assets. The runtime contains only that binary and uses the mounted Kubernetes CA for API requests. |
 | [mc](../images/mc/Dockerfile) | Silo provisioning uses `silo.clientImage` in the application chart. The Dockerfile builds the pinned S3 administration client from source and includes its AGPL license in the Debian slim runtime. |
 | [kubectl](../images/kubectl/Dockerfile) | `tooling.kubectlImage` combines kubectl 1.36.8 with BusyBox shell tools. It creates or checks the app Secret and reads credentials into the provisioning Jobs. |
 
 The K3s version selects the bundled Traefik controller. `tailscaleOperator.version` pins the separate operator chart. Review controller and proxy compatibility when changing either version.
+
+## Build Atlas
+
+From the repository root, run `docker build --platform linux/arm64 ./atlas` to test and build the production image locally. The pinned Go builder uses the stable patch available at introduction. Review Go security fixes and rerun the tests when updating it.
+
+The [platform image workflow](../.github/workflows/publish-platform-images.yml) rebuilds all three images on default-branch changes to `atlas/`, `images/` or the workflow itself, as well as weekly and on manual dispatch. Review the `trivy-atlas` artifact and use the digest from its `image.txt` for `ghcr.io/hehmde-lab/home-platform/atlas`. Keep the previous digest for rollback. Publication leaves the running cluster unchanged.
 
 ## Select and update a build
 

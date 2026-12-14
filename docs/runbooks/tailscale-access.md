@@ -72,6 +72,8 @@ sudo k3s kubectl -n platform get ingress platform-authentik-portal
 sudo k3s kubectl -n kube-system get ingress platform-tailscale-gateway
 ```
 
+Once the shared gateway checks pass, the [Atlas upgrade](../platform-chart.md#one-upgrade-on-a-prepared-gateway) can install the administrator map and its protected route together. Atlas does not change the shared publication switch.
+
 Check the assigned DNS name and certificate. Resolve any naming collision
 before sharing links. Verify member MFA and logout, nonmember denial,
 off-tailnet denial and rejection of client-supplied identity headers.

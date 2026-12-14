@@ -33,6 +33,48 @@ Managed setup prepares these namespace-local credentials. For direct Helm instal
 
 With automated identity bootstrap, the protected Job manages `platform-authentik` and `platform-authentik-reconciler` in `platform`. Keep PostgreSQL data and identity credentials recoverable together.
 
+## Atlas
+
+[Atlas](../atlas/README.md) is part of the platform chart. The defaults are `atlas.enabled: true`, `atlas.routing: auto` and an empty `atlas.image`. Until an operator supplies a [published ARM64 image pinned by digest](images.md), the default chart creates no Atlas resources. Keep the pin in your normal release values or pass it on the command line. No separate Atlas values file is needed.
+
+### One upgrade on a prepared gateway
+
+Use this path when the [private gateway checks](runbooks/tailscale-access.md) are complete and the existing platform release has managed Traefik isolation, Tailscale HTTPS and Authentik authorization configured. Confirm the outpost admits the platform administrator, the retained `platform-bootstrap` identity is correct and no other route claims `/atlas` or its subpaths. Every app on the hostname must be trusted because scripts on another path share its browser origin. Confirm the platform can pull the private image and follow the [upgrade precautions](#install-and-upgrade).
+
+Set `CHART_VERSION` to a reviewed version containing Atlas and `ATLAS_IMAGE` to the full image reference from the release, such as `ghcr.io/hehmde-lab/home-platform/atlas@sha256:<digest>`. With a connected administrator context and GHCR access, install Atlas and its protected route together.
+
+```sh
+helm upgrade home-platform oci://ghcr.io/hehmde-lab/home-platform/charts/home-platform \
+  -n platform --version "${CHART_VERSION:?set the reviewed chart version}" \
+  --reset-then-reuse-values --set atlas.enabled=true \
+  --set-string atlas.image="${ATLAS_IMAGE:?set the full digest-pinned image}" \
+  --set-string atlas.routing=enabled \
+  --wait --wait-for-jobs --timeout 25m
+kubectl -n platform rollout status deployment/platform-atlas
+```
+
+This preserves the gateway's publication setting. If the gateway is already published, open `https://<gateway-host>/atlas/`. To publish a previously verified gateway in that same upgrade, include `--set authorization.tailscale.publishIngress=true` in the Helm command. This publishes **all** configured gateway routes to the tailnet. Leave it false while other routes or gateway controls still need testing. Atlas never enables Tailscale Funnel.
+
+### Routing modes
+
+| `atlas.routing` | Behavior with a pinned image and Atlas enabled |
+| --- | --- |
+| `auto` | Install the protected route with a configured, isolated Tailscale HTTPS gateway. Otherwise keep Atlas internal. |
+| `enabled` | Require the protected route in this release. Missing prerequisites fail the Helm render. |
+| `disabled` | Keep Atlas running without the route, Authentik middleware or Traefik access to the Service. |
+
+On a fresh server, complete [identity and isolation verification](../helm/home-platform/AUTHORIZATION.md) before enabling external routing. Internal installation requires platform network policies and the administrator identity. With automated Authentik bootstrap, Atlas waits for the bootstrap Job in the same release to create the ConfigMap. A manual administrator subject must meet the [bootstrap requirements](#administrator-identity).
+
+### Discovery and access
+
+The default scope is `[platform]`. Add `kube-system` for Traefik and each desired application namespace. A Role in each selected namespace grants only `list` on Deployments, Services, Ingresses and NetworkPolicies. To automatically include every current and future namespace, explicitly set `atlas.namespaces: ["*"]`. This grants those same permissions cluster-wide. Deployment specifications can include sensitive inline configuration. Keep credentials in Secrets and prefer a narrow scope.
+
+Helm discovers the Kubernetes API Service and endpoint addresses for the egress policy. If discovery is unavailable, supply `atlas.apiEndpoints` as a list of `address` and `port` pairs covering the API Service and its backends. Update the release when these change.
+
+Open `/atlas/` through the gateway. Traefik uses priority `10000` for the exact path `/atlas` and prefix `/atlas/` so they take precedence over the portal and default application routes. Traefik clears the incoming UID and forwards the Authentik result. Atlas checks it against the pinned administrator subject. Keep the Service internal and restrict access to the trusted Traefik Pods. Other additive network policies, privileged host access and Kubernetes port forwarding can bypass that boundary. Restrict these capabilities to trusted operators.
+
+After deployment, verify that the administrator can open the map and both `/atlas/api/graph` and `/atlas/api/events`. Check that anonymous requests, an authenticated second user and a caller supplying an invented UID receive no graph or events. Confirm that a regular application Pod cannot reach the Service directly. Repeat after gateway or policy changes. To withdraw only the Atlas route, upgrade with `atlas.routing: disabled`. To remove Atlas and its discovery permissions, set `atlas.enabled: false` and reset `atlas.routing` to `auto` in the same upgrade.
+
 ## Render examples
 
 From the `home-platform` checkout, render the minimal default release without connecting to a cluster.

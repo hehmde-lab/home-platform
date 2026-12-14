@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - 'images/**'
+      - 'atlas/**'
       - '.github/workflows/publish-platform-images.yml'
   schedule:
     - cron: '17 3 * * 1'
@@ -25,9 +26,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - image: atlas
+            context: ./atlas
+            upstream: https://github.com/hehmde-lab/home-platform
           - image: mc
+            context: ./images/mc
             upstream: https://github.com/minio/mc
           - image: kubectl
+            context: ./images/kubectl
             upstream: https://github.com/kubernetes/kubernetes
     steps:
       - name: Check out source
@@ -52,7 +58,7 @@ jobs:
         id: build
         uses: docker/build-push-action@v6
         with:
-          context: ./images/${{ matrix.image }}
+          context: ${{ matrix.context }}
           platforms: linux/arm64
           pull: true
           no-cache: true

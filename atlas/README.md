@@ -1,0 +1,42 @@
+# Atlas
+
+Atlas serves a read-only architecture map at `/atlas/` and redirects `/atlas` there. Go embeds the HTML, CSS, JavaScript and SVG assets in one executable. The UI requires no frontend build, external requests, database or persistent volume.
+
+## Local preview
+
+Use Go 1.26 or later. From this directory run
+
+```sh
+go test ./...
+go vet ./...
+go run . -demo
+```
+
+Open [the demo](http://127.0.0.1:3000/atlas/). This mode binds only to IPv4 loopback and displays a labeled sample graph. It skips authentication and never reads cluster credentials. Keep it local.
+
+## Discovery
+
+In production the service uses the in-cluster service account through client-go. Every 30 seconds after the previous read finishes it lists the following resources in the authorized namespaces. A failed read invalidates the inventory and returns HTTP 503 until a complete refresh succeeds.
+
+| Source | Interpretation |
+| --- | --- |
+| Deployment | One node per namespace and Deployment name, with ready and desired replica counts. |
+| Application labels | Group by namespace, `app.kubernetes.io/instance` and `app.kubernetes.io/name`. Show `app.kubernetes.io/component` inside the group. Deployments without the full label set remain standalone. |
+| Ingress and Service | Follow the backend Service in the same namespace and match its selector against Deployment pod template labels. A class can represent a gateway without a visible Deployment. |
+| NetworkPolicy | Show explicit ingress or egress grants between selected pod templates. Match local peers and peers with an exact Kubernetes namespace name. |
+
+Each resource inspector shows the underlying rules, including multiple rules sharing one arrow. A route or grant cannot prove traffic, effective reachability or application health. Replica counts come from Deployment status. The graph omits standalone Pods, StatefulSets, selectorless Services, wildcard peers, IP blocks and unresolved targets. A Tailscale ingress appears when the corresponding Ingress and its Traefik backend are visible. The identity portal and its policies can appear separately from the application's routes. Atlas does not inspect middleware definitions.
+
+## Deploy
+
+Use the [platform chart instructions](../docs/platform-chart.md#atlas). A pinned image activates Atlas by default. On a prepared gateway the same Helm upgrade can install Atlas and its protected route. Use `atlas.routing: disabled` for an internal deployment. Choose existing namespaces or explicitly grant cluster-wide discovery for future namespaces. The Helm chart sets `ATLAS_NAMESPACES` and supplies `ATLAS_ADMIN_UID` from the retained bootstrap identity. The service listens on port 8080. Only the non-sensitive `GET /healthz` endpoint skips the UID check.
+
+Traefik must remove caller-supplied identity and copy the Authentik response UID on the isolated route. The UID header alone is not a credential. Never expose the Service directly. All applications sharing the hostname must be trusted because they share a browser origin. Atlas relies on a working outpost and the administrator being admitted by its provider. It does not provision another provider or occupy another application registration slot.
+
+The browser reads `GET /atlas/api/graph` and subscribes to `GET /atlas/api/events` for refresh notifications. The stream reconnects every minute to repeat gateway authorization. The graph omits raw Kubernetes objects, environment variables and credentials. Do not put secrets in names or route paths.
+
+For a local ARM64 image build run `docker build --platform linux/arm64 -t atlas:local .`. The production workflow builds from this directory. Follow [image selection](../docs/images.md) before enabling the chart.
+
+## Icons
+
+The Authentik, PostgreSQL, Tailscale and Traefik marks come from [Dashboard Icons](https://github.com/homarr-labs/dashboard-icons/tree/main/svg). Product marks belong to their respective owners.

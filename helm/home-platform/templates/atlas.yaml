@@ -1,0 +1,202 @@
+{{- $atlas := .Values.atlas }}
+{{- if not (kindIs "bool" $atlas.enabled) }}{{ fail "atlas.enabled must be a boolean" }}{{ end }}
+{{- if not (has $atlas.routing (list "auto" "enabled" "disabled")) }}{{ fail "atlas.routing must be auto, enabled or disabled" }}{{ end }}
+{{- if not (kindIs "string" $atlas.image) }}{{ fail "atlas.image must be a string" }}{{ end }}
+{{- $install := and $atlas.enabled (ne $atlas.image "") }}
+{{- if and (eq $atlas.routing "enabled") (not $install) }}
+{{- fail "atlas.routing=enabled requires atlas.enabled=true and atlas.image" }}
+{{- end }}
+{{- if $install }}
+{{- $a := .Values.authorization }}
+{{- $ts := $a.tailscale }}
+{{- $id := .Values.identity.authentik }}
+{{- $net := .Values.networkPolicy }}
+{{- range $flag := list $a.enabled $a.applicationOwnedGateway $a.applicationOwnedGatewayMigrationAcknowledged
+      $ts.enabled $ts.httpsIngress $ts.isolationManaged $ts.isolationAcknowledged $ts.publishIngress
+      $net.enabled $net.defaultDenyIngress $id.enabled $id.policyConfigured $id.bootstrap.automated }}
+{{- if not (kindIs "bool" $flag) }}{{ fail "Atlas requires boolean gateway, identity and network policy flags" }}{{ end }}
+{{- end }}
+{{- if not (and (eq .Release.Namespace "platform") (eq .Values.platform.namespace.name "platform") $net.enabled $net.defaultDenyIngress) }}
+{{- fail "Atlas requires platform namespace and default deny ingress network policies" }}
+{{- end }}
+{{- if not (or .Values.platformBootstrap.administratorSubject (and $id.enabled $id.bootstrap.automated)) }}
+{{- fail "Atlas requires a protected administrator subject or automated Authentik bootstrap" }}
+{{- end }}
+{{- $gateway := and $a.enabled $ts.enabled $ts.httpsIngress $ts.isolationManaged $ts.isolationAcknowledged }}
+{{- if and (eq $atlas.routing "enabled") (not $gateway) }}
+{{- fail "Atlas routing requires the managed isolated Tailscale HTTPS gateway" }}
+{{- end }}
+{{- $route := and (ne $atlas.routing "disabled") $gateway }}
+{{- if $route }}
+{{- include "authorization.validatePlatform" . }}
+{{- if ne (index $ts.traefikSelector "app.kubernetes.io/name" | default "") "traefik" }}
+{{- fail "Atlas requires the K3s Traefik selector" }}
+{{- end }}
+{{- end }}
+{{- if not (regexMatch "^ghcr[.]io/hehmde-lab/home-platform/atlas@sha256:[a-f0-9]{64}$" $atlas.image) }}
+{{- fail "atlas.image requires the published Atlas image pinned by digest" }}
+{{- end }}
+{{- if not (and (kindIs "slice" $atlas.namespaces) $atlas.namespaces) }}
+{{- fail "atlas.namespaces must be a nonempty list" }}
+{{- end }}
+{{- $namespaces := uniq $atlas.namespaces }}
+{{- $global := has "*" $namespaces }}
+{{- if and $global (ne (len $namespaces) 1) }}{{ fail "Atlas wildcard must be the only namespace" }}{{ end }}
+{{- $prefix := ternary "Cluster" "" $global }}
+{{- $api := $atlas.apiEndpoints | default list }}
+{{- if not $api }}
+{{- $service := lookup "v1" "Service" "default" "kubernetes" }}
+{{- $endpoints := lookup "v1" "Endpoints" "default" "kubernetes" }}
+{{- if or (not $service) (not $endpoints) }}{{ fail "Atlas requires Kubernetes API endpoint discovery or explicit atlas.apiEndpoints" }}{{ end }}
+{{- range $service.spec.ports }}
+{{- $api = append $api (dict "address" $service.spec.clusterIP "port" .port) }}
+{{- end }}
+{{- range $endpoints.subsets }}
+{{- $subset := . }}
+{{- range .addresses }}
+{{- $address := .ip }}
+{{- range $subset.ports }}
+{{- $api = append $api (dict "address" $address "port" .port) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if not $api }}{{ fail "Atlas needs at least one Kubernetes API endpoint" }}{{ end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: platform-atlas, namespace: platform }
+automountServiceAccountToken: false
+{{- range $ns := $namespaces }}
+{{- $metadata := dict "name" "platform-atlas" }}
+{{- if not $global }}
+{{- $_ := set $metadata "namespace" $ns }}
+{{- if or (gt (len $ns) 63) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $ns)) }}
+{{- fail "invalid Atlas namespace" }}
+{{- end }}
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: {{ $prefix }}Role
+metadata: {{ toJson $metadata }}
+rules:
+  - { apiGroups: [""], resources: [services], verbs: [list] }
+  - { apiGroups: [apps], resources: [deployments], verbs: [list] }
+  - { apiGroups: [networking.k8s.io], resources: [ingresses, networkpolicies], verbs: [list] }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: {{ $prefix }}RoleBinding
+metadata: {{ toJson $metadata }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: {{ $prefix }}Role, name: platform-atlas }
+subjects: [{ kind: ServiceAccount, name: platform-atlas, namespace: platform }]
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: platform-atlas, namespace: platform }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: platform-atlas } }
+  template:
+    metadata: { labels: { app: platform-atlas } }
+    spec:
+      serviceAccountName: platform-atlas
+      automountServiceAccountToken: true
+      {{- with .Values.platform.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: atlas
+          image: {{ $atlas.image | quote }}
+          ports: [{ name: http, containerPort: 8080 }]
+          env:
+            - name: ATLAS_NAMESPACES
+              value: {{ join "," $namespaces | quote }}
+            - name: ATLAS_ADMIN_UID
+              valueFrom:
+                configMapKeyRef: { name: platform-bootstrap, key: administratorSubject }
+          readinessProbe: { httpGet: { path: /healthz, port: http } }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: platform-atlas, namespace: platform }
+spec:
+  type: ClusterIP
+  selector: { app: platform-atlas }
+  ports: [{ name: http, port: 8080, targetPort: http }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: platform-atlas, namespace: platform }
+spec:
+  podSelector: { matchLabels: { app: platform-atlas } }
+  policyTypes: [Ingress, Egress]
+  {{- if $route }}
+  ingress:
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+          podSelector:
+            matchLabels: {{- toYaml $ts.traefikSelector | nindent 14 }}
+      ports: [{ protocol: TCP, port: 8080 }]
+  {{- else }}
+  ingress: []
+  {{- end }}
+  egress:
+    {{- range $api }}
+    {{- $ip := required "Atlas API address is required" .address }}
+    - to: [{ ipBlock: { cidr: {{ printf "%s/%s" $ip (ternary "128" "32" (contains ":" $ip)) | quote }} } }]
+      ports: [{ protocol: TCP, port: {{ required "Atlas API port is required" .port | int }} }]
+    {{- end }}
+{{- if $route }}
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata: { name: atlas-clear-uid, namespace: platform }
+spec:
+  headers:
+    customRequestHeaders:
+      X-Authentik-Uid: ""
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata: { name: atlas-auth, namespace: platform }
+spec:
+  forwardAuth:
+    address: http://platform-authentik.platform.svc.cluster.local:9000/outpost.goauthentik.io/auth/traefik
+    trustForwardHeader: true
+    maxResponseBodySize: 8192
+    authResponseHeaders: [X-Authentik-Uid]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: platform-atlas
+  namespace: platform
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: web
+    traefik.ingress.kubernetes.io/router.priority: "10000"
+    traefik.ingress.kubernetes.io/router.middlewares: platform-platform-external-https@kubernetescrd,platform-atlas-clear-uid@kubernetescrd,platform-atlas-auth@kubernetescrd
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: {{ $a.domain | quote }}
+      http:
+        paths:
+          - path: /atlas
+            pathType: Exact
+            backend: { service: { name: platform-atlas, port: { number: 8080 } } }
+          - path: /atlas/
+            pathType: Prefix
+            backend: { service: { name: platform-atlas, port: { number: 8080 } } }
+{{- end }}
+{{- end }}

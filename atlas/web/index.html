@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Atlas · Home Platform</title>
+  <link rel="icon" href="/atlas/mark.svg" />
+  <link rel="stylesheet" href="/atlas/style.css" />
+  <script defer src="/atlas/app.js"></script>
+  <header>
+    <svg width="34" height="36" viewBox="0 0 34 36" fill="#1e2b44">
+      <path d="M17 1 34 10 17 19 0 10Z" />
+      <path d="m0 18 5-2.7 12 6.4 12-6.4 5 2.7-17 9Z" fill="#537ce9" />
+      <path d="m0 26 5-2.7 12 6.4 12-6.4 5 2.7-17 9Z" />
+    </svg>
+    <strong>Atlas</strong><i class="divider"></i>
+    <div class="row muted"><span data-icon="server"></span> Home Platform</div>
+    <span class="push" id="status" role="status">Connecting…</span
+    ><button id="search" aria-label="Search resources">
+      <span data-icon="search"></span><span>Search resources</span><kbd>⌘ K</kbd>
+    </button>
+    <button id="about" class="plain" aria-label="About this architecture" data-icon="info"></button>
+  </header>
+  <main>
+    <section class="tools">
+      <div>
+        <h1>Architecture</h1>
+        <div class="meta" id="meta"></div>
+      </div>
+      <div class="group">
+        <button id="mapButton" aria-label="Map" class="active">
+          <i data-icon="map"></i><span class="desktop">Map</span>
+        </button>
+        <button id="listButton" aria-label="List">
+          <i data-icon="list"></i><span class="desktop">List</span>
+        </button>
+      </div>
+    </section>
+    <p id="notice" hidden></p>
+    <div id="viewport"><div id="world"></div></div>
+    <div id="list" hidden></div>
+    <section class="bar">
+      <div class="legend" id="legend"></div>
+      <div class="group" id="zoom">
+        <button id="minus" aria-label="Zoom out" data-icon="minus"></button
+        ><button id="percent" title="Reset zoom">100%</button
+        ><button id="plus" aria-label="Zoom in" data-icon="plus"></button> <i class="divider"></i
+        ><button id="fit" aria-label="Fit map" data-icon="fit"></button>
+      </div>
+    </section>
+  </main>
+  <dialog id="panel">
+    <div class="row">
+      <h2 id="title"></h2>
+      <button aria-label="Close" class="plain push" id="close" data-icon="close"></button>
+    </div>
+    <div id="content"></div>
+  </dialog>
+</html>

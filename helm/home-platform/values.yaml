@@ -195,3 +195,15 @@ authorization:
     traefikWebPort: 80
   apiErrors:
     image: ghcr.io/nginx/nginx-unprivileged:1.30.9-alpine
+
+# Administrator-only topology viewer. An empty image creates no resources.
+atlas:
+  enabled: true
+  # auto follows the isolated gateway, enabled requires it, disabled denies ingress.
+  routing: auto
+  # Pin ghcr.io/hehmde-lab/home-platform/atlas by digest to install.
+  image: ""
+  # Set to ["*"] only to opt into cluster-wide discovery, including future namespaces.
+  namespaces: [platform]
+  # Discover Kubernetes Service and endpoint addresses when omitted.
+  apiEndpoints: []
