@@ -199,12 +199,17 @@ json.dump({"apiVersion":"v1", "kind":"Secret", "metadata":{"name":"ghcr-pull", "
     return 1
   fi
 }
+valid_registry_credentials() {
+  # Character ranges must use byte ordering regardless of the operator's locale.
+  local LC_ALL=C
+  [[ $registry_user =~ ^[a-zA-Z0-9-]+$ && ${#registry_user} -le 39 && $registry_token =~ ^[!-~]+$ && ${#registry_token} -le 2048 ]]
+}
 if $need_registry; then
   read -r -p 'GHCR username for image pulls: ' registry_user
   unset registry_token
-  read -r -s -p 'GHCR token with package read access (input hidden): ' registry_token
+  read -r -s -p 'GHCR classic PAT with read:packages (input hidden): ' registry_token
   echo
-  [[ $registry_user =~ ^[a-zA-Z0-9-]+$ && ${#registry_user} -le 39 && $registry_token =~ ^[!-~]+$ && ${#registry_token} -le 2048 ]] || {
+  valid_registry_credentials || {
     unset registry_token; echo 'A valid GHCR username and token are required.' >&2; exit 1;
   }
   if secret_state platform ghcr-pull .dockerconfigjson kubernetes.io/dockerconfigjson; then :

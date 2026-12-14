@@ -24,8 +24,9 @@ require authorization. The GitHub token is separate from the Tailscale token use
 experimental authentik using Helm, while leaving the authorization gateway disabled.
 
 Setup checks `platform/ghcr-pull` and `platform/platform-authentik-reconciler`. If the
-platform pull Secret is missing, it prompts separately for a GHCR username and package
-read token and creates a namespace-local registry Secret. The protected Authentik
+platform pull Secret is missing, it prompts separately for a GHCR username and classic
+personal access token with `read:packages` and creates a namespace-local registry Secret.
+The GitHub account also needs read access to the private packages. The protected Authentik
 bootstrap Job provisions a scoped non-superuser reconciler account, API token and its
 platform Secret. It rejects foreign, inconsistent or overprivileged existing identities
 and never replaces a Secret; see [AUTHORIZATION.md](helm/home-platform/AUTHORIZATION.md)

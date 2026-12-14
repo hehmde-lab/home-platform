@@ -145,6 +145,17 @@ class SetupOciTests(unittest.TestCase):
         self.assertIn('wrong type or is missing', result.stderr)
         self.assertNotIn('helm upgrade', trace)
 
+    def test_registry_validation_uses_byte_order_under_non_c_locale(self):
+        self.auth.touch()
+        result, trace = self.run_setup(input_text='heh-mde\ngithub_pat_Abc123\n', TEST_EXISTING='1',
+                                       TEST_IDENTITY_ENABLED='true', TEST_IDENTITY_ORIGIN='https://platform.example.ts.net',
+                                       TEST_MISSING_PULL='1', LC_ALL='en_GB.UTF-8')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        payload = json.loads((self.root / 'payloads').read_text().splitlines()[0])
+        config = json.loads(payload['stringData']['.dockerconfigjson'])
+        self.assertEqual(base64.b64decode(config['auths']['ghcr.io']['auth']), b'heh-mde:github_pat_Abc123')
+        self.assertNotIn('github_pat_Abc123', trace + result.stdout + result.stderr)
+
     def test_missing_reconciler_is_provisioned_by_bootstrap_without_prompt(self):
         self.auth.touch()
         result, trace = self.run_setup(input_text='', TEST_EXISTING='1',
