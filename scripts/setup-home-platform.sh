@@ -220,10 +220,8 @@ fi
 # A missing directory is safe to create only before PostgreSQL has a volume.
 [[ ! -L /var/lib/platform && ! -L /var/lib/platform/postgres ]] || { echo 'Unsafe PostgreSQL data path.' >&2; exit 1; }
 if [[ ! -d /var/lib/platform/postgres ]]; then
-  for resource in pv/platform-postgres-data; do
-    existing=$(kubectl get "$resource" --ignore-not-found -o name)
-    [[ -z $existing ]] || { echo 'PostgreSQL volume exists but its data directory is missing; recover it first.' >&2; exit 1; }
-  done
+  existing=$(kubectl get pv/platform-postgres-data --ignore-not-found -o name)
+  [[ -z $existing ]] || { echo 'PostgreSQL volume exists but its data directory is missing; recover it first.' >&2; exit 1; }
   existing=$(kubectl -n platform get pvc/platform-postgres-data --ignore-not-found -o name)
   [[ -z $existing ]] || { echo 'PostgreSQL claim exists but its data directory is missing; recover it first.' >&2; exit 1; }
   install -d -m 0700 -o 999 -g 999 /var/lib/platform/postgres

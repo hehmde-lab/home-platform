@@ -15,6 +15,8 @@ Start with the [architecture](docs/architecture.md) and the [platform contract](
 | [images](images/) and [workflows](.github/workflows/) | Build provisioning tools, package charts and publish application images |
 | [tests](tests/) | Chart, script, identity and publication checks |
 
+Run `lab verify` from the repository root with the [shared runner and pinned clients](https://github.com/hehmde-lab/agent-team/blob/main/docs/engineering/verification.md). The tests need loopback sockets for a disposable Kubernetes API. No live cluster is required.
+
 ## Install and operate
 
 Use a trusted checkout, persistent storage, root access and credentials for private GHCR packages and Tailscale. The initializer accepts ARM64 and AMD64. Published helper and application images target **Linux ARM64**. Verify all image manifests before choosing another architecture.

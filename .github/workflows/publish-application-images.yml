@@ -225,8 +225,8 @@ jobs:
           RELEASE: run-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail
-          while IFS=$'\t' read -r repository digest; do
-            docker buildx imagetools create --tag "$repository:$RELEASE" --tag "$repository:latest" "$repository@$digest"
+          while IFS=$'\t' read -r component_image digest; do
+            docker buildx imagetools create --tag "$component_image:$RELEASE" --tag "$component_image:latest" "$component_image@$digest"
           done < <(jq -r '.components[] | [.repository, .digest] | @tsv' release.json)
           image="ghcr.io/${REPOSITORY,,}/release"
           printf 'FROM scratch\nCOPY release.json /release.json\n' > Dockerfile.release

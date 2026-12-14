@@ -17,3 +17,7 @@ local-storage/
 *.iml
 .DS_Store
 Thumbs.db
+
+# Verification caches
+__pycache__/
+.ruff_cache/
