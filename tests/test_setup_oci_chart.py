@@ -83,7 +83,7 @@ class SetupOciTests(unittest.TestCase):
           else echo 'kubernetes.io/dockerconfigjson present'; fi
         fi
         if [[ $* == *'get secret platform-authentik-reconciler'* && ! ( ${TEST_MISSING_RECON:-} && ! -f $AUTH_FILE.recon ) ]]; then
-          if [[ ${TEST_BAD_RECON:-} || ( ${TEST_CHANGE_RECON:-} && -f $AUTH_FILE.paused ) ]]; then echo 'Opaque '; else echo 'Opaque present'; fi
+          if [[ ${TEST_BAD_RECON:-} || ( ${TEST_CHANGE_RECON:-} && -f $AUTH_FILE.gateway_checked ) ]]; then echo 'Opaque '; else echo 'Opaque present'; fi
         fi
         if [[ $* == 'create -f -' ]]; then
           payload=$(cat)
@@ -123,8 +123,8 @@ class SetupOciTests(unittest.TestCase):
         self.stub("k3s", "exit 0")
         self.stub("install", 'mkdir -p "${@: -1}"')
         (self.root / "scripts/k3s-encryption-check.sh").write_text(
-            'require_k3s_secretbox() { [[ ! -f $AUTH_FILE.gateway ]] || touch "$AUTH_FILE.paused"; '
-            "[[ -z ${TEST_CHANGE_ENCRYPTION:-} || ! -f $AUTH_FILE.paused ]]; }\n"
+            'require_k3s_secretbox() { [[ ! -f $AUTH_FILE.gateway ]] || touch "$AUTH_FILE.gateway_checked"; '
+            "[[ -z ${TEST_CHANGE_ENCRYPTION:-} || ! -f $AUTH_FILE.gateway_checked ]]; }\n"
         )
         (self.root / "scripts/init-server.sh").write_text(
             'echo "init-server $*" >> "$TRACE"\n'
@@ -176,15 +176,21 @@ class SetupOciTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(trace, "")
 
-    def test_guided_stages_share_one_ghcr_version_and_refresh_state(self):
+    def test_full_run_without_terminal_shares_one_ghcr_version_and_refreshes_state(
+        self,
+    ):
         result, trace = self.existing_gateway(
             isolated=False,
-            guided=True,
-            input_text="VERIFIED\n" * 3,
+            full_setup=True,
+            input_text="",
+            TEST_NONINTERACTIVE="1",
             TEST_ISOLATED=json.dumps(self.gateway_values()),
             TEST_ACTIVE=json.dumps(self.gateway_values(enabled=True)),
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("VERIFIED", result.stdout + result.stderr)
+        self.assertIn("--platform-only", result.stderr)
+        self.assertIn("publish ingress to the tailnet", result.stderr)
         self.assertEqual(trace.count("init-server "), 1)
         self.assertEqual(trace.count("helm show chart "), 1)
         self.assertEqual(trace.count("helm show values "), 1)
@@ -204,7 +210,7 @@ class SetupOciTests(unittest.TestCase):
         self.assertIn("publishIngress=true", upgrades[3])
         self.assertEqual(trace.count("gateway approval"), 1)
 
-    def test_fresh_guided_run_installs_operator_guard_and_slots_before_gateway(self):
+    def test_fresh_full_run_installs_operator_guard_and_slots_before_gateway(self):
         def values(**options):
             state = self.gateway_values(**options)
             state["identity"]["authentik"]["baseUrl"] = (
@@ -214,8 +220,8 @@ class SetupOciTests(unittest.TestCase):
 
         self.auth.touch()
         result, trace = self.run_setup(
-            guided=True,
-            input_text="VERIFIED\n" * 3,
+            full_setup=True,
+            input_text="",
             TEST_VALUES=values(isolated=False),
             TEST_ISOLATED=values(),
             TEST_ACTIVE=values(enabled=True),
@@ -240,38 +246,37 @@ class SetupOciTests(unittest.TestCase):
         self.assertIn("applicationRegistrationSlotEnabled=true", upgrades[2])
         self.assertIn("publishIngress=true", upgrades[-1])
 
-    def test_guided_flow_stops_at_each_unconfirmed_gate(self):
-        for confirmed in range(3):
-            with self.subTest(confirmed=confirmed):
-                self.trace.unlink(missing_ok=True)
-                result, trace = self.existing_gateway(
-                    isolated=False,
-                    guided=True,
-                    input_text="VERIFIED\n" * confirmed + "NO\n",
-                    TEST_ISOLATED=json.dumps(self.gateway_values()),
-                    TEST_ACTIVE=json.dumps(self.gateway_values(enabled=True)),
-                )
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("Verification not confirmed", result.stderr)
-                self.assertEqual(trace.count("helm upgrade"), confirmed + 1)
-                self.assertNotIn("publishIngress=true", trace)
-                self.assertNotIn("gateway approval", trace)
-
-    def test_guided_flow_requires_terminal_before_init(self):
-        result, trace = self.run_setup(guided=True, TEST_NONINTERACTIVE="1")
+    def test_full_setup_stops_if_isolation_was_not_applied(self):
+        result, trace = self.existing_gateway(
+            isolated=False,
+            full_setup=True,
+            input_text="",
+            TEST_ISOLATED=json.dumps(self.gateway_values(isolated=False)),
+        )
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(trace, "")
+        self.assertIn("--prepare-isolation", result.stderr)
+        self.assertNotIn("authorization.enabled=true", trace)
+        self.assertNotIn("publishIngress=true", trace)
+        self.assertNotIn("gateway approval", trace)
 
-    def test_guided_flow_rechecks_security_before_publication(self):
+    def test_full_setup_still_requires_missing_credentials(self):
+        result, trace = self.run_setup(
+            full_setup=True, input_text="", TEST_NONINTERACTIVE="1"
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("terminal is required for GitHub Packages login", result.stderr)
+        self.assertNotIn("helm upgrade", trace)
+
+    def test_full_run_rechecks_security_before_publication(self):
         for change in ("TEST_CHANGE_RECON", "TEST_CHANGE_ENCRYPTION"):
             with self.subTest(change=change):
                 self.trace.unlink(missing_ok=True)
-                for suffix in ("paused", "gateway", "isolated"):
+                for suffix in ("gateway_checked", "gateway", "isolated"):
                     self.auth.with_suffix("." + suffix).unlink(missing_ok=True)
                 result, trace = self.existing_gateway(
                     isolated=False,
-                    guided=True,
-                    input_text="VERIFIED\n" * 3,
+                    full_setup=True,
+                    input_text="",
                     TEST_ISOLATED=json.dumps(self.gateway_values()),
                     TEST_ACTIVE=json.dumps(self.gateway_values(enabled=True)),
                     **{change: "1"},
@@ -310,7 +315,7 @@ class SetupOciTests(unittest.TestCase):
         path.chmod(0o755)
 
     def run_setup(
-        self, args=(), input_text="tester\ntest-token\n", guided=False, **extra
+        self, args=(), input_text="tester\ntest-token\n", full_setup=False, **extra
     ):
         env = dict(
             os.environ,
@@ -322,7 +327,7 @@ class SetupOciTests(unittest.TestCase):
             **extra,
         )
         if (
-            not guided
+            not full_setup
             and not args
             and not any(
                 key.startswith("HOME_PLATFORM_") and key != "HOME_PLATFORM_GATEWAY_NAME"
@@ -884,13 +889,13 @@ class SetupOciTests(unittest.TestCase):
         self.assertIn("Expected a boolean", result.stderr)
         self.assertNotIn("helm upgrade", trace)
 
-    def test_guided_flow_stops_when_identity_changes_during_confirmation(self):
+    def test_full_run_stops_when_identity_changes_between_stages(self):
         changed = self.gateway_values()
         changed["identity"]["authentik"]["baseUrl"] = "https://platform.changed.ts.net"
         result, trace = self.existing_gateway(
             isolated=False,
-            guided=True,
-            input_text="VERIFIED\n" * 3,
+            full_setup=True,
+            input_text="",
             TEST_ISOLATED=json.dumps(changed),
         )
         self.assertNotEqual(result.returncode, 0)

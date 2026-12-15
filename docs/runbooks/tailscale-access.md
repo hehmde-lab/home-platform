@@ -29,7 +29,9 @@ connections before narrowing any rules and preserve administrator access.
 
 ## Managed setup
 
-Guided `scripts/setup-home-platform.sh` runs these stages in sequence and pauses for the operator to complete and confirm each check. A terminal is required. Each confirmation rechecks the managed release and its identity before proceeding with the selected GHCR chart version. A rejected confirmation stops setup and leaves completed stages in place.
+Running `scripts/setup-home-platform.sh` without a stage flag performs all three stages below **without confirmation**, including publication to the tailnet. Only missing inputs such as credentials or a new gateway name require a terminal. Each stage rechecks K3s encryption, registry and reconciler Secrets, the managed release and its identity. A failed check stops the run and leaves completed stages in place.
+
+Full setup sets the chart acknowledgements for isolation, identity policy and gateway ownership. It cannot test LAN reachability, MFA, account recovery or tailnet access for you. To check those before publication, start with `--platform-only` and run the stages separately.
 
 For a platform upgrade without advancing these stages, use `--platform-only`. For recovery or individual stages, choose one stage per invocation after completing the corresponding checks below. Each invocation resolves the published chart again. A rerun preserves existing publication until explicitly changed.
 

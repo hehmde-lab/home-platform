@@ -4,7 +4,7 @@ Start here for a fresh single-node installation. Copy the complete
 [scripts directory](../../scripts)
 from a trusted Home Platform checkout. Run the commands **on the server**
 from the directory containing `scripts/`. The setup script prepares the host and
-installs the shared services, then guides the operator through gateway checks.
+installs the shared services and, by default, publishes the private gateway.
 
 ## 1. Check the host and access
 
@@ -43,9 +43,11 @@ these credentials available for hidden prompts in a private terminal.
 ## 2. Install the platform
 
 Choose an unused lowercase DNS label for the shared gateway. Omit `--gateway-name`
-to enter it when prompted. Guided setup
-requires a terminal and stops at each verification gate until the operator
-confirms the checks described in [private access](tailscale-access.md).
+to enter it when prompted. **The default command isolates Traefik and publishes
+the gateway to the tailnet without stopping for confirmation.** This can interrupt
+LAN access. Review [private access](tailscale-access.md) before running it.
+Use `--platform-only` and the individual stage commands if you need to test
+isolation, MFA or recovery before publication.
 
 ```bash
 sudo bash scripts/setup-home-platform.sh --gateway-name platform-gateway
@@ -91,8 +93,8 @@ directories exist. Setup does not delete the cluster or its data.
    and scoped reconciler credentials. Setup waits for Jobs and rollouts.
    The configured HTTPS origin is reserved for the gateway. A fresh setup
    installs the registration guard, then mounts the protected blueprint files.
-   Guided setup continues through the [private access checks](tailscale-access.md)
-   and publishes the gateway only after the operator confirms each gate.
+   Full setup advances through the [gateway stages](tailscale-access.md#managed-setup)
+   automatically. Verify the resulting access, DNS and TLS before onboarding applications.
 
 ## 3. Verify the result
 

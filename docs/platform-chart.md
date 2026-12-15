@@ -114,7 +114,7 @@ Check the paths, image pins, Secret references, admission rules and egress desti
 
 ## Install and upgrade
 
-1. Follow [Debian setup](runbooks/debian-bootstrap.md) to prepare encrypted K3s, storage, registry access and Tailscale. On the initialized server, run `sudo bash scripts/setup-home-platform.sh`. It selects the latest published private OCI chart, validates the version and source commit, and uses that version throughout setup.
+1. Follow [Debian setup](runbooks/debian-bootstrap.md) to prepare encrypted K3s, storage, registry access and Tailscale. Running `sudo bash scripts/setup-home-platform.sh` proceeds through [gateway publication](runbooks/tailscale-access.md#managed-setup) without prompting for confirmation. Use `--platform-only` to perform the gateway stages separately. Setup selects the latest published private OCI chart, validates the version and source commit, and uses that version throughout the run.
 2. On first installation the script deploys the data services and operator, discovers the tailnet domain and upgrades the release with Authentik bootstrap. It waits for Jobs and checks server, worker and operator rollouts. Verify bound claims and [administrator identity](#administrator-identity) before onboarding.
 3. For a managed upgrade, review the target chart against the installed manifest and values. Verify [backups](runbooks/backup-restore.md), rehearse recovery and schedule downtime. Use `sudo bash scripts/setup-home-platform.sh --platform-only` to preserve the current gateway stage. Setup merges saved values over new defaults and preserves the existing identity origin.
 

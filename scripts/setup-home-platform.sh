@@ -32,7 +32,7 @@ parse_arguments() {
   gateway_name=${HOME_PLATFORM_GATEWAY_NAME:-}
   migration_ready=${HOME_PLATFORM_SHARED_PROVIDER_MIGRATION_READY:-false}
   stage=
-  # Explicit false values historically selected a non-guided platform upgrade.
+  # Explicit false values historically selected a platform-only upgrade.
   local manual=false
   for key in HOME_PLATFORM_PREPARE_ISOLATION HOME_PLATFORM_GATEWAY_READY HOME_PLATFORM_PUBLISH_INGRESS HOME_PLATFORM_SHARED_PROVIDER_MIGRATION_READY; do
     [[ -v $key ]] || continue
@@ -67,9 +67,8 @@ parse_arguments() {
   done
   [[ -z $gateway_name ]] || validate_gateway_name "$gateway_name"
   if [[ -z $stage ]]; then
-    if $manual; then stage=platform; else stage=guided; fi
+    if $manual; then stage=platform; else stage=full; fi
   fi
-  [[ $stage != guided ]] || [[ -t 0 ]] || fail 'A terminal is required for guided setup and verification.'
 }
 
 initialize_host() {
@@ -294,12 +293,10 @@ apply_stage() {
   verify_platform
 }
 
-confirmed_stage() {
-  local requested=$1 answer
+advance_stage() {
+  local requested=$1
   printf '%s\n' "$2"
-  read -r -p 'Type VERIFIED to continue: ' answer
-  [[ $answer == VERIFIED ]] || fail 'Verification not confirmed; setup stopped.'
-  # Operator checks may take time. Never advance with stale security prerequisites.
+  # Recheck the live prerequisites after each Helm upgrade.
   require_k3s_secretbox
   secret_state platform ghcr-pull .dockerconfigjson kubernetes.io/dockerconfigjson ||
     fail 'Registry Secret missing or invalid; inspect the platform before continuing.'
@@ -307,13 +304,16 @@ confirmed_stage() {
     fail 'Reconciler Secret missing or invalid; inspect the platform before continuing.'
   inspect_installation "$requested"
   [[ $upgrading == true && ${state[origin]} == "$authentik_origin" ]] ||
-    fail 'Platform identity changed during guided setup; inspect the release and restart setup.'
+    fail 'Platform identity changed during full setup; inspect the release and restart setup.'
   apply_stage "$requested"
 }
 
 main() {
   [[ $EUID -eq 0 ]] || fail 'Run as root (sudo bash scripts/setup-home-platform.sh).'
   parse_arguments "$@"
+  if [[ $stage == full ]]; then
+    echo 'Full setup will isolate Traefik, enable the gateway and publish ingress to the tailnet without pausing. Use --platform-only to stop before these stages.' >&2
+  fi
   initialize_host
   check_platform_secrets
   resolve_platform_chart
@@ -323,10 +323,10 @@ main() {
   fi
   prepare_installation
   apply_stage "$stage"
-  if [[ $stage == guided ]]; then
-    confirmed_stage isolation 'Review the impact on LAN services and confirm it is safe to isolate Traefik (docs/runbooks/tailscale-access.md).'
-    confirmed_stage gateway 'Verify isolation, MFA, administrator recovery, existing workload protection and reconciler permissions (docs/runbooks/tailscale-access.md).'
-    confirmed_stage publish 'Test the portal and isolation, and verify the tailnet policy before publishing ingress (docs/runbooks/tailscale-access.md).'
+  if [[ $stage == full ]]; then
+    advance_stage isolation 'Preparing Traefik isolation.'
+    advance_stage gateway 'Enabling the shared gateway and Authentik reconciler.'
+    advance_stage publish 'Publishing ingress to the tailnet.'
     echo 'Verify the assigned gateway address, DNS and TLS before enabling application routes.'
   fi
   echo 'Platform and Tailscale operator deployments rolled out; verify the operator node in the Tailscale console.'
