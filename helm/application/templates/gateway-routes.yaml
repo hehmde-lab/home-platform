@@ -1,19 +1,21 @@
-{{- define "application.gatewayApi" -}}
-{{- $api := required "gateway.routes.api is required" .Values.gateway.routes.api }}
-{{- $apiName := required "gateway.routes.api.component is required" $api.component }}
-{{- if not (hasKey .Values.components $apiName) }}{{ fail "gateway API component must exist" }}{{ end }}
-{{- $apiComp := mustMergeOverwrite (deepCopy .Values.componentDefaults) (deepCopy (index .Values.components $apiName)) }}
-{{- $apiPort := required "API service port required" $apiComp.service.port }}
-{{- $targetPort := required "API target port required" $apiComp.service.targetPort }}
-{{- dict "component" $apiName "port" $apiPort "targetPort" $targetPort | toYaml }}
-{{- end }}
-
 {{- $routes := .Values.gateway.routes }}
+{{- if not (kindIs "bool" $routes.enabled) }}{{ fail "gateway.routes.enabled must be a boolean" }}{{ end }}
+{{- $ingresses := list }}
+{{- $signedMedia := false }}
+{{- if hasKey $routes "paths" }}
+{{- $ingresses = include "application.gatewayPaths" . | fromYamlArray }}
+{{- $clients := include "application.clients" . | fromYaml }}
+{{- range $component := $clients.media }}
+{{- if has $component $clients.gateway }}{{ $signedMedia = true }}{{ end }}
+{{- end }}
+{{- else }}
 {{- if and (hasKey $routes "apiOnly") (not (kindIs "bool" $routes.apiOnly)) }}{{ fail "gateway.routes.apiOnly must be a boolean" }}{{ end }}
-{{- $apiOnly := $routes.apiOnly | default false }}
-{{- if and $apiOnly (or $routes.ui .Values.gateway.media) }}{{ fail "API-only routes cannot configure UI or signed media" }}{{ end }}
-{{- if or $routes.enabled (and $apiOnly .Values.gateway.registration.enabled) }}
-{{- $api := include "application.gatewayApi" . | fromYaml }}
+{{- if and $routes.apiOnly (or $routes.ui .Values.gateway.media) }}{{ fail "API-only routes cannot configure UI or signed media" }}{{ end }}
+{{- if or $routes.enabled (and $routes.apiOnly .Values.gateway.registration.enabled) }}
+{{- $ingresses = include "application.legacyGatewayPaths" . | fromYamlArray }}
+{{- $signedMedia = not $routes.apiOnly }}
+{{- end }}
+{{- end }}
 {{- if $routes.enabled }}
 {{- $suffix := include "application.registrationSuffix" . }}
 {{- $root := . }}
@@ -22,26 +24,9 @@
 {{- $domain := trimPrefix "https://" $origin }}
 {{- if not (hasSuffix ".ts.net" $domain) }}{{ fail "application gateway currently requires a Tailscale HTTPS origin" }}{{ end }}
 {{- $applicationPath := printf "/%s" $app }}
-{{- $apiPath := printf "/%s/api" $app }}
-{{- $ingresses := list (dict "name" "application-api" "path" $apiPath "component" $api.component "port" $api.port) }}
 {{- $mediaPath := "" }}
-{{- if not $apiOnly }}
-{{- $ui := required "gateway.routes.ui is required" $routes.ui }}
-{{- $uiName := required "gateway.routes.ui.component is required" $ui.component }}
-{{- if or (eq $uiName $api.component) (not (hasKey .Values.components $uiName)) }}{{ fail "gateway routes require distinct existing components" }}{{ end }}
-{{- $uiComp := mustMergeOverwrite (deepCopy .Values.componentDefaults) (deepCopy (index .Values.components $uiName)) }}
-{{- $uiPort := required "UI service port required" $uiComp.service.port }}
-{{- if ne (int $api.targetPort) (int (required "UI target port required" $uiComp.service.targetPort)) }}{{ fail "gateway component target ports must match" }}{{ end }}
-{{- $ingresses = prepend $ingresses (dict "name" "application-ui" "path" $applicationPath "component" $uiName "port" $uiPort) }}
-{{- $media := required "gateway.media is required" .Values.gateway.media }}
-{{- $prefixKey := required "gateway.media.prefixKey is required" $media.prefixKey }}
-{{- $endpointKey := required "gateway.media.endpointKey is required" $media.endpointKey }}
-{{- $config := .Values.applicationConfig.data | default dict }}
+{{- if $signedMedia }}
 {{- $mediaPath = include "application.mediaPath" . }}
-{{- if or (not .Values.applicationConfig.enabled) (eq $prefixKey $endpointKey) (eq $prefixKey .Values.gateway.originConfigKey) }}{{ fail "signed media requires a separate applicationConfig prefix key" }}{{ end }}
-{{- $endpoint := required "media endpoint config is required" (index $config $endpointKey) }}
-{{- $expectedEndpoint := printf "http://%s.%s.svc.cluster.local:%v" .Values.silo.name .Values.platform.namespace .Values.silo.service.s3Port }}
-{{- if ne $endpoint $expectedEndpoint }}{{ fail "media endpoint must match the shared Silo service" }}{{ end }}
 {{- if or (not (regexMatch `^/[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*$` $mediaPath)) (eq $mediaPath $applicationPath) (hasPrefix (printf "%s/" $applicationPath) $mediaPath) (hasPrefix (printf "%s/" $mediaPath) $applicationPath) }}{{ fail "media path must not overlap the protected application path" }}{{ end }}
 {{- end }}
 ---
@@ -105,7 +90,7 @@ kind: Middleware
 metadata: { name: platform-strip-application, namespace: {{ .Release.Namespace }} }
 spec:
   stripPrefix: { prefixes: [{{ $applicationPath | quote }}] }
-{{- if not $apiOnly }}
+{{- if $mediaPath }}
 ---
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
@@ -132,7 +117,7 @@ metadata:
   annotations:
     traefik.ingress.kubernetes.io/router.entrypoints: web
     {{- $chain := list "platform-clear-identity" }}
-    {{- if eq $route.name "application-api" }}
+    {{- if eq $route.type "api" }}
     {{- $chain = list "platform-api-errors" "platform-clear-identity" "platform-api-request" }}
     {{- end }}
     {{- $middlewares := list }}
@@ -146,11 +131,11 @@ spec:
     - host: {{ $domain | quote }}
       http:
         paths:
-          - path: {{ $route.path | quote }}
+          - path: {{ printf "%s%s" $applicationPath (trimSuffix "/" $route.path) | quote }}
             pathType: Prefix
             backend: { service: { name: {{ printf "%s-%s" $root.Release.Name $route.component | quote }}, port: { number: {{ $route.port }} } } }
 {{- end }}
-{{- if not $apiOnly }}
+{{- if $mediaPath }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
@@ -169,6 +154,5 @@ spec:
           - path: {{ $mediaPath | quote }}
             pathType: Prefix
             backend: { service: { name: {{ .Values.silo.name | quote }}, port: { number: {{ .Values.silo.service.s3Port }} } } }
-{{- end }}
 {{- end }}
 {{- end }}

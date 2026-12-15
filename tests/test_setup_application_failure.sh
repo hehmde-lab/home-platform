@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+cat >"$tmp/kubectl" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' '{"spec":{"ingressClassName":"traefik","rules":[{"host":"test.example.ts.net"}]}}'
+EOF
+cat >"$tmp/helm" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in
+  list) echo '[]' ;;
+  template) echo '  setting: "eyJlbmFibGVkIjpmYWxzZX0="' ;;
+  upgrade) echo "$*" >> "$TEST_LOG"; exit 1 ;;
+  *) exit 2 ;;
+esac
+EOF
+if [[ $(uname -s) == MINGW* || $(uname -s) == MSYS* ]]; then
+  cat >"$tmp/python3" <<'EOF'
+#!/usr/bin/env bash
+exec python "$@"
+EOF
+  chmod +x "$tmp/python3"
+fi
+chmod +x "$tmp/kubectl" "$tmp/helm"
+printf 'components: {}\n' >"$tmp/values.yaml"
+export TEST_LOG="$tmp/helm.log"
+if PATH="$tmp:$PATH" bash "$root/scripts/setup-application.sh" --app example --values "$tmp/values.yaml" </dev/null >"$tmp/output" 2>&1; then
+  echo 'Expected registration failure' >&2
+  exit 1
+fi
+if [[ ! -f $TEST_LOG ]]; then
+  cat "$tmp/output" >&2
+  exit 1
+fi
+[[ $(wc -l <"$TEST_LOG") -eq 1 ]]
+grep -q 'gateway.routes.enabled=false' "$TEST_LOG"
+! grep -Eq 'REVIEWED|VERIFIED|confirm access' "$tmp/output"

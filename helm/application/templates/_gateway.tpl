@@ -33,9 +33,33 @@
 {{- if ne (include "application.registrationMounted" (dict "worker" $worker "suffix" (include "application.registrationSuffix" .))) "true" -}}{{ fail "application registration requires the selected protected slot mounted in the Authentik worker; check registrationCapacity" }}{{- end -}}
 {{- end -}}
 
+{{/* Prefer the root path, then the first UI, then the first API. */}}
+{{- define "application.gatewayLaunch" -}}
+{{- $routes := .Values.gateway.routes -}}
+{{- $launch := dict "path" "/" "type" "ui" -}}
+{{- if hasKey $routes "paths" -}}
+  {{- $paths := include "application.gatewayPaths" . | fromYamlArray -}}
+  {{- $launch = first $paths -}}
+  {{- range $path := $paths -}}
+    {{- if eq $path.path "/" -}}
+      {{- $launch = $path -}}
+      {{- break -}}
+    {{- else if and (eq $launch.type "api") (eq $path.type "ui") -}}
+      {{- $launch = $path -}}
+    {{- end -}}
+  {{- end -}}
+{{- else if $routes.apiOnly -}}
+  {{- $launch = dict "path" "/api" "type" "api" -}}
+{{- end -}}
+{{- $standardPath := ternary "/api" "/" (eq $launch.type "api") -}}
+{{- dict "type" $launch.type "path" $launch.path "custom" (ne $launch.path $standardPath) | toJson -}}
+{{- end -}}
+
 {{- define "application.gatewayBlueprint" -}}
+{{- $launch := include "application.gatewayLaunch" . | fromJson -}}
 {{- $app := default .Release.Name .Values.nameOverride -}}
 {{- $origin := include "application.gatewayOrigin" . -}}
+{{- $destination := printf "%s/%s%s" $origin $app $launch.path -}}
 version: 1
 metadata:
   name: {{ printf "%s access" ($app | title) | quote }}
@@ -50,11 +74,11 @@ entries:
     identifiers: { slug: {{ $app | quote }} }
     attrs:
       name: {{ $app | title | quote }}
-      {{- if .Values.gateway.routes.apiOnly }}
+      {{- if eq $launch.type "api" }}
       # Establish the outpost session before entering a non-redirecting API.
-      meta_launch_url: {{ printf "%s/outpost.goauthentik.io/start?rd=%s" $origin (printf "%s/%s/api" $origin $app | urlquery) | quote }}
+      meta_launch_url: {{ printf "%s/outpost.goauthentik.io/start?rd=%s" $origin ($destination | urlquery) | quote }}
       {{- else }}
-      meta_launch_url: {{ printf "%s/%s/" $origin $app | quote }}
+      meta_launch_url: {{ $destination | quote }}
       {{- end }}
   - model: authentik_policies.policybinding
     identifiers:

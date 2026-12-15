@@ -38,6 +38,6 @@ helm lint helm/application
 helm template example helm/application --namespace example -f docs/examples/application-values.yaml
 ```
 
-The [application chart](docs/application-chart.md) starts empty. The [example values](docs/examples/application-values.yaml) render a single API component. Protected identity and gateway features also require live Kubernetes lookups.
+The [application chart](docs/application-chart.md) starts empty. The [example values](docs/examples/application-values.yaml) render one API component with PostgreSQL and Silo provisioning. Protected identity and gateway features also require live Kubernetes lookups.
 
 [Project instructions](AGENTS.md) · [Images](docs/images.md) · [CI/CD](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/ci-cd.md)

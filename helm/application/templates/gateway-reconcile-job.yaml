@@ -32,7 +32,12 @@ spec:
           image: ghcr.io/goauthentik/server:2026.8.5@sha256:c0ce79a3fc4533045bfd203254d0c2f71a871d8607a3412f181da247b542e3a1
           command: [python, /opt/reconciler/authentik_gateway.py]
           args:
-            {{- if .Values.gateway.routes.apiOnly }}
+            {{- $launch := include "application.gatewayLaunch" . | fromJson }}
+            {{- if $launch.custom }}
+            - --launch-path
+            - {{ $launch.path | quote }}
+            {{- end }}
+            {{- if eq $launch.type "api" }}
             - --api-only
             {{- end }}
             - --slot-index

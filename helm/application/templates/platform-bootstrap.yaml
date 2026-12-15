@@ -1,6 +1,7 @@
 {{- if hasKey .Values.configMaps "platform-bootstrap" }}{{ fail "platform-bootstrap is reserved for the platform" }}{{ end }}
 {{- if hasKey .Values.platformBootstrap "administratorSubject" }}{{ fail "platform administrator subject must come from platform configuration" }}{{ end }}
-{{- if .Values.platformBootstrap.enabled }}
+{{- $clients := include "application.clients" . | fromYaml }}
+{{- if or .Values.platformBootstrap.enabled $clients.bootstrap }}
 {{- if ne .Values.platform.namespace "platform" }}{{ fail "platformBootstrap requires the platform namespace" }}{{ end }}
 {{- if eq .Release.Namespace "platform" }}{{ fail "application bootstrap must use an application namespace" }}{{ end }}
 {{- $policy := lookup "admissionregistration.k8s.io/v1" "ValidatingAdmissionPolicy" "" "platform-protect-bootstrap" }}

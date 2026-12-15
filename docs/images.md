@@ -19,6 +19,12 @@ The managed server uses upstream PostgreSQL, Silo and Authentik images. Home Pla
 
 The K3s version selects the bundled Traefik controller. `tailscaleOperator.version` pins the separate operator chart. Review controller and proxy compatibility when changing either version.
 
+## Application images
+
+Set a positive numeric [`USER`](https://docs.docker.com/reference/dockerfile/#user) in the final image stage, for example `USER 10001:10001` or `USER 101`. Make application files readable and scratch directories writable by that user. Test startup and any operations that write temporary files.
+
+The [application image workflow](../.github/workflows/publish-application-images.yml) pulls each Linux ARM64 candidate by digest and checks its configured user before recording the component for release. A missing, named or root user blocks promotion. Applications pinned to a previous workflow must update their pin to a reviewed commit containing this check. Inspect prebuilt and previously published images separately.
+
 ## Build Atlas
 
 From the repository root, run `docker build --platform linux/arm64 ./atlas` to test and build the production image locally. The pinned Go builder uses the stable patch available at introduction. Review Go security fixes and rerun the tests when updating it.

@@ -3,15 +3,46 @@ nameOverride: ""
 # Null inherits the opt-in registry pull Secret; [] explicitly disables inheritance.
 imagePullSecrets: null
 registryPullSecret: { enabled: false, name: ghcr-pull }
+# Declare config.uses and config.env on individual components only.
 components: {}
-# Optional explicit defaults merged into each component; component values win.
-componentDefaults: {}
-# Optional registry/namespace prefix for <root>/<app>/<component> image names.
-imageRepositoryRoot: ""
+componentDefaults:
+  replicas: 1
+  image: { tag: latest }
+  service: { port: 80, targetPort: 8080 }
+# Components may select a probe profile or provide explicit Kubernetes probes.
+probeProfiles:
+  spring:
+    readinessProbe:
+      httpGet: { path: /actuator/health/readiness, port: http }
+      initialDelaySeconds: 30
+      periodSeconds: 10
+      failureThreshold: 12
+    livenessProbe:
+      httpGet: { path: /actuator/health/liveness, port: http }
+      initialDelaySeconds: 45
+      periodSeconds: 15
+      failureThreshold: 6
+  web:
+    readinessProbe:
+      httpGet: { path: /, port: http }
+      initialDelaySeconds: 5
+      periodSeconds: 10
+      failureThreshold: 6
+    livenessProbe:
+      httpGet: { path: /, port: http }
+      initialDelaySeconds: 15
+      periodSeconds: 15
+      failureThreshold: 6
+# Registry/namespace prefix for <root>/<app>/<component> image names.
+imageRepositoryRoot: ghcr.io/hehmde-lab
 # Optional application-owned conventional ConfigMap.
 applicationConfig: { enabled: false }
-# Optional shared container security context; components may override it.
-containerSecurityContext: {}
+# Let each image supply its numeric non-root UID.
+containerSecurityContext:
+  runAsNonRoot: true
+  allowPrivilegeEscalation: false
+  capabilities: { drop: [ALL] }
+  seccompProfile: { type: RuntimeDefault }
 configMaps: {}
 # Only a platform administrator may opt an application into the platform identity.
 platformBootstrap: { enabled: false }
@@ -27,7 +58,8 @@ gateway:
   policyConfigured: false
   acknowledgedBlueprintSha256: ""
   apiErrorsImage: ghcr.io/nginx/nginx-unprivileged:1.30.9-alpine
-  routes: { enabled: false, apiOnly: false }
+  # Set routes.paths to a list of {path, component, type} entries relative to the app slug.
+  routes: { enabled: false }
 routes: []
 tailscaleIngress: { enabled: false }
 
@@ -48,7 +80,7 @@ silo:
 infrastructure:
   # Existing installations may transfer ownership without rerunning provisioning.
   runProvisionJobs: true
-  # Opt in only when existing resource names match the documented conventions.
-  useNameConventions: false
+  # Explicit names override the release-based conventions.
+  useNameConventions: true
   database: { enabled: false }
   media: { enabled: false }

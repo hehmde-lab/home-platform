@@ -111,21 +111,19 @@ class TransportTests(unittest.TestCase):
         ]
         with (
             patch.object(gateway, "preflight"),
-            patch.object(gateway, "wait_for_import"),
+            patch.object(cluster, "KubernetesAPI", return_value=self.kube),
+            patch.object(cluster, "InClusterAuthentik", return_value=api),
             patch.object(gateway, "verify_import", return_value=42) as verify,
             patch.object(gateway, "reconcile_outpost") as write,
         ):
-            cluster.reconcile(
-                self.kube,
-                api,
-                "gugum",
-                "https://a.ts.net",
-                self.digest,
-                "gugum",
-                "gugum",
-                "1",
+            result = cluster.main(
+                self.registration_args()
+                + ["--api-only", "--launch-path", "/v2/reports"]
             )
-            verify.assert_called_once()
+            self.assertEqual(result, 0)
+            self.assertEqual(verify.call_count, 2)
+            for call in verify.call_args_list:
+                self.assertEqual(call.args[-2:], (True, "/v2/reports"))
             self.assertEqual(write.call_args.args[2], 42)
             self.assertEqual(self.kube.slot.call_count, 3)
             self.assertEqual(
@@ -198,25 +196,30 @@ class TransportTests(unittest.TestCase):
             with self.assertRaises(gateway.ReconciliationError):
                 cluster.projected_token(link, private=True)
 
-    def test_invalid_origin_does_not_open_connections(self):
+    def registration_args(self, origin="https://a.ts.net"):
+        return [
+            "--slug",
+            "gugum",
+            "--origin",
+            origin,
+            "--blueprint-sha256",
+            self.digest,
+            "--release",
+            "gugum",
+            "--namespace",
+            "gugum",
+            "--revision",
+            "1",
+        ]
+
+    def test_invalid_registration_does_not_open_connections(self):
         with patch.object(cluster, "KubernetesAPI") as connect:
-            with self.assertRaises(SystemExit):
-                cluster.main(
-                    [
-                        "--slug",
-                        "gugum",
-                        "--origin",
-                        "https://bad..ts.net",
-                        "--blueprint-sha256",
-                        self.digest,
-                        "--release",
-                        "gugum",
-                        "--namespace",
-                        "gugum",
-                        "--revision",
-                        "1",
-                    ]
-                )
+            for args in (
+                self.registration_args("https://bad..ts.net"),
+                self.registration_args() + ["--launch-path", "/../other"],
+            ):
+                with self.subTest(args=args), self.assertRaises(SystemExit):
+                    cluster.main(args)
             connect.assert_not_called()
 
 

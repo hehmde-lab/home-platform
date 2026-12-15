@@ -137,6 +137,64 @@ class AuthentikGatewayTest(unittest.TestCase):
         with self.assertRaises(gateway.ReconciliationError):
             gateway.verify_import(api, "example", ORIGIN, CONTENT)
 
+    def test_exact_custom_launch_path_during_import(self):
+        api = FakeAPI()
+        start = (
+            ORIGIN
+            + "/outpost.goauthentik.io/start?rd=https%3A%2F%2Fplatform.tail1234.ts.net%2Fexample%2F"
+        )
+        for api_only, path, launch_url in (
+            (False, "/desk/Team-1_a", ORIGIN + "/example/desk/Team-1_a"),
+            (True, "/", start),
+            (True, "/v2/reports", start + "v2%2Freports"),
+        ):
+            with self.subTest(path=path):
+                api.app["meta_launch_url"] = launch_url
+                self.assertEqual(
+                    gateway.wait_for_import(
+                        api,
+                        "example",
+                        ORIGIN,
+                        CONTENT,
+                        api_only=api_only,
+                        launch_path=path,
+                    ),
+                    7,
+                )
+                with self.assertRaises(gateway.ReconciliationError):
+                    gateway.verify_import(
+                        api,
+                        "example",
+                        ORIGIN,
+                        CONTENT,
+                        api_only=api_only,
+                        launch_path="/different",
+                    )
+
+    def test_unsafe_launch_paths_are_rejected_even_if_they_match(self):
+        api = FakeAPI()
+        for path in (
+            "",
+            "desk",
+            "//host",
+            "/desk/",
+            "/a//b",
+            "/.",
+            "/../other",
+            "/%2e%2e",
+            "/a%2fb",
+            "/a?x",
+            "/a#section",
+            "/a\n",
+            "/a\\b",
+        ):
+            with self.subTest(path=path):
+                api.app["meta_launch_url"] = ORIGIN + "/example" + path
+                with self.assertRaises(gateway.ReconciliationError):
+                    gateway.verify_import(
+                        api, "example", ORIGIN, CONTENT, launch_path=path
+                    )
+
     def test_distinct_blueprint_and_origin(self):
         api = FakeAPI()
         with self.assertRaises(gateway.PendingImport):

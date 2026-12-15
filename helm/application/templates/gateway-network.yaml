@@ -1,7 +1,8 @@
 {{- $app := default .Release.Name .Values.nameOverride }}
-{{- $apiOnly := .Values.gateway.routes.apiOnly | default false }}
-{{- if and .Values.gateway.registration.enabled (not .Values.gateway.routes.enabled) }}
-# Keep the same policy identity while changing from closed to Traefik-only.
+{{- $routes := .Values.gateway.routes }}
+{{- $custom := hasKey $routes "paths" }}
+{{- if and .Values.gateway.registration.enabled (or $custom (not $routes.enabled)) }}
+# Keep all components isolated. Active paths add per-component allowances.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata: { name: platform-gateway-only, namespace: {{ .Release.Namespace }} }
@@ -9,20 +10,39 @@ spec:
   podSelector: { matchLabels: { app.kubernetes.io/name: {{ $app | quote }} } }
   policyTypes: [Ingress]
   ingress: []
-{{- else if .Values.gateway.routes.enabled }}
+{{- end }}
+{{- if $routes.enabled }}
+{{- $targets := dict }}
+{{- if $custom }}
+{{- range $route := include "application.gatewayPaths" . | fromYamlArray }}
+{{- $_ := set $targets $route.component $route.targetPort }}
+{{- end }}
+{{- else }}
 {{- $api := include "application.gatewayApi" . | fromYaml }}
+{{- $_ := set $targets "" $api.targetPort }}
+{{- end }}
+{{- range $component, $port := $targets }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
-metadata: { name: platform-gateway-only, namespace: {{ .Release.Namespace }} }
+metadata:
+  name: {{ if $custom }}platform-gateway-to-{{ $component }}{{ else }}platform-gateway-only{{ end }}
+  namespace: {{ $.Release.Namespace }}
 spec:
-  podSelector: { matchLabels: { app.kubernetes.io/name: {{ $app | quote }} } }
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $app | quote }}
+      {{- if $custom }}
+      app.kubernetes.io/instance: {{ $.Release.Name | quote }}
+      app.kubernetes.io/component: {{ $component | quote }}
+      {{- end }}
   policyTypes: [Ingress]
   ingress:
     - from:
         - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
           podSelector: { matchLabels: { app.kubernetes.io/name: traefik } }
-      ports: [{ protocol: TCP, port: {{ $api.targetPort }} }]
+      ports: [{ protocol: TCP, port: {{ $port }} }]
+{{- end }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -37,9 +57,10 @@ spec:
       ports: [{ protocol: TCP, port: 8080 }, { protocol: TCP, port: 8081 }]
   egress: []
 {{- end }}
-{{- if or .Values.gateway.routes.enabled (and $apiOnly .Values.gateway.registration.enabled) }}
-{{- $postgres := or (not $apiOnly) .Values.infrastructure.database.enabled }}
-{{- $silo := or (not $apiOnly) .Values.infrastructure.media.enabled }}
+{{- $restrictEgress := or $custom $routes.apiOnly }}
+{{- if or $routes.enabled (and $restrictEgress .Values.gateway.registration.enabled) }}
+{{- $postgres := or (not $restrictEgress) .Values.infrastructure.database.enabled }}
+{{- $silo := or (not $restrictEgress) .Values.infrastructure.media.enabled }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

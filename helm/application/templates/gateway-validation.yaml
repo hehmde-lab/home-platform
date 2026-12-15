@@ -41,7 +41,7 @@
 {{- if .Values.gateway.automaticReconciliation }}
 {{- $ack = sha256sum $desired }}
 {{- $evidence := lookup "v1" "ConfigMap" "platform" (print "platform-authentik-reconciler-evidence" $suffix) }}
-{{- include "application.verifyReconcilerEvidence" (dict "slot" $slot "evidence" $evidence "revision" .Release.Revision "sha256" $ack "slug" $app "origin" $origin "release" .Release.Name "namespace" .Release.Namespace) }}
+{{- include "application.verifyReconcilerEvidence" (dict "slot" $slot "evidence" $evidence "codeSha256" (include "application.reconcilerDigest" .) "revision" .Release.Revision "sha256" $ack "slug" $app "origin" $origin "release" .Release.Name "namespace" .Release.Namespace) }}
 {{- end }}
 {{- include "application.verifyBlueprintAcknowledgment" (dict "ack" $ack "live" (index $slot.data "application.yaml") "desired" $desired) }}
 {{- end }}

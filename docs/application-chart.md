@@ -6,16 +6,14 @@ Install one `application` release per app using its own non-secret `platform-val
 
 ## Start with one component
 
-The [sample values file](examples/application-values.yaml) defines an API component and includes optional provisioning and routing settings in comments.
+The [sample values file](examples/application-values.yaml) defines an API with PostgreSQL, a private Silo bucket and a non-secret log setting.
 
-An empty values file creates no workloads. Save the following as `../example-app/platform-values.yaml` relative to the `home-platform` checkout. Replace the placeholder image before installation.
+An empty values file creates no workloads. Save the following as `../example-app/platform-values.yaml` relative to the `home-platform` checkout. The release name supplies the application name in the default image path. Pin a reviewed digest before installation.
 
 ```yaml
 components:
   web:
-    replicas: 1
-    image: { repository: ghcr.io/hehmde-lab/example-app/web, tag: "1.0.0" }
-    service: { port: 80, targetPort: 8080 }
+    probes: web
 ```
 
 ```sh
@@ -24,30 +22,33 @@ helm lint ./helm/application -n example-app -f "$values"
 helm template example-app ./helm/application -n example-app -f "$values"
 ```
 
-Expect an `example-app-web` Deployment and ClusterIP Service. Requests on Service port 80 reach container port 8080. The [onboarding example](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/application-onboarding.md) adds an API, runtime configuration, PostgreSQL, Silo and a staged gateway.
+Expect an `example-app-web` Deployment using `ghcr.io/hehmde-lab/example-app/web:latest` and a ClusterIP Service. Requests on Service port 80 reach container port 8080. The [onboarding example](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/application-onboarding.md) adds an API, runtime configuration, PostgreSQL, Silo and a staged gateway.
 
 ## Implemented resources and options
 
 | Values | Effect |
 | --- | --- |
-| `components.<name>` | Each lowercase DNS label creates a Deployment and Service named `<release>-<name>`. The container port is named `http`. Set replicas, image, service ports and any probes, resources, scheduling, `env` or `envFrom` references. |
-| `componentDefaults` and `containerSecurityContext` | Component settings override shared defaults. Workloads disable automatic ServiceAccount token mounting. Review the full security context if replacing its defaults. |
-| `imageRepositoryRoot` | Derives repositories as `<root>/<app>/<component>` when omitted. `image.digest` takes precedence over `image.tag`. Pull policy defaults to `IfNotPresent`. Use [published digests](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/ci-cd.md) for deployment. |
+| `components.<name>` | Each lowercase DNS label creates a Deployment and Service named `<release>-<name>`. The container port is named `http`. Select `probes: web` or `probes: spring` for standard HTTP checks, or specify Kubernetes probes. Set resources and scheduling as needed. |
+| `components.<name>.config` | Choose [platform variable groups](../helm/application/README.md#component-configuration) with `uses` and add non-secret scalars under `env`. Omit the block for a component that needs neither. Use component-level Kubernetes `env[].valueFrom` for additional Secret references. |
+| `componentDefaults` and `containerSecurityContext` | Defaults include one replica, ports 80 and 8080, `runAsNonRoot: true`, all capabilities dropped, runtime-default seccomp and no privilege escalation. Component fields override matching defaults. Workloads disable automatic ServiceAccount token mounting. |
+| `imageRepositoryRoot` | Defaults to `ghcr.io/hehmde-lab`. Repositories default to `<root>/<app>/<component>`. `image.digest` takes precedence over `image.tag`. Pull policy defaults to `IfNotPresent`. Use [published digests](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/ci-cd.md) for deployment. |
 | `registryPullSecret` | Opts into a workload pull Secret (default `ghcr-pull`). Application setup reuses a valid Secret or prompts for separate GHCR read credentials; provisioning uses its own platform namespace Secret. |
-| `configMaps` and `applicationConfig` | Declare named maps or enable the conventional app ConfigMap. Use string data and reference Secrets separately. `mediaBucketKey` inserts the effective bucket name. |
+| `configMaps` and `applicationConfig` | Existing releases may use named maps or the conventional app ConfigMap. Use string data and reference Secrets separately. `mediaBucketKey` inserts the effective bucket name. |
 | `platform.namespace`, `postgres`, `silo` and `tooling` | Operator settings for provisioners. Match endpoints, administrator Secret references and [images](images.md) to the platform. The namespace is a string, default `platform`. |
-| `platformBootstrap.enabled` | Copies the [verified administrator UID](platform-chart.md#administrator-identity) into an immutable local `platform-bootstrap` ConfigMap. Requires a connected Helm installation. |
+| `config.uses: [bootstrap]` or legacy `platformBootstrap.enabled` | Copies the [verified administrator UID](platform-chart.md#administrator-identity) into an immutable local `platform-bootstrap` ConfigMap. Requires a connected Helm installation. |
 
 ## Provision data services
 
-Enable each service independently under `infrastructure`. Both are off by default. Use `useNameConventions: true` or supply `name`, `namespace`, `credentialsSecretName` and `provisionerServiceAccountName` explicitly. These four names must be lowercase DNS labels of at most 30 characters, including derived names. The namespace must match the Helm release namespace.
+Enable each service independently under `infrastructure`. Both are off by default. The chart derives `name`, `namespace`, `credentialsSecretName` and `provisionerServiceAccountName` by default. Preserve existing identities with explicit overrides. These four names must be lowercase DNS labels of at most 30 characters, including derived names. The namespace must match the Helm release namespace.
 
 | Service | Required inputs beyond `enabled: true` | Restricted Secret keys |
 | --- | --- | --- |
-| `database` | `name` and `username` of up to 32 letters, digits or underscores | `POSTGRES_USERNAME` and `POSTGRES_PASSWORD` |
-| `media` | `bucket`, `policyName` and a positive `quota` such as `10GB`. Naming conventions can supply the first two. | `SILO_ACCESS_KEY` and `SILO_SECRET_KEY` |
+| `database` | `username` of up to 32 letters, digits or underscores. The database name defaults to the app name with hyphens replaced by underscores. | `POSTGRES_USERNAME` and `POSTGRES_PASSWORD` |
+| `media` | A positive `quota` such as `10GB`. The bucket defaults to `<app>-media` and the policy to the bucket name. | `SILO_ACCESS_KEY` and `SILO_SECRET_KEY` |
 
-For each enabled service, supply `clientComponents` or `clientPodSelectors`. Pick one nonempty list. Access policies match both the app namespace and selected Pods. Other network policies can broaden access.
+For example, the release `example-app` provisions `example_app` and uses it in `POSTGRES_URL`. If set, `nameOverride` supplies the app name. Set `infrastructure.database.name` explicitly when preserving a different existing database or when `useNameConventions` is disabled. Database names follow the same character and length limits as usernames. Changing the name does not migrate data.
+
+Request `database` or `media` in each consuming component's `config.uses`. The chart uses that list for both the Service ingress policy and the consumer's environment. If no component requests a given service, declare its clients using one nonempty `clientComponents` or `clientPodSelectors` list. Mixing the two approaches for a service fails rendering. Access policies match both the app namespace and selected Pods. Other network policies can broaden access.
 
 The release creates a platform ServiceAccount, app Role and RoleBinding, access policies and a Silo policy ConfigMap when needed. Revision-specific Jobs run alongside workloads. They create or check the restricted Secret, provision the requested services, validate database ownership and login, and apply bucket permissions and quota. The app runs migrations.
 
@@ -59,11 +60,13 @@ Use `infrastructure.runProvisionJobs: false` only for a reviewed handoff of exis
 - **Standalone Tailscale** — `tailscaleIngress` targets one Service. Supply its name and port, the Ingress name, tags, hostname and matching MagicDNS FQDN. For a named entry in `configMaps`, `endpointKey` sets the HTTPS origin or `endpointListKey` appends it to an existing comma-separated list.
 - **Traefik routes** — Enable each `routes` entry and its desired hosts. Set the path, Service, port, host and entrypoint. Prefix stripping defaults on and requires `middlewareName`. Put the Ingress and any TLS Secret in the target Service namespace.
 
-For the shared gateway, use the portal's exact HTTPS `.ts.net` origin without a port or path. In the default mode, UI and API must be distinct components with the same container port. The required UI prefix is `/<app>` and the API sits under `/<app>/api`. The chart removes the UI prefix for both. The signed-media prefix must be separate and the configured media endpoint must equal the platform Silo service URL.
+For the shared gateway, use the portal's exact HTTPS `.ts.net` origin without a port or path. Declare the [protected paths](#protected-component-paths) relative to the application slug.
 
 Standalone routes do not add Authentik protection. Never create a second path around a protected gateway.
 
 ## Install, upgrade and troubleshoot
+
+Before upgrading to the non-root default, select [application image digests](images.md#application-images) that declare a numeric non-root user. Rebuild incompatible images first. The chart leaves the UID to the image by default. Kubernetes can refuse to start a container if it cannot verify a non-root UID. Check workload readiness after the upgrade.
 
 Follow [onboarding](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/application-onboarding.md) for the reviewed OCI install and activation commands. For later upgrades, compare the intended release with the installed resources in both namespaces. Keep the same chart version and workload digests across a registration and activation pair. Wait for Jobs and workloads, then check member access, denial and signed media.
 
@@ -71,11 +74,33 @@ Follow [onboarding](https://github.com/hehmde-lab/agent-team/blob/main/docs/orga
 - An existing Secret must include all requested keys, the matching database username and an alphanumeric database password when applicable. Jobs do not repair partial credentials.
 - Changing resource names does not migrate data. Uninstall leaves the generated Secret and external accounts and data behind. Verify backups and rehearse transfer before removing resources from an older release.
 
-## API-only services
+## Protected component paths
 
-Set `gateway.routes.apiOnly: true` and `gateway.routes.api.component` to the API component name. Omit `gateway.routes.ui` and `gateway.media`. The only application route is `/<app>/api`. Its backend receives `/api`. Requests still pass through shared authentication and the release's users-group check. Launching from Authentik establishes an outpost session before opening the API because anonymous API calls receive an error instead of an interactive redirect. With database and media provisioning disabled, the chart gives the app no outbound network access.
+Declare as many workloads as needed under `components`. List only the paths to expose under `gateway.routes.paths`. A single UI or API is enough. Multiple paths may target the same component. All Services stay internal (`ClusterIP`). The chart denies ingress to the application and adds one Traefik allowance per routed component on its target port during activation.
+
+| Field | Meaning |
+| --- | --- |
+| `path` | Unique prefix relative to the app slug. Use `/` or slash-separated segments of ASCII letters, digits, `_` and `-`. No trailing slash except for `/`. |
+| `component` | Existing key in `components`. Its `service.port` and `service.targetPort` can differ from those of other components. |
+| `type` | `ui` for interactive sign-in or `api` for non-redirecting authentication errors. Both require the shared session and app users group. |
+
+Traefik strips only `/<app>`. A request for `/<app>/api/orders/7` reaches the selected service as `/api/orders/7`. A longer nested prefix takes precedence. Avoid sibling names like `/report` and `/reports` if Traefik uses character-based prefix matching. Each component remains responsible for authorization to its data.
+
+The portal launches `/` if present, otherwise the first UI path, otherwise the first API path. For an API entry it starts the outpost session with a fixed return URL to that path. A single `{ path: /api, component: orders, type: api }` entry exposes only `/<app>/api`.
+
+For signed URLs, the issuing component requests both `media` and `gateway` in `config.uses`. This enables a separate `/signed-media/<app>` route to Silo, even if the signer is internal. Requesting the two groups on separate components leaves that route disabled. Without database or media provisioning the gateway egress policy denies outbound traffic.
+
+**Migration.** Upgrade the application chart before using `paths`. Older charts can ignore the list. Existing `gateway.routes.ui`, `gateway.routes.api` and `gateway.routes.apiOnly` declarations remain supported together under their original rules. When switching to `paths`, remove those fields and `gateway.media` from all inputs. Keep `gateway.routes.enabled` under operator control. Follow the [reconciler upgrade order](../helm/home-platform/AUTHORIZATION.md#upgrading-the-gateway-reconciler) before choosing a custom launch path.
 
 ## Deploy a protected application
+
+For an application whose components are all published by its `publish-images.yml` workflow, a trusted operator can select the latest successful publication without retaining values files:
+
+```bash
+scripts/setup-application.sh --app example-app --latest-release owner/example-app
+```
+
+This requires authenticated GitHub CLI access, Helm, kubectl and Python 3. It downloads the run's retained release-manifest artifact and the application values at its source commit. It verifies release identity, component names and image digests. A successful run does not mean its scan findings have been approved. Missing or expired artifacts stop deployment. The script registers routes closed and then activates them using automatic revision evidence. The selected commit must declare the `config.uses` groups or legacy gateway key mappings expected by the published images. Publish a new release when the configuration changes. Applications with components excluded from the image publication are not supported by this option.
 
 Use a trusted Home Platform checkout with the local `helm/application` chart matching the installed platform. The [managed gateway](runbooks/tailscale-access.md#managed-setup) and reconciler must be ready. Run as a trusted operator with Helm, kubectl, Python 3 and the intended kubeconfig. The default is `/etc/rancher/k3s/k3s.yaml`.
 
@@ -87,21 +112,34 @@ The script reads the host from `platform/platform-authentik-portal` and pins `ga
 | --- | --- |
 | `/example-app/` | Shared sign-in and `example-app-users` membership |
 | `/example-app/api/` | Same checks, then backend authorization |
+| `/example-app/api/reports/` | Same checks, then the reports service on port 90 |
 | `/signed-media/example-app/` | Short-lived Silo signature after the app checks access |
 
-Serve assets under the app prefix and use app-specific cookie paths. The chart strips the UI prefix for the workloads. Use the following key mappings in your application's values to populate the runtime ConfigMap. Replace the example keys with the variable names your application reads. Omit optional logout and public endpoint mappings if the app has no such settings. Keep the internal Silo endpoint in the app configuration.
+Serve assets under the app prefix and use app-specific cookie paths. Request `gateway` on components that need the portal origin and sign-out URL. This example extends the [sample](examples/application-values.yaml) with three routed components and an internal worker, keeping the existing infrastructure block.
 
 ```yaml
+components:
+  api:
+    probes: spring
+    config:
+      uses: [database, media, gateway]
+      env: { LOG_LEVEL: info }
+  web:
+    probes: web
+  reports:
+    service: { port: 90, targetPort: 9090 }
+  worker: {}
+
 gateway:
-  originConfigKey: PUBLIC_ORIGIN
-  logoutUrlConfigKey: LOGOUT_URL
-  media:
-    endpointKey: S3_ENDPOINT
-    prefixKey: MEDIA_PREFIX
-    publicEndpointsConfigKey: MEDIA_PUBLIC_ENDPOINTS
+  registration: { enabled: true }
+  routes:
+    paths:
+      - { path: /, component: web, type: ui }
+      - { path: /api, component: api, type: api }
+      - { path: /api/reports, component: reports, type: api }
 ```
 
-The chart supplies the shared origin, the outpost sign-out URL and the app's signed-media prefix. It rolls the workloads when rendered configuration changes. Explicitly override any unmapped URLs. The [migration procedure](../helm/home-platform/AUTHORIZATION.md#migrate-from-per-application-providers) applies to existing per-app providers.
+Keep registration enabled so a direct Helm install closes ingress during registration. Setup supplies the origin and controls reconciliation and route activation. For an offline render only, pass `--set gateway.registration.enabled=false --set-string gateway.origin=https://portal.example.ts.net` and omit bootstrap from the test input. Inspect the [standard environment names](../helm/application/README.md#component-configuration). Change the application and declaration together when migrating from legacy ConfigMap key mappings. The [migration procedure](../helm/home-platform/AUTHORIZATION.md#migrate-from-per-application-providers) applies to existing per-app providers.
 
 For a first deployment, register with routes closed and inspect the shared provider, outpost assignment and app-specific users-group binding.
 
@@ -109,18 +147,20 @@ For a first deployment, register with routes closed and inspect the shared provi
 scripts/setup-application.sh register --app example-app --overrides /path/to/reviewed-values.yaml
 ```
 
-Check membership, nonmember denial, MFA and recovery before asserting approval. Activation reuses the registered values and verifies evidence for the preceding Helm revision.
+Activation reuses the registered values and verifies evidence for the preceding Helm revision.
 
 ```bash
-scripts/setup-application.sh activate --app example-app --verify-access
+scripts/setup-application.sh activate --app example-app
 ```
 
-For guided setup, run `scripts/setup-application.sh` in a terminal. It installs the registration with routes closed, then asks the operator to verify membership, nonmember denial, MFA, recovery and outpost assignment before activating routes. Declining or running without a terminal leaves routes closed and returns an error.
+The default deploy mode installs registration with routes closed and then activates them after the automatic revision evidence check.
 
-For an already verified configuration, run both stages in one invocation. A failed first stage stops deployment. Without the acknowledgment, a new deployment stops after registration.
+The evidence check does not test membership, MFA, recovery or nonmember denial. Successful image publication can include HIGH or CRITICAL scan findings.
+
+Run both stages in one invocation. A failed first stage stops deployment.
 
 ```bash
-scripts/setup-application.sh --app example-app --verify-access
+scripts/setup-application.sh --app example-app
 ```
 
 Routine reruns preserve active routes and check the previous evidence. For the migration from the single-slot verifier, a changed blueprint or reviewed recovery from a failed release, schedule downtime and run `scripts/setup-application.sh register --app example-app --allow-route-downtime`, then recheck and activate. Inspect failed hooks and any retained [outpost lock](../helm/home-platform/AUTHORIZATION.md#outpost-lock) first. A failed post-upgrade hook can leave routes active. Confirm one app cannot use another app's group membership, check signed media, and test direct service denial after each change.

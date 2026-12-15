@@ -1,4 +1,5 @@
 import copy
+import json
 import http.client
 import urllib.parse
 import socket
@@ -43,16 +44,16 @@ class RegistrationTest(unittest.TestCase):
             encoding="utf-8",
         )
 
-    def render(self, *extra, real=False):
+    def render(self, *extra, real=False, release="example"):
         chart = CHART if real else self.chart
         return subprocess.run(
             [
                 "helm",
                 "template",
-                "example",
+                release,
                 str(chart),
                 "--namespace",
-                "example",
+                release,
                 "--set",
                 "gateway.registration.enabled=true",
                 "--set",
@@ -64,6 +65,223 @@ class RegistrationTest(unittest.TestCase):
             capture_output=True,
             text=True,
         )
+
+    def render_paths(self, components, paths, *flags, active=True):
+        controls = "gateway.origin=https://platform-gateway.tail1234.ts.net"
+        if active:
+            controls += ",gateway.policyConfigured=true,gateway.routes.enabled=true"
+        result = self.render(
+            "--set-json",
+            "components=" + json.dumps(components),
+            "--set-json",
+            "gateway.routes.paths=" + json.dumps(paths),
+            "--set",
+            controls,
+            *flags,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return {
+            (d["kind"], d["metadata"]["name"]): d
+            for d in yaml.safe_load_all(result.stdout)
+            if d
+        }
+
+    def test_multiple_paths_limit_ingress_to_selected_ports_and_components(self):
+        components = {
+            "web": {},
+            "worker": {},
+            "orders": {"service": {"port": 90, "targetPort": 9100}},
+            "staff": {"service": {"port": 91, "targetPort": 9200}},
+            "reports": {"service": {"port": 92, "targetPort": 9300}},
+        }
+        paths = [
+            {"path": "/", "type": "ui", "component": "web"},
+            {"path": "/api", "type": "api", "component": "orders"},
+            {"path": "/staff", "type": "ui", "component": "staff"},
+            {"path": "/api/v2", "type": "api", "component": "reports"},
+            {"path": "/history", "type": "ui", "component": "reports"},
+        ]
+        closed = self.render_paths(components, paths, active=False)
+        self.assertFalse(
+            any(
+                kind == "Ingress" or name.startswith("platform-gateway-to-")
+                for kind, name in closed
+            )
+        )
+        self.assertEqual(
+            closed["NetworkPolicy", "platform-gateway-only"]["spec"]["ingress"], []
+        )
+        docs = self.render_paths(components, paths)
+        reversed_docs = self.render_paths(components, list(reversed(paths)))
+        ingresses = {key: doc for key, doc in docs.items() if key[0] == "Ingress"}
+        self.assertEqual(len(ingresses), len(paths))
+        self.assertIn(("Ingress", "application-ui"), ingresses)
+        self.assertIn(("Ingress", "application-api"), ingresses)
+        self.assertEqual(
+            docs["NetworkPolicy", "platform-gateway-only"]["spec"]["ingress"], []
+        )
+        self.assertEqual(
+            docs["NetworkPolicy", "platform-application-egress"]["spec"]["egress"], []
+        )
+        self.assertEqual(
+            docs["Middleware", "platform-strip-application"]["spec"]["stripPrefix"][
+                "prefixes"
+            ],
+            ["/example"],
+        )
+        allowed = {
+            name
+            for kind, name in docs
+            if kind == "NetworkPolicy" and name.startswith("platform-gateway-to-")
+        }
+        self.assertEqual(
+            allowed, {"platform-gateway-to-" + p["component"] for p in paths}
+        )
+        expected = {"/example" + p["path"].rstrip("/"): p for p in paths}
+        for key, ingress in ingresses.items():
+            self.assertEqual(ingress, reversed_docs[key])
+            (route,) = ingress["spec"]["rules"][0]["http"]["paths"]
+            self.assertEqual(route["pathType"], "Prefix")
+            path = expected.pop(route["path"])
+            component = path["component"]
+            service = components[component].get(
+                "service", {"port": 80, "targetPort": 8080}
+            )
+            self.assertEqual(
+                route["backend"]["service"],
+                {"name": "example-" + component, "port": {"number": service["port"]}},
+            )
+            chain = ingress["metadata"]["annotations"][
+                "traefik.ingress.kubernetes.io/router.middlewares"
+            ]
+            names = [
+                "clear-identity",
+                "forward-auth",
+                "app-access",
+                "strip-application",
+            ]
+            if path["type"] == "api":
+                names[:1] = ["api-errors", "clear-identity", "api-request"]
+            self.assertEqual(
+                chain.split(","),
+                [f"example-platform-{name}@kubernetescrd" for name in names],
+            )
+            policy = docs["NetworkPolicy", "platform-gateway-to-" + component]["spec"]
+            self.assertEqual(
+                policy["podSelector"],
+                docs["Deployment", "example-" + component]["spec"]["selector"],
+            )
+            (rule,) = policy["ingress"]
+            self.assertEqual(
+                rule["ports"], [{"protocol": "TCP", "port": service["targetPort"]}]
+            )
+            (source,) = rule["from"]
+            self.assertEqual(
+                source["podSelector"]["matchLabels"],
+                {"app.kubernetes.io/name": "traefik"},
+            )
+            self.assertEqual(
+                source["namespaceSelector"]["matchLabels"],
+                {"kubernetes.io/metadata.name": "kube-system"},
+            )
+
+    def test_signed_media_requires_one_component_requesting_both_groups(self):
+        paths = [{"path": "/", "type": "ui", "component": "site"}]
+        for signer in (False, True):
+            components = {
+                "site": {"config": {"uses": ["gateway"]}},
+                "worker": {
+                    "config": {"uses": ["media", "gateway"] if signer else ["media"]}
+                },
+            }
+            docs = self.render_paths(
+                components,
+                paths,
+                "--set",
+                "infrastructure.media.enabled=true,infrastructure.media.quota=1GiB",
+            )
+            self.assertEqual(("Ingress", "platform-signed-media") in docs, signer)
+            self.assertNotIn(("NetworkPolicy", "platform-gateway-to-worker"), docs)
+            worker = docs["Deployment", "example-worker"]["spec"]["template"]["spec"]
+            env = {item["name"] for item in worker["containers"][0]["env"]}
+            for key in ("MEDIA_PUBLIC_PATH_PREFIX", "MEDIA_PUBLIC_ENDPOINTS"):
+                self.assertEqual(key in env, signer)
+
+    def test_invalid_paths_rejected_offline(self):
+        route = {"path": "/api", "type": "api", "component": "orders"}
+        flags = [
+            "--set",
+            "gateway.registration.enabled=false",
+            "--set-json",
+            'components={"orders":{},"worker":{}}',
+        ]
+        for invalid in (
+            [],
+            {},
+            [None],
+            [route, route],
+            [{"path": "/", "component": "orders"}],
+            [dict(route, type="public")],
+            [dict(route, component="missing")],
+            [dict(route, port=1234)],
+            *(
+                [dict(route, path=path)]
+                for path in (
+                    "",
+                    "api",
+                    "//bad",
+                    "/a/",
+                    "/x//y",
+                    "/../x",
+                    "/%2f",
+                    "/a?x",
+                    "/x#y",
+                )
+            ),
+        ):
+            with self.subTest(paths=invalid):
+                result = self.render(
+                    *flags,
+                    "--set-json",
+                    "gateway.routes.paths=" + json.dumps(invalid),
+                    real=True,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("gateway.routes.paths", result.stderr)
+        for override in (
+            "gateway.routes.apiOnly=false",
+            "gateway.routes.ui.component=orders",
+            "gateway.routes.api.component=orders",
+            "gateway.media.prefixKey=PREFIX",
+            "components.orders.service.targetPort=65536",
+            "components.worker.podLabels.app=platform-api-errors",
+            "components.worker.service.type=LoadBalancer",
+            "componentDefaults.service.type=NodePort",
+        ):
+            result = self.render(
+                *flags,
+                "--set-json",
+                "gateway.routes.paths=" + json.dumps([route]),
+                "--set",
+                override,
+                real=True,
+            )
+            self.assertNotEqual(result.returncode, 0, override)
+
+    def test_gateway_checker_name_is_reserved_even_for_internal_components(self):
+        for release, name in (("platform-api", "errors"), ("platform", "api-errors")):
+            result = self.render(
+                "--set",
+                "gateway.registration.enabled=false",
+                "--set-json",
+                "components=" + json.dumps({name: {}, "web": {}}),
+                "--set-json",
+                'gateway.routes.paths=[{"path":"/","type":"ui","component":"web"}]',
+                real=True,
+                release=release,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("platform-api-errors is reserved", result.stderr)
 
     def test_registration_and_scoped_guards(self):
         # The copy replaces live-cluster lookups only; manifests are otherwise the real templates.
@@ -707,7 +925,29 @@ class RegistrationTest(unittest.TestCase):
             ),
             encoding="utf-8",
         )
+        # Stand in for the previous reviewed implementation without shipping a second copy.
+        previous_code = "previous reviewed reconciler"
+        previous_digest = hashlib.sha256(previous_code.encode()).hexdigest()
+        checks = chart / "templates/_gateway-reconciler-checks.tpl"
+        checks.write_text(
+            checks.read_text(encoding="utf-8")
+            .replace(
+                'lookup "v1" "ConfigMap" "platform" "platform-authentik-reconciler-code"',
+                'index .Values "testCode"',
+            )
+            .replace(
+                "198a870fec16782aa876ff6148624d20ac51ad69605c1da56899cf0b2293691f",
+                previous_digest,
+            ),
+            encoding="utf-8",
+        )
+        code = (
+            (PLATFORM / "files/authentik_gateway.py")
+            .read_text(encoding="utf-8")
+            .rstrip("\n")
+        )
         automatic = copy.deepcopy(values)
+        automatic["testCode"] = {"data": {"authentik_gateway.py": code}}
         automatic["gateway"]["automaticReconciliation"] = True
         automatic["testSlot"]["metadata"].update(
             {"uid": "slot-uid", "resourceVersion": "10"}
@@ -727,7 +967,7 @@ class RegistrationTest(unittest.TestCase):
         }
         automatic["testEvidence"]["data"].update(
             {
-                "code-sha256": "198a870fec16782aa876ff6148624d20ac51ad69605c1da56899cf0b2293691f",
+                "code-sha256": hashlib.sha256(code.encode()).hexdigest(),
                 "provider-id": "42",
                 "outpost-id": "01234567-89ab-cdef-0123-456789abcdef",
             }
@@ -735,9 +975,44 @@ class RegistrationTest(unittest.TestCase):
         okay = activate(automatic)
         self.assertEqual(okay.returncode, 0, okay.stderr)
         self.assertIn("name: application-ui", okay.stdout)
+        previous = copy.deepcopy(automatic)
+        previous["gateway"].pop("media")
+        previous["gateway"]["routes"] = {
+            "enabled": True,
+            "paths": [
+                {"path": "/", "type": "ui", "component": "frontend"},
+                {"path": "/more", "type": "api", "component": "backend"},
+            ],
+        }
+        result = activate(previous)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        previous["testCode"]["data"]["authentik_gateway.py"] = previous_code
+        self.assertIn("verified Authentik evidence", activate(previous).stderr)
+        previous["testEvidence"]["data"]["code-sha256"] = previous_digest
+        result = activate(previous)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        custom = copy.deepcopy(previous)
+        custom["gateway"]["routes"] = {
+            "enabled": True,
+            "paths": [
+                {
+                    "type": "ui",
+                    "component": next(iter(custom["components"])),
+                    "path": "/reports",
+                }
+            ],
+        }
+        self.assertIn("updated platform reconciler", activate(custom).stderr)
+        tampered = copy.deepcopy(automatic)
+        tampered["testCode"]["data"]["authentik_gateway.py"] = "unreviewed"
+        tampered["testEvidence"]["data"]["code-sha256"] = hashlib.sha256(
+            b"unreviewed"
+        ).hexdigest()
+        self.assertIn("differs from the reviewed version", activate(tampered).stderr)
         self.check_api_only_activation(activate, copy.deepcopy(automatic))
         for field, value in (
             ("state", "pending"),
+            ("code-sha256", previous_digest),
             ("revision", "0"),
             ("slot-resource-version", "9"),
             ("origin", "https://wrong.ts.net"),
@@ -1236,6 +1511,35 @@ class RegistrationTest(unittest.TestCase):
         self.assertNotEqual(verify(worker, live="changed").returncode, 0)
         self.assertNotEqual(verify(worker, desired="changed").returncode, 0)
         self.assertNotEqual(verify(worker, digest="bad").returncode, 0)
+
+    def test_component_config_matches_signed_media_route(self):
+        flags = (
+            "-f",
+            str(ROOT / "tests/fixtures/application-publish-values.yaml"),
+            "--set",
+            "gateway.origin=https://platform-gateway.tail1234.ts.net",
+            "--set",
+            "gateway.routes.enabled=true,gateway.policyConfigured=true",
+        )
+        result = self.render(*flags)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        resources = {
+            (r["kind"], r["metadata"]["name"]): r
+            for r in yaml.safe_load_all(result.stdout)
+            if r
+        }
+        media = resources["Ingress", "platform-signed-media"]
+        path = media["spec"]["rules"][0]["http"]["paths"][0]
+        self.assertEqual(path["path"], "/signed-media/example")
+        self.assertEqual(path["backend"]["service"]["name"], "silo")
+        spec = resources["Deployment", "example-api"]["spec"]["template"]["spec"]
+        env = {item["name"]: item.get("value") for item in spec["containers"][0]["env"]}
+        self.assertEqual(env["MEDIA_PUBLIC_PATH_PREFIX"], path["path"])
+        result = self.render(
+            *flags, "--set", "components.api.config.uses={database,media}"
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("API config.uses requires gateway and media", result.stderr)
 
     def test_routes_and_network_preserve_legacy_contract(self):
         values = {

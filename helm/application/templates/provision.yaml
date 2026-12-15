@@ -16,7 +16,7 @@
 {{- if ne $g.namespace .Release.Namespace }}{{ fail "infrastructure.namespace must equal the release namespace" }}{{ end }}
 {{- $pn := .Values.platform.namespace }}
 {{- $postgresHost := printf "%s.%s.svc.cluster.local" .Values.postgres.name $pn }}
-{{- $siloEndpoint := printf "http://%s.%s.svc.cluster.local:%v" .Values.silo.name $pn .Values.silo.service.s3Port }}
+{{- $siloEndpoint := include "application.siloEndpoint" . }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:

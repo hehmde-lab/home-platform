@@ -1,3 +1,16 @@
+{{/* The previous reconciler only supports the original launch URLs. */}}
+{{- define "application.reconcilerDigest" -}}
+{{- $code := lookup "v1" "ConfigMap" "platform" "platform-authentik-reconciler-code" -}}
+{{- if not $code }}{{ fail "platform reconciler code is missing" }}{{ end -}}
+{{- $data := $code.data | default dict -}}
+{{- $digest := sha256sum (index $data "authentik_gateway.py" | default "") -}}
+{{- $previous := eq $digest "198a870fec16782aa876ff6148624d20ac51ad69605c1da56899cf0b2293691f" -}}
+{{- $current := eq $digest "215f6db591e43b8fcca857063e45294124ef77b1ac3a10158ed9db2fdf2a9fa0" -}}
+{{- if or $code.binaryData (ne (len $data) 1) (not (or $previous $current)) }}{{ fail "platform reconciler code differs from the reviewed version" }}{{ end -}}
+{{- if and $previous (include "application.gatewayLaunch" . | fromJson).custom }}{{ fail "custom gateway launch paths require the updated platform reconciler" }}{{ end -}}
+{{- $digest -}}
+{{- end -}}
+
 {{- define "application.requireReconcilerPlatform" -}}
 {{- range $fragment := splitList "---" (include "application.expectedReconcilerPolicies" .) -}}
 {{- $expected := fromYaml $fragment -}}
@@ -8,9 +21,7 @@
 {{- include "application.verifyGatewayPolicy" (dict "actual" $policy "expected" $expected "binding" $binding) -}}
 {{- end -}}
 {{- end -}}
-{{- $code := lookup "v1" "ConfigMap" "platform" "platform-authentik-reconciler-code" -}}
-{{- if not $code }}{{ fail "platform reconciler code is missing" }}{{ end -}}
-{{- if or $code.binaryData (ne (len ($code.data | default dict)) 1) (ne (sha256sum (index $code.data "authentik_gateway.py" | default "")) "198a870fec16782aa876ff6148624d20ac51ad69605c1da56899cf0b2293691f") }}{{ fail "platform reconciler code differs from the reviewed version" }}{{ end -}}
+{{- $_ := include "application.reconcilerDigest" . -}}
 {{- $sa := lookup "v1" "ServiceAccount" "platform" "platform-authentik-reconciler" -}}
 {{- if or (not $sa) (ne (toString $sa.automountServiceAccountToken) "false") }}{{ fail "platform reconciler service account is missing or altered" }}{{ end -}}
 {{- $role := lookup "rbac.authorization.k8s.io/v1" "Role" "platform" "platform-authentik-reconciler" -}}

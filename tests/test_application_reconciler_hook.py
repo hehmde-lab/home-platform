@@ -1,4 +1,6 @@
+import json
 import pathlib
+import urllib.parse
 import copy
 import hashlib
 import shutil
@@ -91,6 +93,68 @@ class ReconcilerHookTest(unittest.TestCase):
         self.assertIn("--revision", pod["containers"][0]["args"])
         self.assertIn("@sha256:", pod["containers"][0]["image"])
 
+    def test_launch_matches_registration_and_hook(self):
+        def launch(routes):
+            result = self.render(
+                "--set",
+                "gateway.registration.enabled=true,gateway.automaticReconciliation=true",
+                "--set-json",
+                'components={"web":{},"svc":{}}',
+                "--set-json",
+                "gateway.routes=" + json.dumps(routes),
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            docs = {
+                doc["metadata"]["name"]: doc
+                for doc in yaml.safe_load_all(result.stdout)
+                if doc
+            }
+            blueprint = docs["platform-application-registration"]["data"][
+                "application.yaml"
+            ]
+            hook = docs["platform-authentik-reconcile"]["spec"]["template"]["spec"]
+            args = hook["containers"][0]["args"]
+            self.assertEqual(
+                args[args.index("--blueprint-sha256") + 1],
+                hashlib.sha256(blueprint.encode()).hexdigest(),
+            )
+            return blueprint, args
+
+        def ui(path):
+            return {"path": path, "type": "ui", "component": "web"}
+
+        def api(path):
+            return {"path": path, "type": "api", "component": "svc"}
+
+        self.assertEqual(launch({"paths": [api("/api"), ui("/")]}), launch({}))
+        self.assertEqual(
+            launch({"paths": [api("/api")]}),
+            launch({"apiOnly": True, "api": {"component": "svc"}}),
+        )
+        origin = "https://lab.tail123.ts.net"
+        for paths, path, is_api in (
+            (
+                [api("/data"), ui("/reports/weekly"), ui("/latest")],
+                "/reports/weekly",
+                False,
+            ),
+            ([ui("/reports"), api("/")], "/", True),
+            ([api("/v2/data"), api("/v1")], "/v2/data", True),
+            ([ui("/api")], "/api", False),
+        ):
+            with self.subTest(paths=paths):
+                blueprint, args = launch({"paths": paths})
+                self.assertEqual(args[args.index("--launch-path") + 1], path)
+                self.assertEqual("--api-only" in args, is_api)
+                url = origin + "/gugum" + path
+                if is_api:
+                    url = (
+                        origin
+                        + "/outpost.goauthentik.io/start?rd="
+                        + urllib.parse.quote(url, safe="")
+                    )
+                self.assertIn(f'meta_launch_url: "{url}"', blueprint)
+
     def test_automatic_mode_fails_closed_without_registration(self):
         self.assertNotEqual(
             self.render("--set", "gateway.automaticReconciliation=true").returncode, 0
@@ -126,6 +190,7 @@ class ReconcilerHookTest(unittest.TestCase):
         args = {
             "slot": {"metadata": {"uid": "uid", "resourceVersion": "10"}},
             "revision": 4,
+            "codeSha256": "198a870fec16782aa876ff6148624d20ac51ad69605c1da56899cf0b2293691f",
             "sha256": "a" * 64,
             "slug": "gugum",
             "origin": "https://a.ts.net",
@@ -147,7 +212,7 @@ class ReconcilerHookTest(unittest.TestCase):
         }
         args["evidence"]["data"].update(
             {
-                "code-sha256": "198a870fec16782aa876ff6148624d20ac51ad69605c1da56899cf0b2293691f",
+                "code-sha256": args["codeSha256"],
                 "provider-id": "42",
                 "outpost-id": "01234567-89ab-cdef-0123-456789abcdef",
             }

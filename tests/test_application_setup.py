@@ -87,7 +87,11 @@ else:
 
     def invoke(self, *args, success=True, **env):
         result = subprocess.run(
-            [self.script, *args], env=self.env | env, capture_output=True, text=True
+            [self.script, *args],
+            env=self.env | env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
         )
         self.assertEqual(result.returncode == 0, success, result.stderr)
         if not self.log.exists():
@@ -99,9 +103,7 @@ else:
     def test_deploy_waits_for_closed_registration_then_reuses_release(self):
         overrides = self.values.parent / "release inputs.yaml"
         overrides.write_text("{}")
-        closed, opened = self.invoke(
-            GATEWAY_ACCESS_VERIFIED="true", APP_OVERRIDES_FILE=str(overrides)
-        )
+        closed, opened = self.invoke(APP_OVERRIDES_FILE=str(overrides))
         for args in (closed, opened):
             self.assertEqual(args[args.index("--namespace") + 1], "sample")
             self.assertIn("--wait-for-jobs", args)
@@ -267,97 +269,27 @@ else:
         finally:
             os.close(master)
 
-    @unittest.skipIf(os.name == "nt", "requires a Unix pseudo-terminal")
-    def test_guided_activation_requires_confirmation(self):
-        import pty
-
-        for response, expected_upgrades in (("NO", 1), ("VERIFIED", 2)):
-            with self.subTest(response=response):
-                master, slave = pty.openpty()
-                try:
-                    process = subprocess.Popen(
-                        [self.script],
-                        env=self.env,
-                        stdin=slave,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                        text=True,
-                    )
-                    os.close(slave)
-                    os.write(master, (response + "\n").encode())
-                    _, error = process.communicate(timeout=30)
-                    self.assertEqual(
-                        process.returncode == 0, response == "VERIFIED", error
-                    )
-                    upgrades = self.log.read_text().splitlines()
-                    self.assertEqual(len(upgrades), expected_upgrades)
-                    self.assertIn("gateway.routes.enabled=false", upgrades[0])
-                    if expected_upgrades == 2:
-                        self.assertIn("gateway.routes.enabled=true", upgrades[1])
-                    self.log.unlink()
-                finally:
-                    os.close(master)
-
-    @unittest.skipIf(os.name == "nt", "requires a Unix pseudo-terminal")
-    def test_guided_rerun_preserves_active_routes(self):
-        import pty
-
-        for response in ("NO", "VERIFIED"):
-            with self.subTest(response=response):
-                master, slave = pty.openpty()
-                try:
-                    process = subprocess.Popen(
-                        [self.script],
-                        env=self.env | {"STATUS": "deployed", "ACTIVE": "true"},
-                        stdin=slave,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                        text=True,
-                    )
-                    os.close(slave)
-                    os.write(master, (response + "\n").encode())
-                    _, error = process.communicate(timeout=30)
-                    self.assertEqual(
-                        process.returncode == 0, response == "VERIFIED", error
-                    )
-                    if response == "VERIFIED":
-                        upgrades = self.log.read_text().splitlines()
-                        self.assertEqual(len(upgrades), 1)
-                        self.assertIn("gateway.routes.enabled=true", upgrades[0])
-                        self.log.unlink()
-                    else:
-                        self.assertFalse(self.log.exists())
-                finally:
-                    os.close(master)
-
-    def test_activation_requires_approval_and_successful_registration(self):
-        (closed,) = self.invoke(success=False)
-        self.assertIn("gateway.routes.enabled=false", closed)
-        self.assertFalse(self.invoke("activate", STATUS="deployed", success=False))
-        approved = {"GATEWAY_ACCESS_VERIFIED": "true"}
-        self.assertFalse(self.invoke("activate", success=False, **approved))
-        self.assertFalse(
-            self.invoke("activate", success=False, STATUS="failed", **approved)
-        )
+    def test_activation_requires_successful_registration(self):
+        self.assertFalse(self.invoke("activate", success=False))
+        self.assertFalse(self.invoke("activate", success=False, STATUS="failed"))
         self.values.unlink()
-        (opened,) = self.invoke("activate", STATUS="deployed", **approved)
+        (opened,) = self.invoke("activate", STATUS="deployed")
+        self.assertIn("--reset-then-reuse-values", opened)
+        self.assertIn("gateway.automaticReconciliation=true", opened)
         self.assertIn("gateway.routes.enabled=true", opened)
 
     def test_failed_registration_stops_deployment(self):
-        (closed,) = self.invoke(
-            success=False, FAIL_UPGRADE="1", GATEWAY_ACCESS_VERIFIED="true"
-        )
+        (closed,) = self.invoke(success=False, FAIL_UPGRADE="1")
         self.assertIn("gateway.routes.enabled=false", closed)
+        self.assertIn("gateway.policyConfigured=false", closed)
 
     def test_updates_preserve_routes_unless_explicitly_restaged(self):
         active = {"STATUS": "deployed", "ACTIVE": "true"}
         self.assertFalse(self.invoke("register", success=False, **active))
-        self.assertFalse(self.invoke(success=False, **active))
-        (opened,) = self.invoke(GATEWAY_ACCESS_VERIFIED="true", **active)
+        (opened,) = self.invoke(**active)
         self.assertIn("gateway.routes.enabled=true", opened)
-        closed, opened = self.invoke(
-            ALLOW_ROUTE_DOWNTIME="true", GATEWAY_ACCESS_VERIFIED="true", **active
-        )
+        self.assertIn("gateway.automaticReconciliation=true", opened)
+        closed, opened = self.invoke(ALLOW_ROUTE_DOWNTIME="true", **active)
         self.assertIn("gateway.routes.enabled=false", closed)
         self.assertIn("gateway.routes.enabled=true", opened)
 
@@ -366,22 +298,19 @@ else:
             self.assertFalse(self.invoke(success=False, APP_NAME=name))
         self.assertFalse(self.invoke(success=False, STATUS="pending-upgrade"))
         self.assertFalse(self.invoke(success=False, APP_OVERRIDES_FILE="missing"))
-        self.assertFalse(self.invoke(success=False, GATEWAY_ACCESS_VERIFIED="yes"))
+        self.assertFalse(self.invoke(success=False, ALLOW_ROUTE_DOWNTIME="yes"))
 
     def test_register_only_and_non_sibling_values(self):
         alternate = self.values.with_name("reviewed values.yaml")
         self.values.rename(alternate)
-        (closed,) = self.invoke(
-            "register", APP_VALUES_FILE=str(alternate), GATEWAY_ACCESS_VERIFIED="true"
-        )
+        (closed,) = self.invoke("register", APP_VALUES_FILE=str(alternate))
         self.assertIn(str(alternate), closed)
         self.assertIn("gateway.routes.enabled=false", closed)
 
     def test_failed_release_recovery_requires_explicit_restage(self):
         self.assertFalse(self.invoke(success=False, STATUS="failed"))
-        (closed,) = self.invoke(
-            STATUS="failed", ALLOW_ROUTE_DOWNTIME="true", success=False
-        )
+        closed, opened = self.invoke(STATUS="failed", ALLOW_ROUTE_DOWNTIME="true")
+        self.assertIn("gateway.routes.enabled=true", opened)
         self.assertIn("gateway.routes.enabled=false", closed)
 
     def test_missing_or_ambiguous_portal_never_upgrades(self):
@@ -402,7 +331,6 @@ else:
         migration = {
             "STATUS": "deployed",
             "PORTAL": self.portal("new.example.ts.net"),
-            "GATEWAY_ACCESS_VERIFIED": "true",
         }
         self.assertFalse(self.invoke("activate", success=False, **migration))
         self.assertFalse(self.invoke(success=False, ACTIVE="true", **migration))

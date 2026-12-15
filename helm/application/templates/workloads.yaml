@@ -1,4 +1,5 @@
 {{- $root := . }}
+{{- $infra := include "application.infrastructure" . | fromYaml }}
 {{- $app := default .Release.Name .Values.nameOverride }}
 {{- $configDigest := "" }}
 {{- if and .Values.gateway.registration.enabled .Values.applicationConfig.enabled }}
@@ -6,6 +7,10 @@
 {{- end }}
 {{- range $name, $componentValues := .Values.components }}
 {{- $component := mustMergeOverwrite (deepCopy $root.Values.componentDefaults) (deepCopy $componentValues) }}
+{{- $probes := dict }}
+{{- with $component.probes }}
+{{- $probes = required (printf "unknown probe profile %v" .) (index $root.Values.probeProfiles .) }}
+{{- end }}
 {{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $name) }}{{ fail (printf "invalid component name %s" $name) }}{{ end }}
 ---
 apiVersion: apps/v1
@@ -46,11 +51,11 @@ spec:
       {{- end }}
       containers:
         - name: {{ $name | quote }}
-          {{- with ($component.securityContext | default $root.Values.containerSecurityContext) }}
-          securityContext: {{- toYaml . | nindent 12 }}
-          {{- else }}
-          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [NET_RAW] }, seccompProfile: { type: RuntimeDefault } }
+          {{- $security := mustMergeOverwrite (deepCopy $root.Values.containerSecurityContext) ($component.securityContext | default dict) }}
+          {{- if and $security.runAsNonRoot (eq (toString $security.runAsUser) "0") }}
+          {{- fail (printf "%s: runAsUser 0 conflicts with runAsNonRoot" $name) }}
           {{- end }}
+          securityContext: {{- toYaml $security | nindent 12 }}
           {{- $repository := $component.image.repository }}
           {{- if and (not $repository) $root.Values.imageRepositoryRoot }}
           {{- if not (regexMatch `^[a-z0-9][a-z0-9.-]*(/[a-z0-9]+([._-][a-z0-9]+)*)*$` $root.Values.imageRepositoryRoot) }}{{ fail "imageRepositoryRoot must be a registry and optional lowercase namespace without a scheme" }}{{ end }}
@@ -78,22 +83,13 @@ spec:
           {{- end }}
           envFrom: {{- toYaml $envFrom | nindent 12 }}
           {{- end }}
-          {{- with $component.env }}
-          {{- $env := deepCopy . }}
-          {{- if $root.Values.infrastructure.useNameConventions }}
-          {{- $infra := include "application.infrastructure" $root | fromYaml }}
-          {{- range $item := $env }}
-          {{- if and $item.valueFrom $item.valueFrom.secretKeyRef (not (hasKey $item.valueFrom.secretKeyRef "name")) }}
-          {{- $_ := set $item.valueFrom.secretKeyRef "name" $infra.credentialsSecretName }}
+          {{- with include "application.environment" (dict "root" $root "component" $component "infra" $infra) }}
+          env: {{- . | nindent 12 }}
           {{- end }}
-          {{- end }}
-          {{- end }}
-          env: {{- toYaml $env | nindent 12 }}
-          {{- end }}
-          {{- with $component.readinessProbe }}
+          {{- with ($component.readinessProbe | default $probes.readinessProbe) }}
           readinessProbe: {{- toYaml . | nindent 12 }}
           {{- end }}
-          {{- with $component.livenessProbe }}
+          {{- with ($component.livenessProbe | default $probes.livenessProbe) }}
           livenessProbe: {{- toYaml . | nindent 12 }}
           {{- end }}
           {{- with $component.resources }}

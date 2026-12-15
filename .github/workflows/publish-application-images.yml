@@ -92,11 +92,12 @@ jobs:
                   sys.exit(f'invalid image settings for {name}')
               image = image_values.get('repository', image_defaults.get('repository'))
               if not image:
-                  image_root, app_name = values.get('imageRepositoryRoot'), values.get('nameOverride')
+                  image_root = values.get('imageRepositoryRoot', 'ghcr.io/hehmde-lab')
+                  app_name = values.get('nameOverride', os.environ['REPOSITORY'].split('/')[-1])
                   if not isinstance(image_root, str) or not re.fullmatch(r'[a-z0-9][a-z0-9.-]*(/[a-z0-9]+([._-][a-z0-9]+)*)*', image_root):
                       sys.exit('invalid imageRepositoryRoot')
                   if not isinstance(app_name, str) or not re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*', app_name):
-                      sys.exit('nameOverride is required for derived image repositories')
+                      sys.exit('invalid nameOverride')
                   image = f'{image_root}/{app_name}/{name}'
               expected = f"ghcr.io/{os.environ['REPOSITORY'].lower()}/{name}"
               if image != expected:
@@ -164,6 +165,23 @@ jobs:
           if-no-files-found: error
           retention-days: 30
           overwrite: true
+      - name: Verify application image user
+        env:
+          IMAGE: ${{ matrix.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull --platform linux/arm64 "$IMAGE@$DIGEST"
+          docker image inspect "$IMAGE@$DIGEST" | python -I -c '
+          import json, re, sys
+          image, = json.load(sys.stdin)
+          if (image["Os"], image["Architecture"]) != ("linux", "arm64"):
+              sys.exit("Expected the linux/arm64 application image")
+          user = image["Config"].get("User", "")
+          if not isinstance(user, str) or not re.fullmatch(r"[1-9][0-9]*(?::[0-9]+)?", user):
+              sys.exit("Application image requires a numeric non-root USER, e.g. 10001:10001")
+          '
       - name: Record component digest
         env:
           NAME: ${{ matrix.name }}
