@@ -158,8 +158,50 @@ class SetupOciTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("authorization.tailscale.isolationManaged=true", trace)
         self.assertIn("https://new-gateway.tail123.ts.net", result.stdout)
+        self.assertNotIn("Gateway domain", result.stderr)
         result, trace = self.run_setup(args=("--gateway-name",))
         self.assertNotEqual(result.returncode, 0)
+
+    def test_gateway_domain_prompt_accepts_short_name(self):
+        self.auth.touch()
+        result, trace = self.run_setup(
+            HOME_PLATFORM_GATEWAY_NAME="", input_text="my-home\n"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Gateway domain", result.stderr)
+        self.assertIn(
+            "identity.authentik.baseUrl=https://my-home.tail123.ts.net", trace
+        )
+
+    def test_gateway_domain_prompt_rejects_malformed_input_before_install(self):
+        self.auth.touch()
+        for domain in ("", "-home", "home.example.org", "https://home.tail123.ts.net/"):
+            with self.subTest(domain=domain):
+                result, trace = self.run_setup(
+                    HOME_PLATFORM_GATEWAY_NAME="", input_text=domain + "\n"
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("create configmap home-platform-fresh-install", trace)
+                self.assertNotIn("helm upgrade", trace)
+
+    def test_gateway_domain_must_match_operator_tailnet_before_identity(self):
+        self.auth.touch()
+        result, trace = self.run_setup(
+            HOME_PLATFORM_GATEWAY_NAME="", input_text="home.other.ts.net\n"
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("tail123.ts.net", result.stderr)
+        self.assertNotIn("identity.authentik.enabled=true", trace)
+        self.assertNotIn("publishIngress=true", trace)
+
+    def test_new_gateway_domain_requires_name_without_terminal(self):
+        self.auth.touch()
+        result, trace = self.run_setup(
+            HOME_PLATFORM_GATEWAY_NAME="", TEST_NONINTERACTIVE="1", input_text=""
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--gateway-name", result.stderr)
+        self.assertNotIn("helm upgrade", trace)
 
     def test_initializer_runs_before_platform_setup(self):
         result, trace = self.run_setup()
@@ -182,6 +224,7 @@ class SetupOciTests(unittest.TestCase):
         result, trace = self.existing_gateway(
             isolated=False,
             full_setup=True,
+            HOME_PLATFORM_GATEWAY_NAME="",
             input_text="",
             TEST_NONINTERACTIVE="1",
             TEST_ISOLATED=json.dumps(self.gateway_values()),
@@ -189,6 +232,7 @@ class SetupOciTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("VERIFIED", result.stdout + result.stderr)
+        self.assertNotIn("Gateway domain", result.stderr)
         self.assertIn("--platform-only", result.stderr)
         self.assertIn("publish ingress to the tailnet", result.stderr)
         self.assertEqual(trace.count("init-server "), 1)
@@ -221,12 +265,19 @@ class SetupOciTests(unittest.TestCase):
         self.auth.touch()
         result, trace = self.run_setup(
             full_setup=True,
-            input_text="",
+            HOME_PLATFORM_GATEWAY_NAME="",
+            input_text="platform.tail123.ts.net\n",
             TEST_VALUES=values(isolated=False),
             TEST_ISOLATED=values(),
             TEST_ACTIVE=values(enabled=True),
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr.count("Gateway domain"), 1)
+        self.assertIn(
+            "identity.authentik.baseUrl=https://platform.tail123.ts.net ", trace
+        )
+        self.assertIn("authorization.domain=platform.tail123.ts.net ", trace)
+        self.assertIn("authorization.tailscale.hostname=platform ", trace)
         self.assertEqual(trace.count("helm show chart "), 1)
         self.assertEqual(trace.count("create configmap home-platform-fresh-install"), 1)
         upgrades = [
@@ -551,9 +602,28 @@ class SetupOciTests(unittest.TestCase):
             TEST_IDENTITY_ENABLED="true",
             TEST_IDENTITY_ORIGIN="https://platform.example.ts.net",
             HOME_PLATFORM_GATEWAY_NAME="",
+            input_text="\n",
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Gateway domain", result.stderr)
+        self.assertIn("platform.example.ts.net", result.stderr)
         self.assertIn("--set identity.authentik.bootstrap.automated=true", trace)
+        self.assertNotIn("--set-string identity.authentik.baseUrl=", trace)
+
+    def test_existing_gateway_domain_rejects_rename_or_different_tailnet(self):
+        for domain in ("renamed", "platform.other.ts.net"):
+            with self.subTest(domain=domain):
+                result, trace = self.existing_gateway(
+                    HOME_PLATFORM_GATEWAY_NAME="", input_text=domain + "\n"
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("helm upgrade", trace)
+
+    def test_existing_gateway_domain_accepts_exact_hostname(self):
+        result, trace = self.existing_gateway(
+            HOME_PLATFORM_GATEWAY_NAME="", input_text="platform.example.ts.net\n"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("--set-string identity.authentik.baseUrl=", trace)
 
     def test_missing_tailnet_domain_refuses_identity_upgrade(self):

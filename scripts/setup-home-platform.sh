@@ -30,6 +30,7 @@ select_stage() {
 parse_arguments() {
   local key value
   gateway_name=${HOME_PLATFORM_GATEWAY_NAME:-}
+  requested_domain=
   migration_ready=${HOME_PLATFORM_SHARED_PROVIDER_MIGRATION_READY:-false}
   stage=
   # Explicit false values historically selected a platform-only upgrade.
@@ -211,14 +212,36 @@ inspect_installation() {
   esac
 }
 
-prepare_installation() {
-  if ! enabled identity; then
-    if [[ -z $gateway_name ]]; then
-      [[ -t 0 ]] || fail 'Supply --gateway-name NAME.'
-      read -r -p 'Gateway name (for example platform-gateway): ' gateway_name
-    fi
-    validate_gateway_name "$gateway_name"
+choose_gateway_domain() {
+  local current=${state[origin]#https://} answer
+  [[ -z $gateway_name ]] || return 0
+  if ! [[ -t 0 ]]; then
+    [[ -n $current ]] || fail 'Supply --gateway-name NAME.'
+    return 0
   fi
+  if [[ -n $current ]]; then
+    printf 'Gateway domain [%s] (Enter to keep, renaming requires migration): ' "$current" >&2
+  else
+    printf 'Gateway domain (short name or full MagicDNS hostname, without https://): ' >&2
+  fi
+  IFS= read -r answer || fail 'Cannot read the gateway domain.'
+  if [[ -n $current ]]; then
+    [[ -z $answer || $answer == "$current" || $answer == "${current%%.*}" ]] ||
+      fail 'Changing an existing authentik origin requires a separately reviewed Helm upgrade.'
+    return 0
+  fi
+
+  gateway_name=${answer%%.*}
+  validate_gateway_name "$gateway_name"
+  if [[ $answer == *.* ]]; then
+    [[ ${answer#*.} =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.ts\.net$ ]] ||
+      fail 'Expected a full MagicDNS hostname under the Tailscale tailnet domain.'
+    requested_domain=$answer
+  fi
+}
+
+prepare_installation() {
+  choose_gateway_domain
   if ! $upgrading; then
     kubectl create namespace platform --dry-run=client -o yaml | kubectl apply -f - >/dev/null
     kubectl -n platform create configmap home-platform-fresh-install >/dev/null
@@ -243,6 +266,8 @@ initialize_identity() {
   fi
   wait_for_operator
   tailnet_domain=$(python3 "$SCRIPT_DIR/tailscale-domain.py")
+  [[ -z $requested_domain || $requested_domain == "$gateway_name.$tailnet_domain" ]] ||
+    fail "Gateway domain must match the discovered tailnet domain $tailnet_domain."
   authentik_origin="https://$gateway_name.$tailnet_domain"
   echo "Using future Authentik origin $authentik_origin; verify the assigned gateway address before exposing it."
 }

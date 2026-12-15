@@ -42,25 +42,33 @@ these credentials available for hidden prompts in a private terminal.
 
 ## 2. Install the platform
 
-Choose an unused lowercase DNS label for the shared gateway. Omit `--gateway-name`
-to enter it when prompted. **The default command isolates Traefik and publishes
+**The default command isolates Traefik and publishes
 the gateway to the tailnet without stopping for confirmation.** This can interrupt
 LAN access. Review [private access](tailscale-access.md) before running it.
 Use `--platform-only` and the individual stage commands if you need to test
 isolation, MFA or recovery before publication.
 
 ```bash
-sudo bash scripts/setup-home-platform.sh --gateway-name platform-gateway
+sudo bash scripts/setup-home-platform.sh
 sudo k3s secrets-encrypt status
 sudo k3s kubectl get nodes -l home-platform/storage=true -o wide
 sudo helm version --short
 ```
 
-To install or upgrade the platform without advancing the gateway stages, run
-`sudo bash scripts/setup-home-platform.sh --platform-only --gateway-name platform-gateway`
-instead. Omit the name on upgrades to reuse the existing origin. This mode
-preserves an already published gateway and checks its managed proxy approval.
+At **Gateway domain**, enter an unused lowercase name such as `home` or the
+full hostname such as `home.tail123.ts.net`, without `https://` or a path.
+Setup discovers your tailnet's DNS suffix from the operator and checks that
+any full hostname uses it. On reruns, press Enter to keep the displayed domain.
+Changing an existing Authentik address requires a separate migration.
+
+To skip the prompt, pass a short name with `--gateway-name home` or set
+`HOME_PLATFORM_GATEWAY_NAME` in the setup process. Without a terminal, setup
+requires a name for a new gateway and reuses an existing domain automatically.
 Missing credentials still require a private terminal.
+
+To install or upgrade the platform without advancing the gateway stages, run
+`sudo bash scripts/setup-home-platform.sh --platform-only` instead. This mode
+preserves an already published gateway and checks its managed proxy approval.
 
 A fresh run upgrades Debian packages, prepares `/var/lib/platform/postgres`
 and `/var/lib/platform/silo`, and enables periodic TRIM if discard succeeds.
