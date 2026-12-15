@@ -1,0 +1,140 @@
+"""Validate kubectl, Helm and GitHub release data for setup-application.sh."""
+
+import base64
+import json
+import re
+import sys
+
+DNS_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+
+
+def portal_origin(ingress):
+    spec = ingress["spec"]
+    rules = spec["rules"]
+    if spec.get("ingressClassName") != "traefik" or len(rules) != 1:
+        raise ValueError("Expected a single Traefik portal rule")
+    host = rules[0]["host"]
+    if not re.fullmatch(rf"{DNS_LABEL}\.{DNS_LABEL}\.ts\.net", host):
+        raise ValueError("Expected the Tailscale HTTPS portal hostname")
+    return "https://" + host
+
+
+def release_status(records, app):
+    if not isinstance(records, list) or len(records) > 1:
+        raise ValueError("Unexpected Helm release listing")
+    if not records:
+        return ""
+    record = records[0]
+    if record["name"] != app or not record["chart"].startswith("application-"):
+        raise ValueError("Unexpected Helm release")
+    if record["status"] not in ("deployed", "failed"):
+        raise ValueError("Resolve existing Helm state: " + record["status"])
+    return record["status"]
+
+
+def active_routes(values, origin, mode, downtime):
+    gateway = values["gateway"]
+    enabled = gateway["routes"]["enabled"]
+    if not isinstance(enabled, bool):
+        raise ValueError("Cannot determine current gateway state")
+    if gateway.get("origin") != origin and (
+        mode == "activate" or (enabled and downtime != "true")
+    ):
+        raise ValueError(
+            "Gateway origin changed. Register with routes closed before activation. "
+            "Use --allow-route-downtime for active routes."
+        )
+    return str(enabled).lower()
+
+
+def selected_run(runs):
+    if not isinstance(runs, list) or len(runs) != 1:
+        raise ValueError("No successful publication found")
+    run = runs[0]
+    if not re.fullmatch(r"[a-f0-9]{40}", run["headSha"]):
+        raise ValueError("Invalid source SHA")
+    for key in ("databaseId", "attempt"):
+        if type(run[key]) is not int or run[key] < 1:
+            raise ValueError("Invalid run metadata")
+    return f"{run['databaseId']} {run['headSha']} {run['attempt']} {run['url']}"
+
+
+def image_overrides(release, repo, sha, run, attempt):
+    if (
+        release.get("schemaVersion") != 1
+        or release.get("source") != {"repository": repo, "sha": sha}
+        or release.get("release") != f"run-{run}-{attempt}"
+    ):
+        raise ValueError("Release identity does not match the selected workflow run")
+    components = release.get("components")
+    if not isinstance(components, dict) or not components:
+        raise ValueError("Invalid components")
+    overrides = {}
+    for name, item in components.items():
+        expected = f"ghcr.io/{repo.lower()}/{name}"
+        if (
+            not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name)
+            or item.get("repository") != expected
+            or not re.fullmatch(r"sha256:[a-f0-9]{64}", item.get("digest", ""))
+        ):
+            raise ValueError("Invalid component record")
+        overrides[name] = {"image": {"repository": expected, "digest": item["digest"]}}
+    return {"components": overrides}
+
+
+def registry_secret(rendered, manifest):
+    match = re.search(r'^  setting: "([A-Za-z0-9+/=]+)"$', rendered, re.M)
+    if not match:
+        raise ValueError("Cannot inspect application settings")
+    settings = json.loads(base64.b64decode(match.group(1), validate=True))
+    if manifest:
+        with open(manifest) as source:
+            release = json.load(source)
+        if set(settings["components"]) != set(release["components"]):
+            raise ValueError("Release components do not match application values")
+    registry = settings["registry"]
+    if not isinstance(registry, dict) or not isinstance(registry.get("enabled"), bool):
+        raise ValueError("Invalid registry configuration")
+    if not registry["enabled"]:
+        return ""
+    name = registry.get("name")
+    if (
+        not isinstance(name, str)
+        or len(name) > 253
+        or not all(re.fullmatch(DNS_LABEL, label) for label in name.split("."))
+    ):
+        raise ValueError("Invalid registry Secret name")
+    return name
+
+
+def main():
+    command, *args = sys.argv[1:]
+    sys.stdout.reconfigure(newline="\n")
+    if command == "settings":
+        print(registry_secret(sys.stdin.read(), *args))
+        return
+    data = json.load(sys.stdin)
+    if command == "portal":
+        print(portal_origin(data))
+    elif command == "release":
+        print(release_status(data, *args))
+    elif command == "gateway":
+        print(active_routes(data, *args))
+    elif command == "run":
+        print(selected_run(data))
+    elif command == "manifest":
+        overrides = image_overrides(data, *args[:-1])
+        with open(args[-1], "w") as output:
+            json.dump(overrides, output)
+        print(json.dumps(data, indent=2))
+    else:
+        raise ValueError("Unknown application release check")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (AttributeError, KeyError, TypeError, json.JSONDecodeError):
+        sys.exit("Malformed application release data")
+    except ValueError as error:
+        sys.exit(str(error))

@@ -94,17 +94,24 @@ For signed URLs, the issuing component requests both `media` and `gateway` in `c
 
 ## Deploy a protected application
 
-For an application whose components are all published by its `publish-images.yml` workflow, a trusted operator can select the latest successful publication without retaining values files:
+Run [application setup](../scripts/setup-application.sh) from a trusted Home Platform checkout with the local `helm/application` chart matching the installed platform. Keep the scripts and chart at the same revision through activation. The [managed gateway](runbooks/tailscale-access.md#managed-setup) and reconciler must be ready. Use Helm, kubectl, Python 3 and an administrator kubeconfig. Select the cluster with `--kubeconfig FILE` or `KUBECONFIG`. The default is `/etc/rancher/k3s/k3s.yaml`.
+
+### Choose release inputs
+
+Use `--app NAME` for the release and namespace, or enter the name when prompted. For `register` and `deploy`, choose one source of inputs.
+
+- **Local files.** Setup reads `../NAME/platform-values.yaml` relative to the checkout. Use `--values FILE` for another location and `--overrides FILE` for reviewed settings such as image digests. Repeat overrides on each deploy or registration because setup resets release inputs. Command-line inputs take precedence over `APP_NAME`, `APP_VALUES_FILE` and `APP_OVERRIDES_FILE`.
+- **Published release.** With authenticated GitHub CLI access, use `--latest-release OWNER/REPOSITORY` without local values or overrides. Every component must be published by the application's `publish-images.yml` workflow. Review the selected commit and image scans. A successful publication can include HIGH or CRITICAL findings.
 
 ```bash
-scripts/setup-application.sh --app example-app --latest-release owner/example-app
+scripts/setup-application.sh register --app example-app --latest-release owner/example-app
 ```
 
-This requires authenticated GitHub CLI access, Helm, kubectl and Python 3. It downloads the run's retained release-manifest artifact and the application values at its source commit. It verifies release identity, component names and image digests. A successful run does not mean its scan findings have been approved. Missing or expired artifacts stop deployment. The script registers routes closed and then activates them using automatic revision evidence. The selected commit must declare the `config.uses` groups or legacy gateway key mappings expected by the published images. Publish a new release when the configuration changes. Applications with components excluded from the image publication are not supported by this option.
+Setup downloads the latest successful main run's `release-manifest` artifact and the values at its source commit. It checks the release identity, component set, image repositories and digests. Missing or expired artifacts stop deployment. Publish a new release when the configuration changes.
 
-Use a trusted Home Platform checkout with the local `helm/application` chart matching the installed platform. The [managed gateway](runbooks/tailscale-access.md#managed-setup) and reconciler must be ready. Run as a trusted operator with Helm, kubectl, Python 3 and the intended kubeconfig. The default is `/etc/rancher/k3s/k3s.yaml`.
+With either source, `registryPullSecret.enabled` tells setup to reuse a valid application Secret or prompt for separate GHCR read credentials. The platform pull Secret stays in its own namespace.
 
-Use `--app NAME` to select the release, namespace and sibling `../NAME/platform-values.yaml`. Without it, setup prompts for the application name. Use `--values FILE` for another location and `--overrides FILE` for reviewed settings such as image digests. Repeat overrides on each deploy or registration because the script resets release inputs. When registry access is enabled, setup reuses a valid application Secret or prompts for separate GHCR read credentials. The platform pull Secret stays in its own namespace. Existing `APP_NAME`, `APP_VALUES_FILE` and `APP_OVERRIDES_FILE` environment variables remain supported; command-line inputs take precedence.
+### Check the protected paths
 
 The script reads the host from `platform/platform-authentik-portal` and pins `gateway.origin` to that HTTPS origin for both stages. Application releases create no additional Tailscale endpoints. The slug is the release name unless `nameOverride` is set. Keep it unique and immutable. Paths belonging to the portal and other platform services are reserved.
 
@@ -141,26 +148,26 @@ gateway:
 
 Keep registration enabled so a direct Helm install closes ingress during registration. Setup supplies the origin and controls reconciliation and route activation. For an offline render only, pass `--set gateway.registration.enabled=false --set-string gateway.origin=https://portal.example.ts.net` and omit bootstrap from the test input. Inspect the [standard environment names](../helm/application/README.md#component-configuration). Change the application and declaration together when migrating from legacy ConfigMap key mappings. The [migration procedure](../helm/home-platform/AUTHORIZATION.md#migrate-from-per-application-providers) applies to existing per-app providers.
 
-For a first deployment, register with routes closed and inspect the shared provider, outpost assignment and app-specific users-group binding.
+### Register and activate
+
+For a first deployment, register with routes closed using the published release command above or local files as shown below. Inspect the shared provider, outpost assignment and app-specific users-group binding.
 
 ```bash
 scripts/setup-application.sh register --app example-app --overrides /path/to/reviewed-values.yaml
 ```
 
-Activation reuses the registered values and verifies evidence for the preceding Helm revision.
+Activation reuses the registered values and image digests and verifies evidence for the preceding Helm revision. Check membership, MFA, recovery and nonmember denial separately.
 
 ```bash
 scripts/setup-application.sh activate --app example-app
 ```
 
-The default deploy mode installs registration with routes closed and then activates them after the automatic revision evidence check.
+### Deploy in one invocation
 
-The evidence check does not test membership, MFA, recovery or nonmember denial. Successful image publication can include HIGH or CRITICAL scan findings.
-
-Run both stages in one invocation. A failed first stage stops deployment.
+The default `deploy` mode runs registration and activation in sequence when routes are closed. A failed first stage stops deployment. With active routes, a routine deploy keeps them open and checks the previous evidence in one upgrade.
 
 ```bash
 scripts/setup-application.sh --app example-app
 ```
 
-Routine reruns preserve active routes and check the previous evidence. For the migration from the single-slot verifier, a changed blueprint or reviewed recovery from a failed release, schedule downtime and run `scripts/setup-application.sh register --app example-app --allow-route-downtime`, then recheck and activate. Inspect failed hooks and any retained [outpost lock](../helm/home-platform/AUTHORIZATION.md#outpost-lock) first. A failed post-upgrade hook can leave routes active. Confirm one app cannot use another app's group membership, check signed media, and test direct service denial after each change.
+For the migration from the single-slot verifier, a changed blueprint or reviewed recovery from a failed release, schedule downtime. Inspect failed hooks and any retained [outpost lock](../helm/home-platform/AUTHORIZATION.md#outpost-lock) first. A failed post-upgrade hook can leave routes active. Repeat registration with the reviewed inputs and `--allow-route-downtime`, then recheck and activate. Confirm one app cannot use another app's group membership, check signed media and test direct service denial after each change.

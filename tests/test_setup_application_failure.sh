@@ -11,7 +11,7 @@ cat >"$tmp/helm" <<'EOF'
 #!/usr/bin/env bash
 case "$1" in
   list) echo '[]' ;;
-  template) echo '  setting: "eyJlbmFibGVkIjpmYWxzZX0="' ;;
+  template) echo '  setting: "eyJyZWdpc3RyeSI6eyJlbmFibGVkIjpmYWxzZX19"' ;;
   upgrade) echo "$*" >> "$TEST_LOG"; exit 1 ;;
   *) exit 2 ;;
 esac

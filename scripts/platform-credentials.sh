@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Sourced by setup-home-platform.sh for registry and service credentials.
+# Both setup scripts use secret_state and create_registry_secret for registry access.
 CREDENTIALS_DIR=/root/home-platform-credentials
 
 login_to_ghcr() {
@@ -75,14 +75,14 @@ check_platform_secrets() {
 
 # Use pipes for Secret payloads: neither token nor dockerconfig enters argv or disk.
 create_registry_secret() {
-  local ns=$1
+  local ns=$1 name=${2:-ghcr-pull}
   if ! printf '%s\0%s' "$registry_user" "$registry_token" | python3 -c '
 import base64, json, sys
 user, token = sys.stdin.buffer.read().split(b"\0", 1)
 auth = base64.b64encode(user + b":" + token).decode("ascii")
 config = json.dumps({"auths": {"ghcr.io": {"auth": auth}}}, separators=(",", ":"))
-json.dump({"apiVersion":"v1", "kind":"Secret", "metadata":{"name":"ghcr-pull", "namespace":sys.argv[1]}, "type":"kubernetes.io/dockerconfigjson", "stringData":{".dockerconfigjson":config}}, sys.stdout)
-' "$ns" | kubectl create -f - >/dev/null 2>&1; then
+json.dump({"apiVersion":"v1", "kind":"Secret", "metadata":{"name":sys.argv[2], "namespace":sys.argv[1]}, "type":"kubernetes.io/dockerconfigjson", "stringData":{".dockerconfigjson":config}}, sys.stdout)
+' "$ns" "$name" | kubectl create -f - >/dev/null 2>&1; then
     echo "Could not create image-pull Secret in $ns; inspect access and retry." >&2
     return 1
   fi

@@ -18,6 +18,11 @@ class ApplicationSetupTest(unittest.TestCase):
         self.script = root / "platform/scripts/setup-application.sh"
         self.script.parent.mkdir(parents=True)
         shutil.copy(SCRIPT, self.script)
+        for helper in ("application-release.py", "platform-credentials.sh"):
+            shutil.copy(SCRIPT.with_name(helper), self.script.parent)
+        chart = self.script.parents[1] / "helm/application"
+        chart.mkdir(parents=True)
+        shutil.copy(SCRIPT.parents[1] / "helm/application/values.yaml", chart)
         self.values = root / "sample/platform-values.yaml"
         self.values.parent.mkdir()
         self.values.write_text("{}")
@@ -55,15 +60,19 @@ else:
 import json, os, sys
 args = sys.argv[1:]
 if args[0] == "template":
-    import base64
-    value = {"enabled": os.getenv("REGISTRY_ENABLED") == "true", "name": os.getenv("REGISTRY_NAME", "ghcr-pull")}
-    print('  setting: "' + base64.b64encode(json.dumps(value).encode()).decode() + '"')
+    os.execv(os.environ["HELM"], ["helm", *args])
 elif args[0] == "list":
     status = os.getenv("STATUS")
     print(json.dumps([{"name":"sample", "status":status, "chart":"application-0.1.0"}] if status else []))
 elif args[0] == "get":
-    print(json.dumps({"gateway":{"origin":os.environ["OLD_ORIGIN"],"routes":{"enabled":os.getenv("ACTIVE") == "true"}}}))
+    active = os.getenv("ACTIVE") == "true" or os.path.exists(os.environ["LOG"] + ".active")
+    print(json.dumps({"gateway":{"origin":os.environ["OLD_ORIGIN"],"routes":{"enabled":active}}}))
 elif args[0] == "upgrade":
+    if os.getenv("CHECK_DIGEST") and "--install" in args:
+        values, overrides = [args[i + 1] for i, arg in enumerate(args) if arg == "-f"]
+        with open(overrides) as source:
+            image = json.load(source)["components"]["web"]["image"]
+        assert image == {"digest": os.environ["CHECK_DIGEST"], "repository": "ghcr.io/lab/app/web"}
     with open(os.environ["LOG"], "a") as log:
         print(json.dumps(args), file=log)
     sys.exit(int(os.getenv("FAIL_UPGRADE", "0")))
@@ -76,6 +85,7 @@ else:
             "PORTAL": self.portal("portal.sample.ts.net"),
             "OLD_ORIGIN": ORIGIN,
             "LOG": str(self.log),
+            "HELM": shutil.which("helm"),
             "SECRET_LOG": str(root / "secret-log"),
             "PATH": f"{root}:{os.environ['PATH']}",
         }
@@ -183,47 +193,50 @@ else:
             os.close(master)
 
     def test_rejected_restage_does_not_prepare_registry(self):
+        self.values.write_text("registryPullSecret: {enabled: true}")
         upgrades = self.invoke(
             "register",
             success=False,
             STATUS="deployed",
             ACTIVE="true",
-            REGISTRY_ENABLED="true",
         )
         self.assertFalse(upgrades)
         self.assertFalse(self.log.with_suffix(".applied").exists())
         self.assertFalse(Path(self.env["SECRET_LOG"]).exists())
 
     def test_registry_secret_preflight_fails_closed_and_reuses_valid_secret(self):
-        self.invoke(success=False, REGISTRY_ENABLED="true")
-        self.assertFalse(self.log.exists())
-        self.invoke(
-            success=False, REGISTRY_ENABLED="true", REGISTRY_STATE="Opaque present"
-        )
-        self.assertFalse(self.log.exists())
+        self.values.write_text("registryPullSecret: {enabled: true}")
+        self.assertFalse(self.invoke(success=False))
+        self.assertFalse(self.invoke(success=False, REGISTRY_STATE="Opaque present"))
+        overrides = self.values.with_name("registry.yaml")
+        overrides.write_text("registryPullSecret: {name: custom-pull}")
         (closed,) = self.invoke(
             "register",
-            REGISTRY_ENABLED="true",
-            REGISTRY_NAME="custom-pull",
+            "--overrides",
+            str(overrides),
             REGISTRY_STATE="kubernetes.io/dockerconfigjson present",
         )
         self.assertIn("gateway.routes.enabled=false", closed)
+
+    def test_invalid_merged_registry_settings_cannot_mutate(self):
+        self.values.write_text("registryPullSecret: {enabled: true}")
+        overrides = self.values.with_name("registry.yaml")
+        for setting in ("name: ../invalid", 'enabled: "true"', "name: null"):
+            overrides.write_text("registryPullSecret: {" + setting + "}")
+            self.assertFalse(self.invoke("--overrides", str(overrides), success=False))
+            self.assertFalse(self.log.with_suffix(".applied").exists())
 
     @unittest.skipIf(os.name == "nt", "requires a Unix pseudo-terminal")
     def test_missing_registry_secret_is_created_from_hidden_input(self):
         import base64
         import pty
 
+        self.values.write_text("registryPullSecret: {enabled: true, name: custom-pull}")
         master, slave = pty.openpty()
         try:
             process = subprocess.Popen(
                 [self.script, "register"],
-                env=self.env
-                | {
-                    "REGISTRY_ENABLED": "true",
-                    "REGISTRY_NAME": "custom-pull",
-                    "registry_token": "inherited",
-                },
+                env=self.env | {"registry_token": "inherited"},
                 stdin=slave,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -248,12 +261,12 @@ else:
     def test_registry_creation_failure_does_not_expose_credentials(self):
         import pty
 
+        self.values.write_text("registryPullSecret: {enabled: true}")
         master, slave = pty.openpty()
         try:
             process = subprocess.Popen(
                 [self.script, "register"],
-                env=self.env
-                | {"REGISTRY_ENABLED": "true", "SECRET_CREATE_FAIL": "true"},
+                env=self.env | {"SECRET_CREATE_FAIL": "true"},
                 stdin=slave,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -277,6 +290,66 @@ else:
         self.assertIn("--reset-then-reuse-values", opened)
         self.assertIn("gateway.automaticReconciliation=true", opened)
         self.assertIn("gateway.routes.enabled=true", opened)
+
+    def test_latest_release_checks_exact_components_before_applying_images(self):
+        gh = self.log.with_name("gh")
+        gh.write_text("""#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+sha = "a" * 40
+if args[:2] == ["run", "list"]:
+    assert args[args.index("--repo") + 1] == "lab/app"
+    assert args[args.index("--status") + 1] == "success"
+    assert args[args.index("--branch") + 1] == "main"
+    print(json.dumps([{"databaseId":12, "attempt":1, "headSha":sha, "url":"sample"}]))
+elif args[:3] == ["run", "download", "12"]:
+    if os.getenv("ACTIVATE_DURING_DOWNLOAD"):
+        Path(os.environ["LOG"] + ".active").touch()
+    folder = Path(args[args.index("--dir") + 1])
+    folder.mkdir()
+    image = {"repository":"ghcr.io/lab/app/web","digest":os.environ["CHECK_DIGEST"]}
+    (folder / "release.json").write_text(json.dumps({
+        "schemaVersion":1, "release":"run-12-1", "source":{"repository":"lab/app","sha":sha},
+        "components":{"web":image},
+    }))
+elif args[:2] == ["api", "repos/lab/app/contents/platform-values.yaml?ref=" + sha]:
+    print(os.environ["DECLARATION"])
+else:
+    sys.exit(2)
+""")
+        gh.chmod(0o755)
+        args = ("--latest-release", "lab/app")
+        env = {"CHECK_DIGEST": "sha256:" + "b" * 64}
+        for components in ("{}", "{web: {}, api: {}}", "{api: {}}"):
+            declaration = (
+                "registryPullSecret: {enabled: true}\ncomponents: " + components
+            )
+            self.assertFalse(
+                self.invoke(*args, success=False, DECLARATION=declaration, **env)
+            )
+            self.assertFalse(self.log.with_suffix(".applied").exists())
+        closed, opened = self.invoke(*args, DECLARATION="components: {web: {}}", **env)
+        self.assertIn("gateway.routes.enabled=false", closed)
+        self.assertFalse(Path(closed[closed.index("-f") + 1]).exists())
+        self.assertNotIn("-f", opened)
+        self.assertIn("--reset-then-reuse-values", opened)
+
+        # An activation during the download must not be undone by registration.
+        self.assertFalse(
+            self.invoke(
+                "register",
+                *args,
+                success=False,
+                STATUS="deployed",
+                ACTIVATE_DURING_DOWNLOAD="1",
+                DECLARATION="registryPullSecret: {enabled: true}\ncomponents: {web: {}}",
+                REGISTRY_STATE="kubernetes.io/dockerconfigjson present",
+                **env,
+            )
+        )
+        self.assertTrue(self.log.with_suffix(".active").exists())
+        self.assertFalse(self.log.with_suffix(".applied").exists())
 
     def test_failed_registration_stops_deployment(self):
         (closed,) = self.invoke(success=False, FAIL_UPGRADE="1")
