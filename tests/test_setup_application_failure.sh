@@ -46,5 +46,5 @@ if [[ ! -f $TEST_LOG ]]; then
   exit 1
 fi
 [[ $(wc -l <"$TEST_LOG") -eq 1 ]]
-grep -q 'gateway.routes.enabled=false' "$TEST_LOG"
+grep -q 'gateway.routesEnabled=false' "$TEST_LOG"
 ! grep -Eq 'REVIEWED|VERIFIED|confirm access' "$tmp/output"

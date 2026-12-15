@@ -130,7 +130,8 @@ elif args[0] == "list":
     print(json.dumps([release] if status else []))
 elif args[0] == "get":
     active = os.getenv("ACTIVE") == "true" or os.path.exists(os.environ["LOG"] + ".active")
-    print(json.dumps({"gateway":{"origin":os.environ["OLD_ORIGIN"],"routes":{"enabled":active}}}))
+    routes = {"routes":{"enabled":active}} if os.getenv("OLD_ROUTES") else {"routesEnabled":active,"routes":[]}
+    print(json.dumps({"gateway":{"origin":os.environ["OLD_ORIGIN"], **routes}}))
 elif args[0] == "upgrade":
     if os.getenv("CHECK_DIGEST") and "--install" in args:
         values, overrides = [args[i + 1] for i, arg in enumerate(args) if arg == "-f"]
@@ -209,11 +210,11 @@ else:
             )
         self.assertEqual(Path(closed[closed.index("-f") + 1]).resolve(), self.values)
         self.assertIn(str(overrides), closed)
-        self.assertIn("gateway.routes.enabled=false", closed)
+        self.assertIn("gateway.routesEnabled=false", closed)
         self.assertIn("gateway.policyConfigured=false", closed)
         self.assertIn("--reset-then-reuse-values", opened)
         self.assertNotIn("-f", opened)
-        self.assertIn("gateway.routes.enabled=true", opened)
+        self.assertIn("gateway.routesEnabled=true", opened)
         self.assertIn("gateway.policyConfigured=true", opened)
 
     def test_arguments_select_application_values_overrides_and_mode(self):
@@ -234,7 +235,7 @@ else:
         )
         self.assertIn(str(alternate), closed)
         self.assertIn(str(overrides), closed)
-        self.assertIn("gateway.routes.enabled=false", closed)
+        self.assertIn("gateway.routesEnabled=false", closed)
         self.invoke("--app", success=False, APP_NAME="")
         self.invoke(success=False, APP_NAME="")
 
@@ -301,7 +302,7 @@ else:
             str(overrides),
             REGISTRY_STATE="kubernetes.io/dockerconfigjson present",
         )
-        self.assertIn("gateway.routes.enabled=false", closed)
+        self.assertIn("gateway.routesEnabled=false", closed)
 
     def test_invalid_merged_registry_settings_cannot_mutate(self):
         self.values.write_text("registryPullSecret: {enabled: true}")
@@ -378,7 +379,7 @@ else:
         self.assertFalse(Path(opened[2]).exists())
         self.assertIn("--reset-then-reuse-values", opened)
         self.assertIn("gateway.automaticReconciliation=true", opened)
-        self.assertIn("gateway.routes.enabled=true", opened)
+        self.assertIn("gateway.routesEnabled=true", opened)
 
     def test_reviewed_chart_version_pins_both_upgrades(self):
         closed, opened = self.invoke("--chart-version", "0.17.2")
@@ -486,7 +487,7 @@ else:
             INSTALLED_SOURCE="",
         )
         self.assertEqual(Path(closed[2]).name, "application-0.18.1.tgz")
-        self.assertIn("gateway.routes.enabled=false", closed)
+        self.assertIn("gateway.routesEnabled=false", closed)
 
     def test_app_inputs_cannot_add_gateway_support_to_an_old_chart(self):
         self.values.write_text(
@@ -661,7 +662,7 @@ else:
             self.assertFalse(self.invoke(*args, success=False, DECLARATION=declaration))
             self.assertFalse(self.log.with_suffix(".applied").exists())
         closed, opened = self.invoke(*args)
-        self.assertIn("gateway.routes.enabled=false", closed)
+        self.assertIn("gateway.routesEnabled=false", closed)
         self.assertFalse(Path(closed[closed.index("-f") + 1]).exists())
         self.assertNotIn("-f", opened)
         self.assertIn("--reset-then-reuse-values", opened)
@@ -683,18 +684,27 @@ else:
 
     def test_failed_registration_stops_deployment(self):
         (closed,) = self.invoke(success=False, FAIL_UPGRADE="1")
-        self.assertIn("gateway.routes.enabled=false", closed)
+        self.assertIn("gateway.routesEnabled=false", closed)
         self.assertIn("gateway.policyConfigured=false", closed)
+
+    def test_old_active_routes_require_explicit_closed_registration(self):
+        old = {"STATUS": "deployed", "ACTIVE": "true", "OLD_ROUTES": "1"}
+        for mode in ("register", "activate", "deploy"):
+            self.assertFalse(self.invoke(mode, success=False, **old))
+            self.assertIn("--allow-route-downtime", self.error)
+        (closed,) = self.invoke("register", "--allow-route-downtime", **old)
+        self.assertIn("gateway.routesEnabled=false", closed)
+        self.assertIn("--reset-values", closed)
 
     def test_updates_preserve_routes_unless_explicitly_restaged(self):
         active = {"STATUS": "deployed", "ACTIVE": "true"}
         self.assertFalse(self.invoke("register", success=False, **active))
         (opened,) = self.invoke(**active)
-        self.assertIn("gateway.routes.enabled=true", opened)
+        self.assertIn("gateway.routesEnabled=true", opened)
         self.assertIn("gateway.automaticReconciliation=true", opened)
         closed, opened = self.invoke(ALLOW_ROUTE_DOWNTIME="true", **active)
-        self.assertIn("gateway.routes.enabled=false", closed)
-        self.assertIn("gateway.routes.enabled=true", opened)
+        self.assertIn("gateway.routesEnabled=false", closed)
+        self.assertIn("gateway.routesEnabled=true", opened)
 
     def test_invalid_inputs_and_pending_release_cannot_mutate(self):
         for name in ["", "../bad", "platform", "kube-system", "a" * 49]:
@@ -708,13 +718,13 @@ else:
         self.values.rename(alternate)
         (closed,) = self.invoke("register", APP_VALUES_FILE=str(alternate))
         self.assertIn(str(alternate), closed)
-        self.assertIn("gateway.routes.enabled=false", closed)
+        self.assertIn("gateway.routesEnabled=false", closed)
 
     def test_failed_release_recovery_requires_explicit_restage(self):
         self.assertFalse(self.invoke(success=False, STATUS="failed"))
         closed, opened = self.invoke(STATUS="failed", ALLOW_ROUTE_DOWNTIME="true")
-        self.assertIn("gateway.routes.enabled=true", opened)
-        self.assertIn("gateway.routes.enabled=false", closed)
+        self.assertIn("gateway.routesEnabled=true", opened)
+        self.assertIn("gateway.routesEnabled=false", closed)
 
     def test_missing_or_ambiguous_portal_never_upgrades(self):
         for portal in (
@@ -741,4 +751,4 @@ else:
             "register", ACTIVE="true", ALLOW_ROUTE_DOWNTIME="true", **migration
         )
         self.assertIn("gateway.origin=https://new.example.ts.net", closed)
-        self.assertIn("gateway.routes.enabled=false", closed)
+        self.assertIn("gateway.routesEnabled=false", closed)

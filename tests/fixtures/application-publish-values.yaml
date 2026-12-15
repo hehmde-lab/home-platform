@@ -14,5 +14,5 @@ infrastructure:
 gateway:
   origin: https://portal.example.ts.net
   routes:
-    ui: { component: web }
-    api: { component: api }
+    - { path: /, component: web, type: ui }
+    - { path: /api, component: api, type: api }

@@ -54,6 +54,10 @@ class ReconcilerHookTest(unittest.TestCase):
                 "gateway.origin=https://lab.tail123.ts.net",
                 "--set",
                 "infrastructure.useNameConventions=true",
+                "--set-json",
+                'components={"web":{},"svc":{}}',
+                "--set-json",
+                'gateway.routes=[{"component":"web","type":"ui"}]',
                 *flags,
             ],
             capture_output=True,
@@ -98,8 +102,8 @@ class ReconcilerHookTest(unittest.TestCase):
             result = self.render(
                 "--set",
                 "gateway.registration.enabled=true,gateway.automaticReconciliation=true",
-                "--set-json",
-                'components={"web":{},"svc":{}}',
+                "--set",
+                "gateway.basePath=/portal",
                 "--set-json",
                 "gateway.routes=" + json.dumps(routes),
             )
@@ -126,10 +130,10 @@ class ReconcilerHookTest(unittest.TestCase):
         def api(path):
             return {"path": path, "type": "api", "component": "svc"}
 
-        self.assertEqual(launch({"paths": [api("/api"), ui("/")]}), launch({}))
-        self.assertEqual(
-            launch({"paths": [api("/api")]}),
-            launch({"apiOnly": True, "api": {"component": "svc"}}),
+        # A non-launch change must invalidate the blueprint too.
+        self.assertNotEqual(
+            launch([ui("/"), api("/api")])[0],
+            launch([ui("/"), {**api("/api"), "targetPath": "/internal"}])[0],
         )
         origin = "https://lab.tail123.ts.net"
         for paths, path, is_api in (
@@ -141,12 +145,15 @@ class ReconcilerHookTest(unittest.TestCase):
             ([ui("/reports"), api("/")], "/", True),
             ([api("/v2/data"), api("/v1")], "/v2/data", True),
             ([ui("/api")], "/api", False),
+            ([{"type": "api", "component": "svc", "targetPath": "/api"}], "/", True),
+            ([ui("/")], "/", False),
         ):
             with self.subTest(paths=paths):
-                blueprint, args = launch({"paths": paths})
+                blueprint, args = launch(paths)
+                self.assertEqual(args[args.index("--base-path") + 1], "/portal")
                 self.assertEqual(args[args.index("--launch-path") + 1], path)
                 self.assertEqual("--api-only" in args, is_api)
-                url = origin + "/gugum" + path
+                url = origin + "/portal" + ("" if is_api and path == "/" else path)
                 if is_api:
                     url = (
                         origin
@@ -167,7 +174,7 @@ class ReconcilerHookTest(unittest.TestCase):
             "--set",
             "gateway.automaticReconciliation=true",
             "--set",
-            "gateway.routes.enabled=true",
+            "gateway.routesEnabled=true",
             "--set",
             "gateway.policyConfigured=true",
         )

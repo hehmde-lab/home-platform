@@ -1,29 +1,25 @@
-{{- $routes := .Values.gateway.routes }}
-{{- if not (kindIs "bool" $routes.enabled) }}{{ fail "gateway.routes.enabled must be a boolean" }}{{ end }}
+{{- $gateway := .Values.gateway }}
+{{- if not (kindIs "bool" $gateway.routesEnabled) }}{{ fail "gateway.routesEnabled must be a boolean" }}{{ end }}
+{{- if not (kindIs "slice" $gateway.routes) }}{{ fail "gateway.routes must be a list" }}{{ end }}
+{{- if hasKey $gateway "media" }}{{ fail "use config.uses instead of gateway.media" }}{{ end }}
 {{- $ingresses := list }}
-{{- $signedMedia := false }}
-{{- if hasKey $routes "paths" }}
+{{- if or $gateway.routes $gateway.registration.enabled $gateway.routesEnabled }}
 {{- $ingresses = include "application.gatewayPaths" . | fromYamlArray }}
+{{- else if ne $gateway.basePath "" }}
+{{- $_ := include "application.gatewayBasePath" . }}
+{{- end }}
+{{- if $gateway.routesEnabled }}
+{{- $signedMedia := false }}
 {{- $clients := include "application.clients" . | fromYaml }}
 {{- range $component := $clients.media }}
 {{- if has $component $clients.gateway }}{{ $signedMedia = true }}{{ end }}
 {{- end }}
-{{- else }}
-{{- if and (hasKey $routes "apiOnly") (not (kindIs "bool" $routes.apiOnly)) }}{{ fail "gateway.routes.apiOnly must be a boolean" }}{{ end }}
-{{- if and $routes.apiOnly (or $routes.ui .Values.gateway.media) }}{{ fail "API-only routes cannot configure UI or signed media" }}{{ end }}
-{{- if or $routes.enabled (and $routes.apiOnly .Values.gateway.registration.enabled) }}
-{{- $ingresses = include "application.legacyGatewayPaths" . | fromYamlArray }}
-{{- $signedMedia = not $routes.apiOnly }}
-{{- end }}
-{{- end }}
-{{- if $routes.enabled }}
 {{- $suffix := include "application.registrationSuffix" . }}
 {{- $root := . }}
-{{- $app := default .Release.Name .Values.nameOverride }}
 {{- $origin := include "application.gatewayOrigin" . }}
 {{- $domain := trimPrefix "https://" $origin }}
 {{- if not (hasSuffix ".ts.net" $domain) }}{{ fail "application gateway currently requires a Tailscale HTTPS origin" }}{{ end }}
-{{- $applicationPath := printf "/%s" $app }}
+{{- $applicationPath := include "application.gatewayBasePath" . }}
 {{- $mediaPath := "" }}
 {{- if $signedMedia }}
 {{- $mediaPath = include "application.mediaPath" . }}
@@ -108,6 +104,22 @@ spec:
   stripPrefix: { prefixes: [{{ $mediaPath | quote }}] }
 {{- end }}
 {{- range $route := $ingresses }}
+{{- $rewrite := "platform-strip-application" }}
+{{- if ne $route.path $route.targetPath }}
+{{- $rewrite = printf "platform-rewrite-%s" $route.name }}
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata: { name: {{ $rewrite }}, namespace: {{ $root.Release.Namespace }} }
+spec:
+  replacePathRegex:
+    regex: {{ printf "^%s(/|$)" $route.publicPath | quote }}
+    {{- if eq $route.targetPath "/" }}
+    replacement: "/"
+    {{- else }}
+    replacement: {{ printf "%s$1" $route.targetPath | quote }}
+    {{- end }}
+{{- end }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
@@ -116,12 +128,14 @@ metadata:
   namespace: {{ $root.Release.Namespace }}
   annotations:
     traefik.ingress.kubernetes.io/router.entrypoints: web
+    # Prefer the longest matching route even when the parent uses PathPrefix.
+    traefik.ingress.kubernetes.io/router.priority: {{ add 1000 (len $route.publicPath) | quote }}
     {{- $chain := list "platform-clear-identity" }}
     {{- if eq $route.type "api" }}
     {{- $chain = list "platform-api-errors" "platform-clear-identity" "platform-api-request" }}
     {{- end }}
     {{- $middlewares := list }}
-    {{- range $name := concat $chain (list "platform-forward-auth" "platform-app-access" "platform-strip-application") }}
+    {{- range $name := concat $chain (list "platform-forward-auth" "platform-app-access" $rewrite) }}
     {{- $middlewares = append $middlewares (printf "%s-%s@kubernetescrd" $root.Release.Namespace $name) }}
     {{- end }}
     traefik.ingress.kubernetes.io/router.middlewares: {{ join "," $middlewares | quote }}
@@ -131,9 +145,11 @@ spec:
     - host: {{ $domain | quote }}
       http:
         paths:
-          - path: {{ printf "%s%s" $applicationPath (trimSuffix "/" $route.path) | quote }}
-            pathType: Prefix
+          {{- range $match := list "Exact" "Prefix" }}
+          - path: {{ print $route.publicPath (ternary "/" "" (eq $match "Prefix")) | quote }}
+            pathType: {{ $match }}
             backend: { service: { name: {{ printf "%s-%s" $root.Release.Name $route.component | quote }}, port: { number: {{ $route.port }} } } }
+          {{- end }}
 {{- end }}
 {{- if $mediaPath }}
 ---

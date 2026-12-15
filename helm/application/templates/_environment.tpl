@@ -34,7 +34,7 @@
 {{- $origin := include "application.gatewayOrigin" $root -}}
 {{- $_ := set $settings "PUBLIC_ORIGIN" $origin -}}
 {{- $_ := set $settings "LOGOUT_URL" (printf "%s/outpost.goauthentik.io/sign_out" $origin) -}}
-{{- if and (has "media" $uses) (not $root.Values.gateway.routes.apiOnly) -}}
+{{- if has "media" $uses -}}
 {{- $_ := set $settings "MEDIA_PUBLIC_PATH_PREFIX" (include "application.mediaPath" $root) -}}
 {{- $_ := set $settings "MEDIA_PUBLIC_ENDPOINTS" $origin -}}
 {{- end -}}

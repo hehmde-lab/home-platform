@@ -33,10 +33,10 @@ spec:
           command: [python, /opt/reconciler/authentik_gateway.py]
           args:
             {{- $launch := include "application.gatewayLaunch" . | fromJson }}
-            {{- if $launch.custom }}
+            - --base-path
+            - {{ include "application.gatewayBasePath" . | quote }}
             - --launch-path
             - {{ $launch.path | quote }}
-            {{- end }}
             {{- if eq $launch.type "api" }}
             - --api-only
             {{- end }}

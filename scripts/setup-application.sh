@@ -193,18 +193,17 @@ prepare_inputs() {
 
 check_chart_defaults() {
   # Inspect the package alone so overrides cannot disguise an older chart.
-  # Component paths introduced service port defaults and removed the apiOnly default.
   local check=$tmp/check
   mkdir -p "$check/templates"
   helm show values "$package" >"$check/values.yaml"
   printf 'apiVersion: v2\nname: preflight\nversion: 0.1.0\n' >"$check/Chart.yaml"
   cat >"$check/templates/settings.yaml" <<'TEMPLATE'
 {{- $g := .Values.gateway }}
-{{- if or (ne $g.registration.enabled false) (ne $g.automaticReconciliation false) (ne $g.routes.enabled false) (ne $g.policyConfigured false) }}
+{{- if or (ne $g.registration.enabled false) (ne $g.automaticReconciliation false) (ne $g.routesEnabled false) (ne $g.policyConfigured false) }}
 {{- fail "Expected managed gateway controls disabled by default" }}
 {{- end }}
-{{- if or (hasKey $g.routes "apiOnly") (not .Values.componentDefaults.service.port) }}
-{{- fail "Expected component route support" }}
+{{- if or (not (kindIs "slice" $g.routes)) (not .Values.componentDefaults.service.port) }}
+{{- fail "Expected gateway.routes to be a list" }}
 {{- end }}
 TEMPLATE
   helm template capabilities "$check" >/dev/null || fail "Select an application chart with managed gateway and component route support"
@@ -252,7 +251,7 @@ upgrade_application() {
   helm upgrade "$app" "$package" --namespace "$app" --wait --wait-for-jobs --timeout 25m \
     "$@" --set-string "gateway.origin=$origin" \
     --set gateway.registration.enabled=true --set gateway.automaticReconciliation=true \
-    --set gateway.routes.enabled="$routes" --set gateway.policyConfigured="$routes"
+    --set gateway.routesEnabled="$routes" --set gateway.policyConfigured="$routes"
 }
 
 main() {

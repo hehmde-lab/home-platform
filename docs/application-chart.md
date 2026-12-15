@@ -56,11 +56,11 @@ Use `infrastructure.runProvisionJobs: false` only for a reviewed handoff of exis
 
 ## Choose routing
 
-- **Shared gateway** — `gateway.registration.enabled` installs the app blueprint and admission guards. Keep `gateway.routes.enabled` false while verifying import, access policy and outpost assignment. The release selects a protected slot and retains it across upgrades. Each app uses its own path on the portal host. Activation requires live checks and a separate upgrade. See [gateway requirements](../helm/home-platform/AUTHORIZATION.md).
+- **Shared gateway** — `gateway.registration.enabled` installs the app blueprint and admission guards. Keep `gateway.routesEnabled` false while verifying import, access policy and outpost assignment. The release selects a protected slot and retains it across upgrades. Each app uses its own path on the portal host. Activation requires live checks and a separate upgrade. See [gateway requirements](../helm/home-platform/AUTHORIZATION.md).
 - **Standalone Tailscale** — `tailscaleIngress` targets one Service. Supply its name and port, the Ingress name, tags, hostname and matching MagicDNS FQDN. For a named entry in `configMaps`, `endpointKey` sets the HTTPS origin or `endpointListKey` appends it to an existing comma-separated list.
 - **Traefik routes** — Enable each `routes` entry and its desired hosts. Set the path, Service, port, host and entrypoint. Prefix stripping defaults on and requires `middlewareName`. Put the Ingress and any TLS Secret in the target Service namespace.
 
-For the shared gateway, use the portal's exact HTTPS `.ts.net` origin without a port or path. Declare the [protected paths](#protected-component-paths) relative to the application slug.
+For the shared gateway, use the portal's exact HTTPS `.ts.net` origin without a port or path. Declare the [protected paths](#protected-component-paths) relative to the application base path.
 
 Standalone routes do not add Authentik protection. Never create a second path around a protected gateway.
 
@@ -76,21 +76,34 @@ Follow [onboarding](https://github.com/hehmde-lab/agent-team/blob/main/docs/orga
 
 ## Protected component paths
 
-Declare as many workloads as needed under `components`. List only the paths to expose under `gateway.routes.paths`. A single UI or API is enough. Multiple paths may target the same component. All Services stay internal (`ClusterIP`). The chart denies ingress to the application and adds one Traefik allowance per routed component on its target port during activation.
+Set `gateway.basePath` once to publish an app under a different address. The default is `/<slug>`. Use a single segment of up to 48 lowercase letters or digits with optional separating hyphens. Keep the release name and slug stable so the Authentik application, groups and signed media prefix keep their identities.
+
+Declare at least one route for registration. List only the workloads you intend to expose. All Services stay internal (`ClusterIP`). Activation adds a Traefik ingress allowance for each routed component on its target port.
 
 | Field | Meaning |
 | --- | --- |
-| `path` | Unique prefix relative to the app slug. Use `/` or slash-separated segments of ASCII letters, digits, `_` and `-`. No trailing slash except for `/`. |
-| `component` | Existing key in `components`. Its `service.port` and `service.targetPort` can differ from those of other components. |
-| `type` | `ui` for interactive sign-in or `api` for non-redirecting authentication errors. Both require the shared session and app users group. |
+| `component` | Existing key in `components`. The Service port may differ from the container port. |
+| `type` | `ui` starts interactive sign-in. `api` returns a JSON error on denial. Both require a shared session and users-group membership. |
+| `path` | Unique prefix relative to the base. Defaults to `/` for a single route. Required with multiple routes. |
+| `targetPath` | Component prefix after authentication. Defaults to `path`. |
 
-Traefik strips only `/<app>`. A request for `/<app>/api/orders/7` reaches the selected service as `/api/orders/7`. A longer nested prefix takes precedence. Avoid sibling names like `/report` and `/reports` if Traefik uses character-based prefix matching. Each component remains responsible for authorization to its data.
+Use `/` or slash-separated segments of ASCII letters, digits, `_` and `-` for both paths. Omit trailing slashes except for `/`. The longest matching segment prefix wins. Traefik preserves the remaining request suffix. By default it removes only the base path.
 
-The portal launches `/` if present, otherwise the first UI path, otherwise the first API path. For an API entry it starts the outpost session with a fixed return URL to that path. A single `{ path: /api, component: orders, type: api }` entry exposes only `/<app>/api`.
+For example, this configuration sends `/catalog` to `/api` and `/catalog/items` to `/api/items`.
+
+```yaml
+gateway:
+  registration: { enabled: true }
+  basePath: /catalog
+  routes:
+    - { component: api, type: api, targetPath: /api }
+```
+
+The portal launches the root route if present, otherwise the first UI route, otherwise the first API route. An API launch starts an outpost session before returning to the public path. A UI root opens with a trailing slash for relative links. Check application redirects, cookie paths and asset URLs when moving a UI.
 
 For signed URLs, the issuing component requests both `media` and `gateway` in `config.uses`. This enables a separate `/signed-media/<app>` route to Silo, even if the signer is internal. Requesting the two groups on separate components leaves that route disabled. Without database or media provisioning the gateway egress policy denies outbound traffic.
 
-**Migration.** Upgrade the application chart before using `paths`. Older charts can ignore the list. Existing `gateway.routes.ui`, `gateway.routes.api` and `gateway.routes.apiOnly` declarations remain supported together under their original rules. When switching to `paths`, remove those fields and `gateway.media` from all inputs. Keep `gateway.routes.enabled` under operator control. Follow the [reconciler upgrade order](../helm/home-platform/AUTHORIZATION.md#upgrading-the-gateway-reconciler) before choosing a custom launch path.
+**Changing routes.** The new chart accepts a list under `gateway.routes`. Move entries out of the old `paths` map, remove legacy UI, API and media fields, and leave `gateway.routesEnabled` to setup. Follow the [upgrade order](../helm/home-platform/AUTHORIZATION.md#upgrading-the-gateway-reconciler). For any route change, register with routes closed, verify the new portal entry and permissions, then activate. Plan downtime for active routes. Update clients and bookmarks because old paths do not redirect.
 
 ## Deploy a protected application
 
@@ -100,13 +113,13 @@ Copy the complete [scripts directory](../scripts/) from a trusted Home Platform 
 cd ~/home-platform-setup/scripts
 ```
 
-The [managed gateway](runbooks/tailscale-access.md#managed-setup) and reconciler must be ready. Use Helm, kubectl, Python 3 and an administrator kubeconfig. Select the cluster with `--kubeconfig FILE` or `KUBECONFIG`. The default is `/etc/rancher/k3s/k3s.yaml`. Run only one deployment at a time for a given application.
+The [managed gateway](runbooks/tailscale-access.md#managed-setup) and reconciler must be ready. Use Helm, kubectl, Python 3 and an administrator kubeconfig. Select the cluster with `--kubeconfig FILE` or `KUBECONFIG`. The default is `/etc/rancher/k3s/k3s.yaml`. Run only one deployment at a time across the shared gateway.
 
 ### Choose the chart
 
 Setup pulls `oci://ghcr.io/hehmde-lab/home-platform/charts/application` with the invoking user's Helm credentials. On a server prepared with `sudo`, running both scripts as root lets them reuse the same GHCR login. If the pull fails, interactive setup offers one login retry with a GitHub username and classic token with `read:packages` and access to the private chart. For unattended runs, authenticate Helm first. Keep the registry configuration private. Kubernetes image pull Secrets and GitHub CLI credentials are separate.
 
-By default, `register` and `deploy` select the latest published chart. Use `--chart-version` to pin a reviewed version such as `0.18.1`. The [publication workflow](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/ci-cd.md#charts-and-credentials) assigns the chart version and records its source commit in `appVersion`. Setup checks the package metadata and chart defaults for managed gateway and component route support. It refuses downgrades and uses one downloaded archive for the values check and all upgrades in that run.
+By default, `register` and `deploy` select the latest published chart. Use `--chart-version` to pin a reviewed version from the current publication workflow. The [publication workflow](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/ci-cd.md#charts-and-credentials) assigns the chart version and records its source commit in `appVersion`. Setup checks the package metadata and chart defaults for managed gateway and component route support. It refuses downgrades and uses one downloaded archive for the values check and all upgrades in that run.
 
 ### Choose release inputs
 
@@ -162,10 +175,9 @@ components:
 gateway:
   registration: { enabled: true }
   routes:
-    paths:
-      - { path: /, component: web, type: ui }
-      - { path: /api, component: api, type: api }
-      - { path: /api/reports, component: reports, type: api }
+    - { path: /, component: web, type: ui }
+    - { path: /api, component: api, type: api }
+    - { path: /api/reports, component: reports, type: api }
 ```
 
 Keep registration enabled so a direct Helm install closes ingress during registration. Setup supplies the origin and controls reconciliation and route activation. For an offline render only, pass `--set gateway.registration.enabled=false --set-string gateway.origin=https://portal.example.ts.net` and omit bootstrap from the test input. Inspect the [standard environment names](../helm/application/README.md#component-configuration). Change the application and declaration together when migrating from legacy ConfigMap key mappings. The [migration procedure](../helm/home-platform/AUTHORIZATION.md#migrate-from-per-application-providers) applies to existing per-app providers.

@@ -1,4 +1,4 @@
-{{- if .Values.gateway.routes.enabled }}
+{{- if .Values.gateway.routesEnabled }}
 {{- $suffix := include "application.registrationSuffix" . }}
 {{- if not .Values.gateway.registration.enabled }}{{ fail "gateway routes require application registration" }}{{ end }}
 {{- if not .Values.gateway.policyConfigured }}{{ fail "gateway routes require administrator policyConfigured acknowledgment after blueprint import, outpost assignment and membership checks" }}{{ end }}
@@ -36,6 +36,7 @@
 {{- if not $slot }}{{ fail "gateway routes require an installed application registration" }}{{ end }}
 {{- $owner := $slot.metadata.annotations | default dict }}
 {{- if or (ne (index $owner "meta.helm.sh/release-name" | default "") .Release.Name) (ne (index $owner "meta.helm.sh/release-namespace" | default "") .Release.Namespace) }}{{ fail "application registration slot is not owned by this release" }}{{ end }}
+{{- if ne (index $owner "home-platform.hehmde.dev/gateway-path" | default "") (include "application.gatewayBasePath" .) }}{{ fail "gateway.basePath changed since registration" }}{{ end }}
 {{- $desired := include "application.gatewayBlueprint" . | replace "\r\n" "\n" }}
 {{- $ack := .Values.gateway.acknowledgedBlueprintSha256 }}
 {{- if .Values.gateway.automaticReconciliation }}

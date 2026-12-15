@@ -31,7 +31,7 @@ http {
   }
 }
 {{- end -}}
-{{- if .Values.gateway.routes.enabled }}
+{{- if .Values.gateway.routesEnabled }}
 {{- $app := default .Release.Name .Values.nameOverride }}
 {{- $config := include "application.accessConfig" $app }}
 apiVersion: v1

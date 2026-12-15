@@ -52,14 +52,16 @@ gateway:
   # Optional applicationConfig keys populated from the shared portal.
   originConfigKey: ""
   logoutUrlConfigKey: ""
-  # gateway.media.publicEndpointsConfigKey can also receive the portal origin.
   registration: { enabled: false }
   automaticReconciliation: false
   policyConfigured: false
   acknowledgedBlueprintSha256: ""
   apiErrorsImage: ghcr.io/nginx/nginx-unprivileged:1.30.9-alpine
-  # Set routes.paths to a list of {path, component, type} entries relative to the app slug.
-  routes: { enabled: false }
+  # Defaults to /<application slug>. Each route is relative to this path.
+  basePath: ""
+  routesEnabled: false
+  # {component, type, path, targetPath}. One route can omit path. targetPath defaults to path.
+  routes: []
 routes: []
 tailscaleIngress: { enabled: false }
 

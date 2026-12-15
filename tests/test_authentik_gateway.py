@@ -126,13 +126,18 @@ class AuthentikGatewayTest(unittest.TestCase):
     def test_api_only_requires_exact_api_launch_path(self):
         api = FakeAPI()
         with self.assertRaises(gateway.ReconciliationError):
-            gateway.verify_import(api, "example", ORIGIN, CONTENT, api_only=True)
+            gateway.verify_import(
+                api, "example", ORIGIN, CONTENT, api_only=True, launch_path="/api"
+            )
         api.app["meta_launch_url"] = (
             ORIGIN
             + "/outpost.goauthentik.io/start?rd=https%3A%2F%2Fplatform.tail1234.ts.net%2Fexample%2Fapi"
         )
         self.assertEqual(
-            gateway.verify_import(api, "example", ORIGIN, CONTENT, api_only=True), 7
+            gateway.verify_import(
+                api, "example", ORIGIN, CONTENT, api_only=True, launch_path="/api"
+            ),
+            7,
         )
         with self.assertRaises(gateway.ReconciliationError):
             gateway.verify_import(api, "example", ORIGIN, CONTENT)
@@ -145,7 +150,7 @@ class AuthentikGatewayTest(unittest.TestCase):
         )
         for api_only, path, launch_url in (
             (False, "/desk/Team-1_a", ORIGIN + "/example/desk/Team-1_a"),
-            (True, "/", start),
+            (True, "/", start.removesuffix("%2F")),
             (True, "/v2/reports", start + "v2%2Freports"),
         ):
             with self.subTest(path=path):
@@ -170,6 +175,24 @@ class AuthentikGatewayTest(unittest.TestCase):
                         api_only=api_only,
                         launch_path="/different",
                     )
+
+    def test_public_base_path_does_not_change_identity(self):
+        api = FakeAPI()
+        api.app["meta_launch_url"] = ORIGIN + "/catalog/"
+        self.assertEqual(
+            gateway.verify_import(
+                api, "example", ORIGIN, CONTENT, base_path="/catalog"
+            ),
+            7,
+        )
+        with self.assertRaises(gateway.ReconciliationError):
+            gateway.verify_import(api, "example", ORIGIN, CONTENT)
+        for base in ("", "/", "//elsewhere", "/parent/app", "/a?b", "/../a", "/A"):
+            with (
+                self.subTest(base=base),
+                self.assertRaises(gateway.ReconciliationError),
+            ):
+                gateway.verify_import(api, "example", ORIGIN, CONTENT, base_path=base)
 
     def test_unsafe_launch_paths_are_rejected_even_if_they_match(self):
         api = FakeAPI()

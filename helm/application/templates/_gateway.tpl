@@ -35,32 +35,27 @@
 
 {{/* Prefer the root path, then the first UI, then the first API. */}}
 {{- define "application.gatewayLaunch" -}}
-{{- $routes := .Values.gateway.routes -}}
-{{- $launch := dict "path" "/" "type" "ui" -}}
-{{- if hasKey $routes "paths" -}}
-  {{- $paths := include "application.gatewayPaths" . | fromYamlArray -}}
-  {{- $launch = first $paths -}}
-  {{- range $path := $paths -}}
-    {{- if eq $path.path "/" -}}
-      {{- $launch = $path -}}
-      {{- break -}}
-    {{- else if and (eq $launch.type "api") (eq $path.type "ui") -}}
-      {{- $launch = $path -}}
-    {{- end -}}
+{{- $paths := include "application.gatewayPaths" . | fromYamlArray -}}
+{{- $launch := first $paths -}}
+{{- range $path := $paths -}}
+  {{- if eq $path.path "/" -}}
+    {{- $launch = $path -}}
+    {{- break -}}
+  {{- else if and (eq $launch.type "api") (eq $path.type "ui") -}}
+    {{- $launch = $path -}}
   {{- end -}}
-{{- else if $routes.apiOnly -}}
-  {{- $launch = dict "path" "/api" "type" "api" -}}
 {{- end -}}
-{{- $standardPath := ternary "/api" "/" (eq $launch.type "api") -}}
-{{- dict "type" $launch.type "path" $launch.path "custom" (ne $launch.path $standardPath) | toJson -}}
+{{- $launch | toJson -}}
 {{- end -}}
 
 {{- define "application.gatewayBlueprint" -}}
 {{- $launch := include "application.gatewayLaunch" . | fromJson -}}
 {{- $app := default .Release.Name .Values.nameOverride -}}
 {{- $origin := include "application.gatewayOrigin" . -}}
-{{- $destination := printf "%s/%s%s" $origin $app $launch.path -}}
+{{- $destination := print $origin $launch.publicPath -}}
+{{- if and (eq $launch.type "ui") (eq $launch.path "/") }}{{ $destination = print $destination "/" }}{{ end -}}
 version: 1
+# routes-sha256: {{ include "application.gatewayPaths" . | sha256sum }}
 metadata:
   name: {{ printf "%s access" ($app | title) | quote }}
 entries:
@@ -112,6 +107,7 @@ entries:
 {{- define "application.registrationSuffix" -}}
 {{- if not (hasKey .Release "registrationSuffix") -}}
 {{- $app := default .Release.Name .Values.nameOverride -}}
+{{- $base := include "application.gatewayBasePath" . -}}
 {{- $maps := lookup "v1" "ConfigMap" "platform" "" -}}
 {{- $occupied := dict -}}
 {{- $owned := false -}}
@@ -126,8 +122,23 @@ entries:
 {{- $owned = true -}}
 {{- $suffix = $key -}}
 {{- else -}}
+{{- $claimed := required "occupied registration is missing its gateway path" (index $owner "home-platform.hehmde.dev/gateway-path") -}}
+{{- if eq $claimed $base }}{{ fail "gateway.basePath is owned by another release" }}{{ end -}}
 {{- $blueprint := required "occupied registration is missing its blueprint" (index $cm.data "application.yaml") -}}
 {{- if contains (printf "slug: %q" $app) $blueprint }}{{ fail "gateway path and application slug are owned by another release" }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{/* Also catch active routes left behind after interrupted changes. */}}
+{{- $host := trimPrefix "https://" (include "application.gatewayOrigin" .) -}}
+{{- range $ingress := (lookup "networking.k8s.io/v1" "Ingress" "" "").items -}}
+{{- $owner := $ingress.metadata.annotations | default dict -}}
+{{- if and (eq $ingress.metadata.namespace $.Release.Namespace) (eq (index $owner "meta.helm.sh/release-name") $.Release.Name) (eq (index $owner "meta.helm.sh/release-namespace") $.Release.Namespace) }}{{ continue }}{{ end -}}
+{{- range $rule := $ingress.spec.rules -}}
+{{- if eq ($rule.host | default $host) $host -}}
+{{- range $path := $rule.http.paths -}}
+{{- if hasPrefix (print $base "/") (print $path.path "/") }}{{ fail "gateway.basePath conflicts with an existing ingress" }}{{ end -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

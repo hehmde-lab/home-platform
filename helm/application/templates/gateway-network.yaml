@@ -1,7 +1,5 @@
 {{- $app := default .Release.Name .Values.nameOverride }}
-{{- $routes := .Values.gateway.routes }}
-{{- $custom := hasKey $routes "paths" }}
-{{- if and .Values.gateway.registration.enabled (or $custom (not $routes.enabled)) }}
+{{- if .Values.gateway.registration.enabled }}
 # Keep all components isolated. Active paths add per-component allowances.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -11,31 +9,24 @@ spec:
   policyTypes: [Ingress]
   ingress: []
 {{- end }}
-{{- if $routes.enabled }}
+{{- if .Values.gateway.routesEnabled }}
 {{- $targets := dict }}
-{{- if $custom }}
 {{- range $route := include "application.gatewayPaths" . | fromYamlArray }}
 {{- $_ := set $targets $route.component $route.targetPort }}
-{{- end }}
-{{- else }}
-{{- $api := include "application.gatewayApi" . | fromYaml }}
-{{- $_ := set $targets "" $api.targetPort }}
 {{- end }}
 {{- range $component, $port := $targets }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ if $custom }}platform-gateway-to-{{ $component }}{{ else }}platform-gateway-only{{ end }}
+  name: platform-gateway-to-{{ $component }}
   namespace: {{ $.Release.Namespace }}
 spec:
   podSelector:
     matchLabels:
       app.kubernetes.io/name: {{ $app | quote }}
-      {{- if $custom }}
       app.kubernetes.io/instance: {{ $.Release.Name | quote }}
       app.kubernetes.io/component: {{ $component | quote }}
-      {{- end }}
   policyTypes: [Ingress]
   ingress:
     - from:
@@ -57,10 +48,9 @@ spec:
       ports: [{ protocol: TCP, port: 8080 }, { protocol: TCP, port: 8081 }]
   egress: []
 {{- end }}
-{{- $restrictEgress := or $custom $routes.apiOnly }}
-{{- if or $routes.enabled (and $restrictEgress .Values.gateway.registration.enabled) }}
-{{- $postgres := or (not $restrictEgress) .Values.infrastructure.database.enabled }}
-{{- $silo := or (not $restrictEgress) .Values.infrastructure.media.enabled }}
+{{- if .Values.gateway.registration.enabled }}
+{{- $postgres := .Values.infrastructure.database.enabled }}
+{{- $silo := .Values.infrastructure.media.enabled }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

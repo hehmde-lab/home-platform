@@ -24,14 +24,14 @@ Each component opts into its own groups through `config.uses`. Here only the API
 | `database` | `POSTGRES_URL` (`postgresql://host:port/database`), `POSTGRES_USERNAME`, `POSTGRES_PASSWORD` |
 | `media` | `SILO_ENDPOINT`, `SILO_BUCKET`, `SILO_ACCESS_KEY`, `SILO_SECRET_KEY` |
 | `gateway` | `PUBLIC_ORIGIN`, `LOGOUT_URL` from the shared portal origin supplied by setup |
-| `gateway` and `media` together, with `gateway.routes.paths` | `MEDIA_PUBLIC_PATH_PREFIX` (`/signed-media/<app>`) and `MEDIA_PUBLIC_ENDPOINTS` (the portal origin) |
+| `gateway` and `media` together, with `gateway.routes` | `MEDIA_PUBLIC_PATH_PREFIX` (`/signed-media/<app>`) and `MEDIA_PUBLIC_ENDPOINTS` (the portal origin) |
 | `bootstrap` | `BOOTSTRAP_OWNER_SUBJECT` from the protected immutable administrator ConfigMap. Requires a connected administrator install. |
 
 These names are reserved in `config.env`. The chart references individual keys in the app's restricted Secret and renders non-secret settings directly in the Pod template. Changes to these settings roll the affected Deployments. For signed media, request both `gateway` and `media` on the component issuing signed URLs. Registration and route activation remain separate operator actions.
 
 ## Protected paths
 
-List each public-facing component path under `gateway.routes.paths`, for example `{ path: /reports, component: analytics, type: ui }`. Use `type: ui` for interactive sign-in or `type: api` for API errors. Both require authentication and app group membership. A component can serve several paths or stay internal. Only the application slug is removed before forwarding. See [routing, portal launch and migration](https://github.com/hehmde-lab/home-platform/blob/main/docs/application-chart.md#protected-component-paths).
+List each public-facing component path under `gateway.routes`, for example `{ path: /reports, component: analytics, type: ui }`. Use `type: ui` for interactive sign-in or `type: api` for API errors. Both require authentication and app group membership. A component can serve several paths or stay internal. Set `gateway.basePath` once to override the default `/<slug>`. A single route defaults to `/`. Each optional `targetPath` replaces the route prefix at the component and defaults to `path`. See [routing, portal launch and migration](https://github.com/hehmde-lab/home-platform/blob/main/docs/application-chart.md#protected-component-paths).
 
 ## Names and defaults
 

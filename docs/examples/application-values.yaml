@@ -6,6 +6,10 @@ components:
       uses: [database, media]
       env: { LOG_LEVEL: info }
 
+gateway:
+  routes:
+    - { path: /api, component: api, type: api }
+
 infrastructure:
   database: { enabled: true, username: example_user }
   media: { enabled: true, quota: 10GB }

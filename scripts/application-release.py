@@ -90,7 +90,16 @@ def release_status(records, app, mode, target, source, registered_revision):
 
 def active_routes(values, origin, mode, downtime):
     gateway = values["gateway"]
-    enabled = gateway["routes"]["enabled"]
+    # Inspect the installed revision before resetting values for a route migration.
+    if isinstance(gateway.get("routes"), dict):
+        enabled = gateway["routes"]["enabled"]
+        if mode == "activate" or (enabled and downtime != "true"):
+            raise ValueError(
+                "Register the new gateway routes before activation. "
+                "Use --allow-route-downtime for active routes."
+            )
+    else:
+        enabled = gateway["routesEnabled"]
     if not isinstance(enabled, bool):
         raise ValueError("Cannot determine current gateway state")
     if gateway.get("origin") != origin and (

@@ -211,18 +211,35 @@ def unique(items, key, expected, *, missing_pending=False):
     return matches[0]
 
 
+def valid_base_path(path):
+    return (
+        isinstance(path, str)
+        and len(path) <= 49
+        and re.fullmatch(r"/[a-z0-9]+(?:-[a-z0-9]+)*", path) is not None
+    )
+
+
 def valid_launch_path(path):
-    return path is None or (
+    return (
         isinstance(path, str)
         and re.fullmatch(r"/(?:[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*)?", path) is not None
     )
 
 
 def verify_import(
-    api, slug, origin, content, suffix="", api_only=False, launch_path=None
+    api,
+    slug,
+    origin,
+    content,
+    suffix="",
+    api_only=False,
+    launch_path="/",
+    base_path=None,
 ):
     """Validate the applied exact file and security-relevant resulting objects."""
-    if not valid_launch_path(launch_path):
+    if base_path is None:
+        base_path = "/" + slug
+    if not valid_base_path(base_path) or not valid_launch_path(launch_path):
         raise ReconciliationError("invalid application launch path")
     digest = hashlib.sha512(content.encode("utf-8")).hexdigest()
     path = f"custom/application-registered{suffix}.yaml"
@@ -241,9 +258,8 @@ def verify_import(
     app = api.request(
         "core/applications/" + urllib.parse.quote(slug, safe="") + "/", missing_ok=True
     )
-    if launch_path is None:
-        launch_path = "/api" if api_only else "/"
-    launch_url = f"{origin}/{slug}{launch_path}"
+    route = "" if api_only and launch_path == "/" else launch_path
+    launch_url = f"{origin}{base_path}{route}"
     if api_only:
         destination = urllib.parse.quote(launch_url, safe="")
         launch_url = f"{origin}/outpost.goauthentik.io/start?rd={destination}"
@@ -332,13 +348,21 @@ def verify_import(
 
 
 def wait_for_import(
-    api, slug, origin, content, timeout=300, suffix="", api_only=False, launch_path=None
+    api,
+    slug,
+    origin,
+    content,
+    timeout=300,
+    suffix="",
+    api_only=False,
+    launch_path="/",
+    base_path=None,
 ):
     deadline = time.monotonic() + timeout
     while True:
         try:
             return verify_import(
-                api, slug, origin, content, suffix, api_only, launch_path
+                api, slug, origin, content, suffix, api_only, launch_path, base_path
             )
         except PendingImport:
             remaining = deadline - time.monotonic()
@@ -648,7 +672,8 @@ def reconcile(
     timeout=300,
     suffix="",
     api_only=False,
-    launch_path=None,
+    launch_path="/",
+    base_path=None,
 ):
     """Verify the live slot and Authentik state, then reconcile the shared outpost."""
 
@@ -687,10 +712,18 @@ def reconcile(
             raise ReconciliationError("registration changed during reconciliation")
         preflight(api)
         wait_for_import(
-            api, slug, origin, content, timeout, suffix, api_only, launch_path
+            api,
+            slug,
+            origin,
+            content,
+            timeout,
+            suffix,
+            api_only,
+            launch_path,
+            base_path,
         )
         provider = verify_import(
-            api, slug, origin, content, suffix, api_only, launch_path
+            api, slug, origin, content, suffix, api_only, launch_path, base_path
         )
         reconcile_outpost(api, lock, provider)
         outpost = unique(
@@ -729,7 +762,8 @@ def main(argv=None):
         description="Verify and reconcile an Authentik application registration"
     )
     parser.add_argument("--api-only", action="store_true")
-    parser.add_argument("--launch-path")
+    parser.add_argument("--base-path", required=True)
+    parser.add_argument("--launch-path", required=True)
     parser.add_argument("--slot-index", type=int, default=0)
     parser.add_argument("--slug", required=True)
     parser.add_argument("--origin", required=True)
@@ -742,6 +776,7 @@ def main(argv=None):
     if (
         not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", args.slug)
         or len(args.slug) > 48
+        or not valid_base_path(args.base_path)
         or not valid_launch_path(args.launch_path)
         or not re.fullmatch(
             r"https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+ts\.net", args.origin
@@ -770,6 +805,7 @@ def main(argv=None):
             suffix,
             args.api_only,
             args.launch_path,
+            args.base_path,
         )
     except ReconciliationError as exc:
         print(f"reconciliation failed: {exc}")

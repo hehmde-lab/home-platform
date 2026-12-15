@@ -1,11 +1,17 @@
+{{/* Each application owns one top-level segment on the shared origin. */}}
+{{- define "application.gatewayBasePath" -}}
+{{- $base := .Values.gateway.basePath -}}
+{{- if eq $base "" }}{{ $base = printf "/%s" (default .Release.Name .Values.nameOverride) }}{{ end -}}
+{{- if not (and (kindIs "string" $base) (le (len $base) 49) (regexMatch "^/[a-z0-9]+(-[a-z0-9]+)*$" $base)) }}{{ fail "gateway.basePath must be / followed by a lowercase slug of at most 48 characters" }}{{ end -}}
+{{- if has (trimPrefix "/" $base) (list "api" "application" "atlas" "core" "device" "events" "flows" "if" "media" "oauth" "outpost" "policies" "providers" "recovery" "signed-media" "sources" "static" "user" "platform-shared-gateway") }}{{ fail "reserved gateway path in gateway.basePath" }}{{ end -}}
+{{- $base -}}
+{{- end -}}
+
 {{/* Resolve protected paths before activation and retain declaration order for launch. */}}
 {{- define "application.gatewayPaths" -}}
 {{- $routes := .Values.gateway.routes -}}
-{{- range $key := keys $routes -}}
-{{- if not (has $key (list "enabled" "paths")) }}{{ fail (printf "gateway.routes.paths cannot be combined with gateway.routes.%s" $key) }}{{ end -}}
-{{- end -}}
-{{- if hasKey .Values.gateway "media" }}{{ fail "gateway.routes.paths uses config.uses instead of gateway.media" }}{{ end -}}
-{{- if or (not (kindIs "slice" $routes.paths)) (empty $routes.paths) }}{{ fail "gateway.routes.paths must be a nonempty list" }}{{ end -}}
+{{- if or (not (kindIs "slice" $routes)) (empty $routes) }}{{ fail "gateway.routes must be a nonempty list" }}{{ end -}}
+{{- $base := include "application.gatewayBasePath" . -}}
 
 {{/* Keep Services internal and reserve labels used by the ingress policies. */}}
 {{- range $name := keys .Values.components -}}
@@ -13,7 +19,7 @@
 {{- end -}}
 {{- range $component := append (values .Values.components) .Values.componentDefaults -}}
 {{- with $component.service -}}
-{{- if ne (.type | default "ClusterIP") "ClusterIP" }}{{ fail "gateway.routes.paths requires ClusterIP services for all components" }}{{ end -}}
+{{- if ne (.type | default "ClusterIP") "ClusterIP" }}{{ fail "gateway.routes requires ClusterIP services for all components" }}{{ end -}}
 {{- end -}}
 {{- with $component.podLabels -}}
 {{- if or (hasKey . "app.kubernetes.io/name") (hasKey . "app.kubernetes.io/instance") (hasKey . "app.kubernetes.io/component") (eq .app "platform-api-errors") -}}
@@ -24,15 +30,19 @@
 
 {{- $seen := dict -}}
 {{- $paths := list -}}
-{{- range $index, $route := $routes.paths -}}
-{{- $field := printf "gateway.routes.paths[%d]" $index -}}
+{{- range $index, $route := $routes -}}
+{{- $field := printf "gateway.routes[%d]" $index -}}
 {{- if not (kindIs "map" $route) }}{{ fail (printf "%s must be a map" $field) }}{{ end -}}
 {{- range $key := keys $route -}}
-{{- if not (has $key (list "path" "component" "type")) }}{{ fail (printf "unknown %s field %s" $field $key) }}{{ end -}}
+{{- if not (has $key (list "path" "component" "type" "targetPath")) }}{{ fail (printf "unknown %s field %s" $field $key) }}{{ end -}}
 {{- end -}}
 {{- $path := $route.path -}}
-{{- if not (and (kindIs "string" $path) (regexMatch "^/([a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*)?$" $path)) }}{{ fail (printf "%s.path must be / or slash-separated path segments" $field) }}{{ end -}}
-{{- if hasKey $seen $path }}{{ fail (printf "duplicate gateway.routes.paths path %s" $path) }}{{ end -}}
+{{- if and (eq (len $routes) 1) (not (hasKey $route "path")) }}{{ $path = "/" }}{{ end -}}
+{{- $target := ternary $route.targetPath $path (hasKey $route "targetPath") -}}
+{{- range $key, $value := dict "path" $path "targetPath" $target -}}
+{{- if not (and (kindIs "string" $value) (regexMatch "^/([a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*)?$" $value)) }}{{ fail (printf "%s.%s must be / or slash-separated path segments" $field $key) }}{{ end -}}
+{{- end -}}
+{{- if hasKey $seen $path }}{{ fail (printf "duplicate gateway.routes path %s" $path) }}{{ end -}}
 {{- $_ := set $seen $path true -}}
 {{- if not (has $route.type (list "ui" "api")) }}{{ fail (printf "%s.type must be ui or api" $field) }}{{ end -}}
 {{- if not (and (kindIs "string" $route.component) (hasKey $.Values.components $route.component)) }}{{ fail (printf "%s.component must name an existing component" $field) }}{{ end -}}
@@ -44,46 +54,7 @@
 {{- $name := printf "application-path-%s" (sha256sum $path | trunc 24) -}}
 {{- if and (eq $path "/") (eq $route.type "ui") }}{{ $name = "application-ui" }}{{ end -}}
 {{- if and (eq $path "/api") (eq $route.type "api") }}{{ $name = "application-api" }}{{ end -}}
-{{- $paths = append $paths (dict "name" $name "path" $path "type" $route.type "component" $route.component "port" $component.service.port "targetPort" $component.service.targetPort) -}}
+{{- $paths = append $paths (dict "name" $name "path" $path "publicPath" (print $base (trimSuffix "/" $path)) "targetPath" $target "type" $route.type "component" $route.component "port" $component.service.port "targetPort" $component.service.targetPort) -}}
 {{- end -}}
 {{- toYaml $paths -}}
 {{- end -}}
-
-{{/* Compatibility with the original ui/api and apiOnly declarations. */}}
-{{- define "application.gatewayApi" -}}
-{{- $api := required "gateway.routes.api is required" .Values.gateway.routes.api }}
-{{- $apiName := required "gateway.routes.api.component is required" $api.component }}
-{{- if not (hasKey .Values.components $apiName) }}{{ fail "gateway API component must exist" }}{{ end }}
-{{- $apiComp := mustMergeOverwrite (deepCopy .Values.componentDefaults) (deepCopy (index .Values.components $apiName)) }}
-{{- $apiPort := required "API service port required" $apiComp.service.port }}
-{{- $targetPort := required "API target port required" $apiComp.service.targetPort }}
-{{- dict "component" $apiName "port" $apiPort "targetPort" $targetPort | toYaml }}
-{{- end }}
-
-{{- define "application.legacyGatewayPaths" -}}
-{{- $routes := .Values.gateway.routes }}
-{{- $api := include "application.gatewayApi" . | fromYaml }}
-{{- $ingresses := list (dict "name" "application-api" "type" "api" "path" "/api" "component" $api.component "port" $api.port) }}
-{{- if not $routes.apiOnly }}
-{{- $ui := required "gateway.routes.ui is required" $routes.ui }}
-{{- $uiName := required "gateway.routes.ui.component is required" $ui.component }}
-{{- if or (eq $uiName $api.component) (not (hasKey .Values.components $uiName)) }}{{ fail "gateway routes require distinct existing components" }}{{ end }}
-{{- $uiComp := mustMergeOverwrite (deepCopy .Values.componentDefaults) (deepCopy (index .Values.components $uiName)) }}
-{{- $uiPort := required "UI service port required" $uiComp.service.port }}
-{{- if ne (int $api.targetPort) (int (required "UI target port required" $uiComp.service.targetPort)) }}{{ fail "gateway component target ports must match" }}{{ end }}
-{{- $ingresses = prepend $ingresses (dict "name" "application-ui" "type" "ui" "path" "/" "component" $uiName "port" $uiPort) }}
-{{- $clients := include "application.clients" . | fromYaml }}
-{{- $signedMedia := and (has $api.component $clients.media) (has $api.component $clients.gateway) }}
-{{- if or .Values.gateway.media (not $signedMedia) }}
-{{- $media := required "API config.uses requires gateway and media, or legacy gateway.media is required" .Values.gateway.media }}
-{{- $prefixKey := required "gateway.media.prefixKey is required" $media.prefixKey }}
-{{- $endpointKey := required "gateway.media.endpointKey is required" $media.endpointKey }}
-{{- $config := .Values.applicationConfig.data | default dict }}
-{{- if or (not .Values.applicationConfig.enabled) (eq $prefixKey $endpointKey) (eq $prefixKey .Values.gateway.originConfigKey) }}{{ fail "signed media requires a separate applicationConfig prefix key" }}{{ end }}
-{{- $endpoint := required "media endpoint config is required" (index $config $endpointKey) }}
-{{- $expectedEndpoint := include "application.siloEndpoint" . }}
-{{- if ne $endpoint $expectedEndpoint }}{{ fail "media endpoint must match the shared Silo service" }}{{ end }}
-{{- end }}
-{{- end }}
-{{- toYaml $ingresses }}
-{{- end }}

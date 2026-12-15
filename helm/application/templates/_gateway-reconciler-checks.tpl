@@ -1,13 +1,10 @@
-{{/* The previous reconciler only supports the original launch URLs. */}}
 {{- define "application.reconcilerDigest" -}}
 {{- $code := lookup "v1" "ConfigMap" "platform" "platform-authentik-reconciler-code" -}}
 {{- if not $code }}{{ fail "platform reconciler code is missing" }}{{ end -}}
 {{- $data := $code.data | default dict -}}
 {{- $digest := sha256sum (index $data "authentik_gateway.py" | default "") -}}
-{{- $previous := eq $digest "198a870fec16782aa876ff6148624d20ac51ad69605c1da56899cf0b2293691f" -}}
-{{- $current := eq $digest "215f6db591e43b8fcca857063e45294124ef77b1ac3a10158ed9db2fdf2a9fa0" -}}
-{{- if or $code.binaryData (ne (len $data) 1) (not (or $previous $current)) }}{{ fail "platform reconciler code differs from the reviewed version" }}{{ end -}}
-{{- if and $previous (include "application.gatewayLaunch" . | fromJson).custom }}{{ fail "custom gateway launch paths require the updated platform reconciler" }}{{ end -}}
+{{- $current := eq $digest "3a57a6b2201bced0b47d9aeb96e6ac6a485591cee7fef91fad4215bd56d7649c" -}}
+{{- if or $code.binaryData (ne (len $data) 1) (not $current) }}{{ fail "platform reconciler code differs from the reviewed version" }}{{ end -}}
 {{- $digest -}}
 {{- end -}}
 

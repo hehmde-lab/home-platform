@@ -123,7 +123,7 @@ class TransportTests(unittest.TestCase):
             self.assertEqual(result, 0)
             self.assertEqual(verify.call_count, 2)
             for call in verify.call_args_list:
-                self.assertEqual(call.args[-2:], (True, "/v2/reports"))
+                self.assertEqual(call.args[-3:], (True, "/v2/reports", "/reports"))
             self.assertEqual(write.call_args.args[2], 42)
             self.assertEqual(self.kube.slot.call_count, 3)
             self.assertEqual(
@@ -200,6 +200,10 @@ class TransportTests(unittest.TestCase):
         return [
             "--slug",
             "gugum",
+            "--base-path",
+            "/reports",
+            "--launch-path",
+            "/",
             "--origin",
             origin,
             "--blueprint-sha256",
@@ -217,6 +221,7 @@ class TransportTests(unittest.TestCase):
             for args in (
                 self.registration_args("https://bad..ts.net"),
                 self.registration_args() + ["--launch-path", "/../other"],
+                self.registration_args() + ["--base-path", "/other/app"],
             ):
                 with self.subTest(args=args), self.assertRaises(SystemExit):
                     cluster.main(args)
