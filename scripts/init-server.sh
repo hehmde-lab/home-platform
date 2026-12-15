@@ -5,6 +5,7 @@ umask 077
 
 PINNED_K3S_VERSION='v1.36.1+k3s1'
 HELM_VERSION='v4.3.2'
+required_packages=(ca-certificates curl gh openssl python3 tar)
 
 [[ $EUID -eq 0 ]] || {
   echo 'Run as root (sudo bash scripts/init-server.sh).' >&2
@@ -66,7 +67,7 @@ if command -v k3s >/dev/null; then
   }
   require_k3s_secretbox
   missing_packages=()
-  for package in ca-certificates curl openssl python3 tar; do
+  for package in "${required_packages[@]}"; do
     if [[ $(dpkg-query -W -f='${Status}' "$package" 2>/dev/null || true) != 'install ok installed' ]]; then
       missing_packages+=("$package")
     fi
@@ -84,7 +85,7 @@ else
   export DEBIAN_FRONTEND=noninteractive
   apt-get update
   apt-get upgrade -y
-  apt-get install -y ca-certificates curl openssl python3 tar
+  apt-get install -y "${required_packages[@]}"
   # Only enable scheduled trim when the filesystem accepts a real discard.
   if fstrim / >/dev/null 2>&1; then
     systemctl enable --now fstrim.timer

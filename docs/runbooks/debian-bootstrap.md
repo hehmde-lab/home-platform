@@ -53,6 +53,7 @@ sudo bash scripts/setup-home-platform.sh
 sudo k3s secrets-encrypt status
 sudo k3s kubectl get nodes -l home-platform/storage=true -o wide
 sudo helm version --short
+sudo gh --version
 ```
 
 At **Gateway domain**, enter an unused lowercase name such as `home` or the
@@ -80,12 +81,24 @@ workstation, follow the [K3s access guide](https://docs.k3s.io/cluster-access).
 Transfer the file securely, keep permissions at `0600` and point the copy
 at the server's private DNS name covered by its certificate.
 
+The [server initializer](../../scripts/init-server.sh) installs the
+[GitHub CLI package](https://packages.debian.org/trixie/gh) with the other
+host prerequisites. Only application setup with
+[`--latest-release`](../application-chart.md#choose-release-inputs)
+requires GitHub CLI authentication.
+
 Reruns require the pinned K3s version, compatible encryption and no K3s
 environment overrides. Stop on partial state or missing data and investigate
 before retrying. The initializer checks both services before creating any
 missing data directory. An existing corresponding volume or claim, or a failed
 lookup, stops creation. Verify the backing filesystem is mounted even when the
 directories exist. Setup does not delete the cluster or its data.
+
+To add missing host packages such as `gh` on a managed server, run
+`sudo bash scripts/init-server.sh` from the updated copy. It checks the
+existing K3s installation and encryption before installing missing packages.
+It also checks storage, labels the node and ensures the pinned Helm version.
+This command does not upgrade the platform release or publish the gateway.
 
 1. Setup selects the latest private chart from
    `oci://ghcr.io/hehmde-lab/home-platform/charts/home-platform`, prints its

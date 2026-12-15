@@ -130,13 +130,6 @@ confirm_action() {
   [[ -t 0 ]] && read -r -p "$1 [y/N] " answer && [[ ${answer,,} == y || ${answer,,} == yes ]]
 }
 
-can_install_gh() {
-  local ID VERSION_ID
-  [[ $EUID -eq 0 && -r /etc/os-release ]] || return 1
-  . /etc/os-release || return 1
-  [[ ${ID:-} == debian && ${VERSION_ID:-} == 13 ]] && command -v apt-get >/dev/null
-}
-
 lookup_publication() {
   # Debian 13's gh run list cannot export the run attempt needed to verify the manifest.
   gh api "repos/$release_repo/actions/workflows/publish-images.yml/runs?branch=main&status=success&per_page=1" \
@@ -147,14 +140,8 @@ select_publication() {
   local login='gh auth login --hostname github.com --git-protocol https --web'
   local denied="Cannot read publish-images.yml runs for $release_repo. Check the repository name, connectivity, authentication and Actions read access."
   if [[ $EUID -eq 0 && -n ${SUDO_USER:-} ]]; then login="sudo $login"; fi
-  if ! command -v gh >/dev/null; then
-    if ! can_install_gh || ! confirm_action 'Install GitHub CLI (gh) with apt-get for --latest-release?'; then
-      fail "GitHub CLI (gh) is required for --latest-release. On Debian 13 run sudo apt-get update && sudo apt-get install -y --no-install-recommends gh, then $login. Alternatively use --values and --overrides."
-    fi
-    apt-get update && apt-get install -y --no-install-recommends gh ||
-      fail "Could not install GitHub CLI. Check the Debian package sources and retry."
-    command -v gh >/dev/null || fail "GitHub CLI is missing from PATH after installation."
-  fi
+  command -v gh >/dev/null ||
+    fail "GitHub CLI (gh) is required for --latest-release. On a managed Debian 13 server run sudo bash \"$SCRIPT_DIR/init-server.sh\". Alternatively use --values and --overrides."
 
   # Query the workflow directly. Older gh auth status can succeed with an expired token.
   if ! lookup_publication; then

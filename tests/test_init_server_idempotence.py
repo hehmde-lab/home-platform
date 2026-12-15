@@ -41,7 +41,7 @@ class InitServerTests(unittest.TestCase):
               echo "$TEST_RESOURCE"
             fi""",
         )
-        self.stub("apt-get", 'echo apt >> "$TRACE"')
+        self.stub("apt-get", 'echo "apt-get $*" >> "$TRACE"')
         self.stub("curl", "exit 0")
         self.stub(
             "k3s",
@@ -115,6 +115,11 @@ class InitServerTests(unittest.TestCase):
         result = self.run_init()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         trace = (self.root / "trace").read_text().splitlines()
+        installs = [
+            line.split() for line in trace if line.startswith("apt-get install ")
+        ]
+        self.assertEqual(len(installs), 1)
+        self.assertIn("gh", installs[0])
         self.assertEqual(
             trace[-1], "label node test-node home-platform/storage=true --overwrite"
         )
@@ -127,6 +132,27 @@ class InitServerTests(unittest.TestCase):
                 f"-n platform get pvc/platform-{service}-data --ignore-not-found -o name",
                 trace,
             )
+
+    def test_existing_cluster_installs_only_missing_gh_once(self):
+        self.stub(
+            "dpkg-query",
+            """if [[ ${!#} == gh && ! -e $STUB_BIN/gh-installed ]]; then exit 1; fi
+            printf 'install ok installed'""",
+        )
+        self.stub(
+            "apt-get",
+            """echo "apt-get $*" >> "$TRACE"
+            if [[ $1 == install ]]; then : > "$STUB_BIN/gh-installed"; fi""",
+        )
+        for _ in range(2):
+            result = self.run_init()
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        commands = [
+            line
+            for line in (self.root / "trace").read_text().splitlines()
+            if line.startswith("apt-get ")
+        ]
+        self.assertEqual(commands, ["apt-get update", "apt-get install -y gh"])
 
     def test_existing_cluster_preserves_data_and_creates_unclaimed_directory(self):
         marker = self.root / "data/silo/preserved"

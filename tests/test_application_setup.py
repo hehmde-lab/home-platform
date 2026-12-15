@@ -522,41 +522,20 @@ else:
         self.isolate_release_tools()
         self.assertFalse(self.invoke("--latest-release", "lab/app", success=False))
         self.assertNotIn("Malformed application release data", self.error)
-        self.assertIn("apt-get install", self.error)
+        self.assertIn("init-server.sh", self.error)
+        self.assertNotIn("apt-get", self.error)
         self.assertFalse(self.trace.exists())
         self.invoke("register")
         self.invoke("activate", STATUS="deployed")
 
     @unittest.skipIf(os.name == "nt", "requires a Unix pseudo-terminal")
-    def test_debian_setup_requires_consent_for_install_and_login(self):
+    def test_application_setup_only_offers_github_login(self):
         import pty
 
         self.isolate_release_tools()
-        self.script.write_text(
-            self.script.read_text().replace(
-                "can_install_gh() {", "can_install_gh() { return 0;"
-            )
-        )
         apt = self.log.with_name("apt-get")
-        apt.write_text("""#!/usr/bin/env bash
-echo "$*" >> "$HOME/actions"
-if [[ $1 == install && ${!#} == gh ]]; then
-  /bin/cp "$HOME/pending-gh" "$HOME/gh"
-fi
-""")
+        apt.write_text('#!/usr/bin/env bash\necho apt-get >> "$HOME/actions"\nexit 1\n')
         apt.chmod(0o755)
-        gh = self.log.with_name("pending-gh")
-        gh.write_text("""#!/usr/bin/env bash
-case "$1 $2" in
-  'auth status') exit 0 ;; # Debian gh 2.46 also returns success for stale credentials.
-  'auth login') echo "$*" >> "$HOME/actions"; : > "$HOME/logged-in" ;;
-  'api repos/lab/app/actions/'*)
-    [[ -e "$HOME/logged-in" ]] || { echo 'Bad credentials' >&2; exit 1; }
-    echo '[]' ;;
-  *) exit 1 ;;
-esac
-""")
-        gh.chmod(0o755)
 
         def respond(answers, **env):
             master, slave = pty.openpty()
@@ -579,20 +558,28 @@ esac
             return output + error
 
         actions = self.log.with_name("actions")
+        self.assertIn("init-server.sh", respond(b"y\n"))
+        self.assertFalse(actions.exists())
+        gh = self.log.with_name("gh")
+        gh.write_text("""#!/usr/bin/env bash
+case "$1 $2" in
+  'auth status') exit 0 ;; # Debian gh 2.46 also returns success for stale credentials.
+  'auth login') echo "$*" >> "$HOME/actions"; : > "$HOME/logged-in" ;;
+  'api repos/lab/app/actions/'*)
+    [[ -e "$HOME/logged-in" ]] || { echo 'Bad credentials' >&2; exit 1; }
+    echo '[]' ;;
+  *) exit 1 ;;
+esac
+""")
+        gh.chmod(0o755)
         respond(b"n\n")
         self.assertFalse(actions.exists())
-        respond(b"y\nn\n")
-        self.assertEqual(
-            actions.read_text().splitlines(),
-            ["update", "install -y --no-install-recommends gh"],
-        )
         self.assertFalse(self.trace.exists())
-        before = actions.read_text()
         for key in ("GH_TOKEN", "GITHUB_TOKEN"):
             message = respond(b"y\n", **{key: "fixture-only-token"})
             self.assertIn("Bad credentials", message)
             self.assertNotIn("fixture-only-token", message)
-            self.assertEqual(actions.read_text(), before)
+            self.assertFalse(actions.exists())
         self.assertIn("No successful publication", respond(b"y\n"))
         self.assertIn("auth login --hostname github.com", actions.read_text())
         self.assertFalse(self.trace.exists())
