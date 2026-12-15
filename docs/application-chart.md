@@ -94,17 +94,29 @@ For signed URLs, the issuing component requests both `media` and `gateway` in `c
 
 ## Deploy a protected application
 
-Run [application setup](../scripts/setup-application.sh) from a trusted Home Platform checkout with the local `helm/application` chart matching the installed platform. Keep the scripts and chart at the same revision through activation. The [managed gateway](runbooks/tailscale-access.md#managed-setup) and reconciler must be ready. Use Helm, kubectl, Python 3 and an administrator kubeconfig. Select the cluster with `--kubeconfig FILE` or `KUBECONFIG`. The default is `/etc/rancher/k3s/k3s.yaml`.
+Copy the complete [scripts directory](../scripts/) from a trusted Home Platform revision as described in [onboarding](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/application-onboarding.md#copy-setup-files-to-the-server). The server needs no local chart files. Run [application setup](../scripts/setup-application.sh) on the server from inside the copied directory.
+
+```bash
+cd ~/home-platform-setup/scripts
+```
+
+The [managed gateway](runbooks/tailscale-access.md#managed-setup) and reconciler must be ready. Use Helm, kubectl, Python 3 and an administrator kubeconfig. Select the cluster with `--kubeconfig FILE` or `KUBECONFIG`. The default is `/etc/rancher/k3s/k3s.yaml`. Run only one deployment at a time for a given application.
+
+### Choose the chart
+
+Setup pulls `oci://ghcr.io/hehmde-lab/home-platform/charts/application` with the invoking user's Helm credentials. On a server prepared with `sudo`, running both scripts as root lets them reuse the same GHCR login. If the pull fails, interactive setup offers one login retry with a GitHub username and classic token with `read:packages` and access to the private chart. For unattended runs, authenticate Helm first. Keep the registry configuration private. Kubernetes image pull Secrets and GitHub CLI credentials are separate.
+
+By default, `register` and `deploy` select the latest published chart. Use `--chart-version` to pin a reviewed version such as `0.18.1`. The [publication workflow](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/ci-cd.md#charts-and-credentials) assigns the chart version and records its source commit in `appVersion`. Setup checks the package metadata and chart defaults for managed gateway and component route support. It refuses downgrades and uses one downloaded archive for the values check and all upgrades in that run.
 
 ### Choose release inputs
 
 Use `--app NAME` for the release and namespace, or enter the name when prompted. For `register` and `deploy`, choose one source of inputs.
 
-- **Local files.** Setup reads `../NAME/platform-values.yaml` relative to the checkout. Use `--values FILE` for another location and `--overrides FILE` for reviewed settings such as image digests. Repeat overrides on each deploy or registration because setup resets release inputs. Command-line inputs take precedence over `APP_NAME`, `APP_VALUES_FILE` and `APP_OVERRIDES_FILE`.
-- **Published release.** With authenticated GitHub CLI access, use `--latest-release OWNER/REPOSITORY` without local values or overrides. Every component must be published by the application's `publish-images.yml` workflow. Review the selected commit and image scans. A successful publication can include HIGH or CRITICAL findings.
+- **Local files.** Setup looks for `../../NAME/platform-values.yaml` relative to the scripts directory. Use `--values FILE` for another location and `--overrides FILE` for reviewed settings such as image digests. Repeat overrides on each deploy or registration because setup resets release inputs. Command-line inputs take precedence over `APP_NAME`, `APP_VALUES_FILE` and `APP_OVERRIDES_FILE`.
+- **Published release.** Authenticate the GitHub CLI as the setup user (root with `sudo`). Use `--latest-release OWNER/REPOSITORY` without local values or overrides. Every component must be published by the application's `publish-images.yml` workflow. Review the selected commit and image scans. A successful publication can include HIGH or CRITICAL findings.
 
 ```bash
-scripts/setup-application.sh register --app example-app --latest-release owner/example-app
+sudo bash ./setup-application.sh register --app example-app --latest-release owner/example-app
 ```
 
 Setup downloads the latest successful main run's `release-manifest` artifact and the values at its source commit. It checks the release identity, component set, image repositories and digests. Missing or expired artifacts stop deployment. Publish a new release when the configuration changes.
@@ -153,21 +165,25 @@ Keep registration enabled so a direct Helm install closes ingress during registr
 For a first deployment, register with routes closed using the published release command above or local files as shown below. Inspect the shared provider, outpost assignment and app-specific users-group binding.
 
 ```bash
-scripts/setup-application.sh register --app example-app --overrides /path/to/reviewed-values.yaml
+sudo bash ./setup-application.sh register --app example-app \
+  --chart-version "${CHART_VERSION:?select a reviewed chart version}" \
+  --values /path/to/platform-values.yaml --overrides /path/to/reviewed-values.yaml
 ```
 
-Activation reuses the registered values and image digests and verifies evidence for the preceding Helm revision. Check membership, MFA, recovery and nonmember denial separately.
+Separate activation pulls the installed chart version and checks its source commit against the deployed release. Setup stops if the release revision changes during the download. Inspect the new revision and its access checks before retrying. Activation reuses the registered values and image digests and verifies evidence for the preceding Helm revision. Check membership, MFA, recovery and nonmember denial separately.
 
 ```bash
-scripts/setup-application.sh activate --app example-app
+sudo bash ./setup-application.sh activate --app example-app
 ```
+
+If the registered chart is unavailable, its metadata differs or the registration used the old local chart (`0.1.0`), activation stops. Restore access to the original published package or repeat closed registration with a reviewed published chart and verify again. For active routes, plan downtime before repeating registration.
 
 ### Deploy in one invocation
 
 The default `deploy` mode runs registration and activation in sequence when routes are closed. A failed first stage stops deployment. With active routes, a routine deploy keeps them open and checks the previous evidence in one upgrade.
 
 ```bash
-scripts/setup-application.sh --app example-app
+sudo bash ./setup-application.sh --app example-app
 ```
 
 For the migration from the single-slot verifier, a changed blueprint or reviewed recovery from a failed release, schedule downtime. Inspect failed hooks and any retained [outpost lock](../helm/home-platform/AUTHORIZATION.md#outpost-lock) first. A failed post-upgrade hook can leave routes active. Repeat registration with the reviewed inputs and `--allow-route-downtime`, then recheck and activate. Confirm one app cannot use another app's group membership, check signed media and test direct service denial after each change.

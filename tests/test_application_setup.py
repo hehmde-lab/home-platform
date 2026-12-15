@@ -8,9 +8,44 @@ import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/setup-application.sh"
 ORIGIN = "https://portal.sample.ts.net"
+CHART = "oci://ghcr.io/hehmde-lab/home-platform/charts/application"
 
 
 class ApplicationSetupTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        registry = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(registry.cleanup)
+        cls.registry = registry.name
+        chart = SCRIPT.parents[1] / "helm/application"
+        legacy = Path(cls.registry) / "application"
+        legacy.mkdir()
+        shutil.copy(chart / "Chart.yaml", legacy)
+        (legacy / "values.yaml").write_text(
+            "components: {}\nregistryPullSecret: {enabled: false, name: ghcr-pull}\n"
+        )
+        for path, version, source in (
+            (legacy, "0.16.1", "c" * 40),
+            (chart, "0.17.2", "b" * 40),
+            (chart, "0.18.1", "a" * 40),
+            (chart, "0.19.1", "main"),
+        ):
+            subprocess.run(
+                [
+                    "helm",
+                    "package",
+                    path,
+                    "--destination",
+                    cls.registry,
+                    "--version",
+                    version,
+                    "--app-version",
+                    source,
+                ],
+                check=True,
+                capture_output=True,
+            )
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -20,9 +55,6 @@ class ApplicationSetupTest(unittest.TestCase):
         shutil.copy(SCRIPT, self.script)
         for helper in ("application-release.py", "platform-credentials.sh"):
             shutil.copy(SCRIPT.with_name(helper), self.script.parent)
-        chart = self.script.parents[1] / "helm/application"
-        chart.mkdir(parents=True)
-        shutil.copy(SCRIPT.parents[1] / "helm/application/values.yaml", chart)
         self.values = root / "sample/platform-values.yaml"
         self.values.parent.mkdir()
         self.values.write_text("{}")
@@ -56,14 +88,44 @@ else:
 """)
         kubectl.chmod(0o755)
         helm = root / "helm"
+        self.trace = root / "helm-trace"
         helm.write_text("""#!/usr/bin/env python3
-import json, os, sys
+import json, os, shutil, sys
+from pathlib import Path
 args = sys.argv[1:]
-if args[0] == "template":
+with open(os.environ["TRACE"], "a") as trace:
+    print(json.dumps(args), file=trace)
+auth = Path(os.environ["HELM_REGISTRY_CONFIG"])
+if args[0] == "pull":
+    assert args[1] == os.environ["EXPECTED_CHART"]
+    if os.getenv("DENY_PULL") or (os.getenv("NEEDS_LOGIN") and not auth.exists()):
+        sys.exit(1)
+    version = args[args.index("--version")+1] if "--version" in args else "0.18.1"
+    name = "application-" + version + ".tgz"
+    package = Path(os.environ["PACKAGES"]) / os.getenv("SUBSTITUTE_PACKAGE", name)
+    shutil.copy(package, Path(args[args.index("--destination") + 1]) / name)
+    if os.getenv("CHANGE_DURING_PULL"):
+        Path(os.environ["LOG"] + ".changed").write_text(os.environ["CHANGE_DURING_PULL"])
+elif args[:3] == ["registry", "login", "ghcr.io"]:
+    token = sys.stdin.read().strip()
+    assert "--password-stdin" in args and token == "fixture-chart-token"
+    assert token not in os.environ.values() and token not in args
+    if os.getenv("LOGIN_FAIL"):
+        print(token, file=sys.stderr)
+        sys.exit(1)
+    auth.write_text("{}")
+elif args[0] in ("show", "template"):
     os.execv(os.environ["HELM"], ["helm", *args])
 elif args[0] == "list":
     status = os.getenv("STATUS")
-    print(json.dumps([{"name":"sample", "status":status, "chart":"application-0.1.0"}] if status else []))
+    chart = os.getenv("INSTALLED_CHART", "application-0.17.2")
+    source = os.getenv("INSTALLED_SOURCE", "b" * 40)
+    change = Path(os.environ["LOG"] + ".changed")
+    if change.exists() and change.read_text() == "chart":
+        chart, source = "application-0.18.1", "a" * 40
+    release = {"name":"sample", "status":status, "chart":chart, "app_version":source,
+               "revision":"3" if change.exists() else "2"}
+    print(json.dumps([release] if status else []))
 elif args[0] == "get":
     active = os.getenv("ACTIVE") == "true" or os.path.exists(os.environ["LOG"] + ".active")
     print(json.dumps({"gateway":{"origin":os.environ["OLD_ORIGIN"],"routes":{"enabled":active}}}))
@@ -81,6 +143,11 @@ else:
 """)
         helm.chmod(0o755)
         self.env = {
+            "HOME": str(root),
+            "HELM_REGISTRY_CONFIG": str(root / "config.json"),
+            "TRACE": str(self.trace),
+            "EXPECTED_CHART": CHART,
+            "PACKAGES": self.registry,
             "APP_NAME": "sample",
             "PORTAL": self.portal("portal.sample.ts.net"),
             "OLD_ORIGIN": ORIGIN,
@@ -96,6 +163,8 @@ else:
         return json.dumps({"spec": {"ingressClassName": controller, "rules": rules}})
 
     def invoke(self, *args, success=True, **env):
+        self.trace.unlink(missing_ok=True)
+        self.log.with_suffix(".changed").unlink(missing_ok=True)
         result = subprocess.run(
             [self.script, *args],
             env=self.env | env,
@@ -110,10 +179,23 @@ else:
         self.log.unlink()
         return upgrades
 
+    def helm_calls(self, command):
+        calls = [json.loads(line) for line in self.trace.read_text().splitlines()]
+        return [args for args in calls if args[0] == command]
+
     def test_deploy_waits_for_closed_registration_then_reuses_release(self):
         overrides = self.values.parent / "release inputs.yaml"
         overrides.write_text("{}")
         closed, opened = self.invoke(APP_OVERRIDES_FILE=str(overrides))
+        (pull,) = self.helm_calls("pull")
+        self.assertEqual(pull[1], CHART)
+        self.assertNotIn("--version", pull)
+        package = Path(closed[2])
+        self.assertEqual(package.name, "application-0.18.1.tgz")
+        self.assertEqual(closed[2], opened[2])
+        self.assertIn(["show", "values", str(package)], self.helm_calls("show"))
+        self.assertFalse(package.exists())
+        self.assertFalse(self.helm_calls("registry"))
         for args in (closed, opened):
             self.assertEqual(args[args.index("--namespace") + 1], "sample")
             self.assertIn("--wait-for-jobs", args)
@@ -287,9 +369,146 @@ else:
         self.assertFalse(self.invoke("activate", success=False, STATUS="failed"))
         self.values.unlink()
         (opened,) = self.invoke("activate", STATUS="deployed")
+        (pull,) = self.helm_calls("pull")
+        self.assertEqual(pull[pull.index("--version") + 1], "0.17.2")
+        self.assertEqual(Path(opened[2]).name, "application-0.17.2.tgz")
+        self.assertFalse(Path(opened[2]).exists())
         self.assertIn("--reset-then-reuse-values", opened)
         self.assertIn("gateway.automaticReconciliation=true", opened)
         self.assertIn("gateway.routes.enabled=true", opened)
+
+    def test_reviewed_chart_version_pins_both_upgrades(self):
+        closed, opened = self.invoke("--chart-version", "0.17.2")
+        (pull,) = self.helm_calls("pull")
+        self.assertEqual(pull[pull.index("--version") + 1], "0.17.2")
+        self.assertEqual(Path(closed[2]).name, "application-0.17.2.tgz")
+        self.assertEqual(closed[2], opened[2])
+
+    @unittest.skipIf(os.name == "nt", "requires a Unix pseudo-terminal")
+    def test_chart_login_is_private_and_reused_without_creating_image_secret(self):
+        import pty
+
+        for fail in (True, False):
+            with self.subTest(fail=fail):
+                master, slave = pty.openpty()
+                try:
+                    process = subprocess.Popen(
+                        [self.script, "register"],
+                        env=self.env
+                        | {
+                            "NEEDS_LOGIN": "1",
+                            "LOGIN_FAIL": "1" if fail else "",
+                            "token": "inherited",
+                        },
+                        stdin=slave,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                    )
+                    os.close(slave)
+                    os.write(master, b"chart-user\nfixture-chart-token\n")
+                    output, error = process.communicate(timeout=30)
+                finally:
+                    os.close(master)
+                self.assertNotIn(
+                    "fixture-chart-token", output + error + self.trace.read_text()
+                )
+                self.assertEqual(process.returncode == 0, not fail, error)
+                self.assertEqual(self.log.exists(), not fail)
+                self.assertFalse(Path(self.env["SECRET_LOG"]).exists())
+        self.log.unlink()
+        self.assertEqual(
+            Path(self.env["HELM_REGISTRY_CONFIG"]).stat().st_mode & 0o777, 0o600
+        )
+        self.invoke("register", NEEDS_LOGIN="1")
+        self.assertFalse(self.helm_calls("registry"))
+
+    def test_unavailable_invalid_or_mismatched_chart_cannot_mutate(self):
+        self.values.write_text("registryPullSecret: {enabled: true}")
+        for args, env in (
+            ([], {"DENY_PULL": "1"}),
+            (["--chart-version", "0.19.1"], {}),
+            (
+                ["--chart-version", "0.17.2"],
+                {"SUBSTITUTE_PACKAGE": "application-0.18.1.tgz"},
+            ),
+            (
+                ["--chart-version", "0.17.2"],
+                {
+                    "STATUS": "deployed",
+                    "INSTALLED_CHART": "application-0.18.1",
+                    "INSTALLED_SOURCE": "a" * 40,
+                },
+            ),
+            (["--chart-version", ""], {}),
+            (["--chart-version", "latest"], {}),
+        ):
+            with self.subTest(args=args, env=env):
+                self.assertFalse(
+                    self.invoke(
+                        *args,
+                        success=False,
+                        REGISTRY_STATE="kubernetes.io/dockerconfigjson present",
+                        **env,
+                    )
+                )
+                self.assertFalse(self.log.with_suffix(".applied").exists())
+
+    def test_activation_requires_matching_published_registration(self):
+        self.assertFalse(
+            self.invoke(
+                "activate",
+                "--chart-version",
+                "0.18.1",
+                success=False,
+                STATUS="deployed",
+            )
+        )
+        for env in (
+            {"INSTALLED_CHART": "application-0.1.0", "INSTALLED_SOURCE": ""},
+            {"INSTALLED_SOURCE": "c" * 40},
+            {"CHANGE_DURING_PULL": "chart"},
+            {"CHANGE_DURING_PULL": "revision"},
+        ):
+            with self.subTest(env=env):
+                self.assertFalse(
+                    self.invoke("activate", success=False, STATUS="deployed", **env)
+                )
+
+    def test_legacy_local_chart_can_register_with_published_chart(self):
+        (closed,) = self.invoke(
+            "register",
+            STATUS="deployed",
+            INSTALLED_CHART="application-0.1.0",
+            INSTALLED_SOURCE="",
+        )
+        self.assertEqual(Path(closed[2]).name, "application-0.18.1.tgz")
+        self.assertIn("gateway.routes.enabled=false", closed)
+
+    def test_app_inputs_cannot_add_gateway_support_to_an_old_chart(self):
+        self.values.write_text(
+            "registryPullSecret: {enabled: true}\n"
+            "gateway: {registration: {enabled: true}, automaticReconciliation: true}\n"
+        )
+        self.assertFalse(
+            self.invoke(
+                "register",
+                "--chart-version",
+                "0.16.1",
+                success=False,
+                REGISTRY_STATE="kubernetes.io/dockerconfigjson present",
+            )
+        )
+        self.assertFalse(self.log.with_suffix(".applied").exists())
+        self.assertFalse(
+            self.invoke(
+                "activate",
+                success=False,
+                STATUS="deployed",
+                INSTALLED_CHART="application-0.16.1",
+                INSTALLED_SOURCE="c" * 40,
+            )
+        )
 
     def test_latest_release_checks_exact_components_before_applying_images(self):
         gh = self.log.with_name("gh")

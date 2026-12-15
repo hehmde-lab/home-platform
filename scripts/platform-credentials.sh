@@ -1,25 +1,35 @@
 #!/usr/bin/env bash
-# Both setup scripts use secret_state and create_registry_secret for registry access.
+# Helm credentials stay on the operator's host, separate from cluster pull Secrets.
 CREDENTIALS_DIR=/root/home-platform-credentials
 
 login_to_ghcr() {
-  local username token
+  local username token path directory
   [[ -t 0 ]] || {
     echo 'A terminal is required for GitHub Packages login.' >&2
     exit 1
   }
-  echo 'Helm stores the GitHub classic read:packages token base64-encoded, not encrypted, in root-only config.'
+  # Respect the operator's Helm location, including non-root application setup.
+  if [[ -z ${HELM_REGISTRY_CONFIG:-} ]]; then
+    export HELM_REGISTRY_CONFIG=${HELM_CONFIG_HOME:-${XDG_CONFIG_HOME:-${HOME:?Missing Helm config location}/.config}/helm}/registry/config.json
+  fi
+  path=$HELM_REGISTRY_CONFIG
+  while [[ $path != / && $path != . ]]; do
+    [[ ! -L $path ]] || fail "Refusing symlinked Helm config path: $path"
+    path=$(dirname -- "$path")
+  done
+  directory=$(dirname -- "$HELM_REGISTRY_CONFIG")
+  mkdir -p -- "$directory"
+  if [[ $directory == /root/.config/helm/registry ]]; then chmod 700 "$directory"; fi
+  echo 'Helm may store the GitHub token base64-encoded in your registry config.'
+  unset username token
   read -r -p 'GitHub username: ' username
-  unset token
   read -r -s -p 'GitHub classic read:packages token (input hidden): ' token
   echo
   [[ -n $username && -n $token && ${#token} -le 2048 ]] || {
     echo 'A GitHub username and token are required.' >&2
     exit 1
   }
-  mkdir -p /root/.config/helm/registry
-  chmod 700 /root/.config/helm/registry
-  if ! printf '%s' "$token" | helm registry login ghcr.io --username "$username" --password-stdin; then
+  if ! printf '%s' "$token" | helm registry login ghcr.io --username "$username" --password-stdin >/dev/null 2>&1; then
     unset token
     echo 'GitHub Packages login failed.' >&2
     exit 1
@@ -29,7 +39,7 @@ login_to_ghcr() {
     echo 'Helm registry config missing.' >&2
     exit 1
   }
-  chmod 600 "$HELM_REGISTRY_CONFIG"
+  chmod 600 -- "$HELM_REGISTRY_CONFIG"
 }
 
 # Read only the type and whether a required key is nonempty, never Secret data.

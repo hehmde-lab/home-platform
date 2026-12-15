@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run from a trusted checkout with a reviewed application values file.
+# Run from a trusted copy of the setup scripts with reviewed application inputs.
 set -Eeuo pipefail
 set +x
 umask 077
@@ -7,7 +7,7 @@ umask 077
 unset registry_user registry_token
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-CHART=$SCRIPT_DIR/../helm/application
+CHART=oci://ghcr.io/hehmde-lab/home-platform/charts/application
 . "$SCRIPT_DIR/platform-credentials.sh"
 
 fail() {
@@ -27,13 +27,14 @@ parse_arguments() {
   kubeconfig=${KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}
   mode=
   release_repo=
+  chart_version=
   while (($#)); do
     case "$1" in
     deploy | register | activate)
       [[ -z $mode ]] || fail "Specify only one mode"
       mode=$1
       ;;
-    --app | --values | --overrides | --kubeconfig | --latest-release)
+    --app | --values | --overrides | --kubeconfig | --latest-release | --chart-version)
       (($# >= 2)) || fail "Missing value for $1"
       case "$1" in
       --app) app=$2 ;;
@@ -41,12 +42,16 @@ parse_arguments() {
       --overrides) overrides=$2 ;;
       --kubeconfig) kubeconfig=$2 ;;
       --latest-release) release_repo=$2 ;;
+      --chart-version)
+        [[ $2 =~ ^0\.[1-9][0-9]*\.[1-9][0-9]*$ ]] || fail "Expected --chart-version 0.RUN.ATTEMPT"
+        chart_version=$2
+        ;;
       esac
       shift
       ;;
     --verify-access) ;; # Legacy option. Activation always requires evidence.
     --allow-route-downtime) downtime=true ;;
-    *) fail "Usage: $0 [deploy|register|activate] [--app NAME] [--values FILE] [--overrides FILE] [--kubeconfig FILE] [--latest-release OWNER/REPOSITORY] [--verify-access] [--allow-route-downtime]" ;;
+    *) fail "Usage: $0 [deploy|register|activate] [--app NAME] [--chart-version VERSION] [--values FILE] [--overrides FILE] [--kubeconfig FILE] [--latest-release OWNER/REPOSITORY] [--verify-access] [--allow-route-downtime]" ;;
     esac
     shift
   done
@@ -67,11 +72,40 @@ parse_arguments() {
   export KUBECONFIG=$kubeconfig
 }
 
+installed_release() {
+  helm list --namespace "$app" --filter "^$app$" -o json |
+    release_check release "$app" "$mode" "$chart_version" "$1" "$registered_revision"
+}
+
+download_chart() {
+  local pin identity registered_source=''
+  local args=(pull "$CHART" --destination "$tmp")
+  registered_revision=
+  if [[ $mode == activate ]]; then
+    pin=$(installed_release "")
+    read -r chart_version registered_source registered_revision <<<"$pin"
+  fi
+  if [[ -n $chart_version ]]; then args+=(--version "$chart_version"); fi
+  if ! helm "${args[@]}" 2>/dev/null; then
+    login_to_ghcr
+    helm "${args[@]}" || fail "Cannot download the private application chart. Check package access and version."
+  fi
+
+  # One private directory and one archive for preflight and both upgrades.
+  local packages=("$tmp"/*.tgz)
+  [[ ${#packages[@]} == 1 && -f ${packages[0]} && ! -L ${packages[0]} ]] || fail "Expected one application chart archive"
+  package=${packages[0]}
+  identity=$(helm show chart "$package" | release_check chart "${package##*/}" "$chart_version")
+  read -r chart_version chart_source <<<"$identity"
+  [[ -z $registered_source || $registered_source == "$chart_source" ]] || fail "Downloaded chart source differs from registration"
+  echo "Using application chart version $chart_version from commit $chart_source."
+}
+
 inspect_installation() {
   local existing active=false
   origin=$(kubectl -n platform get ingress platform-authentik-portal -o json | release_check portal) ||
     fail "Cannot determine the shared gateway origin"
-  existing=$(helm list --namespace "$app" --filter "^$app$" -o json | release_check release "$app")
+  existing=$(installed_release "$chart_source")
   if [[ -n $existing ]]; then
     active=$(helm get values "$app" --namespace "$app" --all -o json | release_check gateway "$origin" "$mode" "$downtime")
   fi
@@ -121,12 +155,28 @@ prepare_inputs() {
   fi
 }
 
-inspect_inputs() {
-  # Let Helm merge the real chart defaults without rendering any live lookups.
+check_chart_defaults() {
+  # Inspect the package alone so overrides cannot disguise an older chart.
+  # Component paths introduced service port defaults and removed the apiOnly default.
   local check=$tmp/check
   mkdir -p "$check/templates"
-  cp "$CHART/values.yaml" "$check/values.yaml"
+  helm show values "$package" >"$check/values.yaml"
   printf 'apiVersion: v2\nname: preflight\nversion: 0.1.0\n' >"$check/Chart.yaml"
+  cat >"$check/templates/settings.yaml" <<'TEMPLATE'
+{{- $g := .Values.gateway }}
+{{- if or (ne $g.registration.enabled false) (ne $g.automaticReconciliation false) (ne $g.routes.enabled false) (ne $g.policyConfigured false) }}
+{{- fail "Expected managed gateway controls disabled by default" }}
+{{- end }}
+{{- if or (hasKey $g.routes "apiOnly") (not .Values.componentDefaults.service.port) }}
+{{- fail "Expected component route support" }}
+{{- end }}
+TEMPLATE
+  helm template capabilities "$check" >/dev/null || fail "Select an application chart with managed gateway and component route support"
+}
+
+inspect_inputs() {
+  # Let Helm merge the same defaults without rendering any live lookups.
+  local check=$tmp/check
   cat >"$check/templates/settings.yaml" <<'TEMPLATE'
 apiVersion: v1
 kind: ConfigMap
@@ -163,7 +213,7 @@ prepare_registry() {
 upgrade_application() {
   local routes=$1
   shift
-  helm upgrade "$app" "$CHART" --namespace "$app" --wait --wait-for-jobs --timeout 25m \
+  helm upgrade "$app" "$package" --namespace "$app" --wait --wait-for-jobs --timeout 25m \
     "$@" --set-string "gateway.origin=$origin" \
     --set gateway.registration.enabled=true --set gateway.automaticReconciliation=true \
     --set gateway.routes.enabled="$routes" --set gateway.policyConfigured="$routes"
@@ -171,9 +221,11 @@ upgrade_application() {
 
 main() {
   parse_arguments "$@"
+  tmp=$(mktemp -d)
+  trap 'rm -rf -- "$tmp"' EXIT
+  download_chart
+  check_chart_defaults
   if [[ $mode != activate ]]; then
-    tmp=$(mktemp -d)
-    trap 'rm -rf -- "$tmp"' EXIT
     prepare_inputs
     inspect_inputs
   fi

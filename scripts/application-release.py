@@ -6,6 +6,33 @@ import re
 import sys
 
 DNS_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+CHART_VERSION = r"0\.[1-9][0-9]*\.[1-9][0-9]*"
+COMMIT = r"[a-f0-9]{40}"
+
+
+def chart_identity(metadata, filename, requested):
+    # Helm emits normalized YAML. Only inspect its top-level scalar fields.
+    fields = {}
+    for line in metadata.splitlines():
+        key, _, value = line.partition(":")
+        if key not in ("name", "version", "appVersion"):
+            continue
+        scalar = re.fullmatch(r"""(['"]?)([a-z0-9.]+)\1""", value.strip())
+        if not scalar or key in fields:
+            raise ValueError("Invalid application chart metadata")
+        fields[key] = scalar[2]
+    version = fields.get("version", "")
+    source = fields.get("appVersion", "")
+    if (
+        fields.get("name") != "application"
+        or not re.fullmatch(CHART_VERSION, version)
+        or filename != f"application-{version}.tgz"
+        or not re.fullmatch(COMMIT, source)
+    ):
+        raise ValueError("Invalid application chart identity")
+    if requested and version != requested:
+        raise ValueError("Downloaded chart does not match the requested version")
+    return f"{version} {source}"
 
 
 def portal_origin(ingress):
@@ -19,16 +46,45 @@ def portal_origin(ingress):
     return "https://" + host
 
 
-def release_status(records, app):
+def release_status(records, app, mode, target, source, registered_revision):
     if not isinstance(records, list) or len(records) > 1:
         raise ValueError("Unexpected Helm release listing")
     if not records:
+        if mode == "activate":
+            raise ValueError("Complete registration before activation")
         return ""
     record = records[0]
     if record["name"] != app or not record["chart"].startswith("application-"):
         raise ValueError("Unexpected Helm release")
     if record["status"] not in ("deployed", "failed"):
         raise ValueError("Resolve existing Helm state: " + record["status"])
+    version = record["chart"].removeprefix("application-")
+    if version == "0.1.0" and mode != "activate":
+        # Local chart installs predate the private workflow versions.
+        return record["status"]
+    commit = record.get("app_version", "")
+    if not re.fullmatch(CHART_VERSION, version) or not re.fullmatch(COMMIT, commit):
+        raise ValueError(
+            "Unrecognized installed application chart. Register a published chart before activation."
+        )
+    if mode == "activate":
+        if record["status"] != "deployed":
+            raise ValueError("Complete registration before activation")
+        if target and version != target:
+            raise ValueError("Activation requires the registered chart version")
+        revision = record.get("revision", "")
+        if not re.fullmatch(r"[1-9][0-9]*", revision):
+            raise ValueError("Invalid Helm registration revision")
+        if not source:
+            return f"{version} {commit} {revision}"
+        if registered_revision != revision:
+            raise ValueError(
+                "Registration changed during chart download. Verify the new revision before activation."
+            )
+    if tuple(map(int, version.split("."))) > tuple(map(int, target.split("."))):
+        raise ValueError("Refusing to downgrade the installed application chart")
+    if target == version and source != commit:
+        raise ValueError("Application chart source differs from the installed version")
     return record["status"]
 
 
@@ -51,7 +107,7 @@ def selected_run(runs):
     if not isinstance(runs, list) or len(runs) != 1:
         raise ValueError("No successful publication found")
     run = runs[0]
-    if not re.fullmatch(r"[a-f0-9]{40}", run["headSha"]):
+    if not re.fullmatch(COMMIT, run["headSha"]):
         raise ValueError("Invalid source SHA")
     for key in ("databaseId", "attempt"):
         if type(run[key]) is not int or run[key] < 1:
@@ -110,6 +166,9 @@ def registry_secret(rendered, manifest):
 def main():
     command, *args = sys.argv[1:]
     sys.stdout.reconfigure(newline="\n")
+    if command == "chart":
+        print(chart_identity(sys.stdin.read(), *args))
+        return
     if command == "settings":
         print(registry_secret(sys.stdin.read(), *args))
         return
