@@ -113,13 +113,25 @@ By default, `register` and `deploy` select the latest published chart. Use `--ch
 Use `--app NAME` for the release and namespace, or enter the name when prompted. For `register` and `deploy`, choose one source of inputs.
 
 - **Local files.** Setup looks for `../../NAME/platform-values.yaml` relative to the scripts directory. Use `--values FILE` for another location and `--overrides FILE` for reviewed settings such as image digests. Repeat overrides on each deploy or registration because setup resets release inputs. Command-line inputs take precedence over `APP_NAME`, `APP_VALUES_FILE` and `APP_OVERRIDES_FILE`.
-- **Published release.** Authenticate the GitHub CLI as the setup user (root with `sudo`). Use `--latest-release OWNER/REPOSITORY` without local values or overrides. Every component must be published by the application's `publish-images.yml` workflow. Review the selected commit and image scans. A successful publication can include HIGH or CRITICAL findings.
+- **Published release.** Use `--latest-release OWNER/REPOSITORY` without local values or overrides. Every component must be published by the application's `publish-images.yml` workflow. Review the selected commit and image scans. A successful publication can include HIGH or CRITICAL findings.
+
+Only `--latest-release` needs GitHub CLI (`gh`). With `sudo`, setup checks GitHub access as root. On Debian 13, interactive setup can install the [Debian package](https://packages.debian.org/trixie/gh) as root. It then looks up the workflow before pulling the chart. If the lookup fails, check the repository name, network access and permission to read Actions and repository contents. Setup can offer [GitHub sign-in](https://cli.github.com/manual/gh_auth_login) and retry once. Installation and sign-in each require consent. If `GH_TOKEN` or `GITHUB_TOKEN` supplies credentials, correct those credentials before retrying.
+
+For unattended setup, prepare the same account in advance. If `gh` is missing, run the first two commands. Skip login if the account already has access. Git authentication is optional. Protect the account's configuration directory because `gh` can store credentials there in plain text when no credential store is available.
+
+```bash
+sudo apt-get update
+sudo apt-get install --no-install-recommends gh
+sudo gh auth login --hostname github.com --git-protocol https --web
+```
+
+Register the reviewed publication with routes closed.
 
 ```bash
 sudo bash ./setup-application.sh register --app example-app --latest-release owner/example-app
 ```
 
-Setup downloads the latest successful main run's `release-manifest` artifact and the values at its source commit. It checks the release identity, component set, image repositories and digests. Missing or expired artifacts stop deployment. Publish a new release when the configuration changes.
+Setup downloads the latest successful `main` run's `release-manifest` artifact and the values at its source commit. It checks the release identity, component set, image repositories and digests. If there is no successful publication or the artifact expired, run `publish-images.yml` on `main` and review the result before retrying. Publish a new release when the configuration changes.
 
 With either source, `registryPullSecret.enabled` tells setup to reuse a valid application Secret or prompt for separate GHCR read credentials. The platform pull Secret stays in its own namespace.
 

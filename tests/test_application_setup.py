@@ -172,6 +172,7 @@ else:
             capture_output=True,
             text=True,
         )
+        self.error = result.stderr
         self.assertEqual(result.returncode == 0, success, result.stderr)
         if not self.log.exists():
             return []
@@ -510,6 +511,106 @@ else:
             )
         )
 
+    def isolate_release_tools(self):
+        # Never invoke a developer's real GitHub CLI or system package manager.
+        root = self.log.parent
+        self.env["PATH"] = str(root)
+        for command in ("bash", "dirname", "mktemp", "rm", "python3", "mkdir", "cat"):
+            (root / command).symlink_to(shutil.which(command))
+
+    def test_missing_gh_stops_before_pulling_and_local_inputs_still_work(self):
+        self.isolate_release_tools()
+        self.assertFalse(self.invoke("--latest-release", "lab/app", success=False))
+        self.assertNotIn("Malformed application release data", self.error)
+        self.assertIn("apt-get install", self.error)
+        self.assertFalse(self.trace.exists())
+        self.invoke("register")
+        self.invoke("activate", STATUS="deployed")
+
+    @unittest.skipIf(os.name == "nt", "requires a Unix pseudo-terminal")
+    def test_debian_setup_requires_consent_for_install_and_login(self):
+        import pty
+
+        self.isolate_release_tools()
+        self.script.write_text(
+            self.script.read_text().replace(
+                "can_install_gh() {", "can_install_gh() { return 0;"
+            )
+        )
+        apt = self.log.with_name("apt-get")
+        apt.write_text("""#!/usr/bin/env bash
+echo "$*" >> "$HOME/actions"
+if [[ $1 == install && ${!#} == gh ]]; then
+  /bin/cp "$HOME/pending-gh" "$HOME/gh"
+fi
+""")
+        apt.chmod(0o755)
+        gh = self.log.with_name("pending-gh")
+        gh.write_text("""#!/usr/bin/env bash
+case "$1 $2" in
+  'auth status') exit 0 ;; # Debian gh 2.46 also returns success for stale credentials.
+  'auth login') echo "$*" >> "$HOME/actions"; : > "$HOME/logged-in" ;;
+  'api repos/lab/app/actions/'*)
+    [[ -e "$HOME/logged-in" ]] || { echo 'Bad credentials' >&2; exit 1; }
+    echo '[]' ;;
+  *) exit 1 ;;
+esac
+""")
+        gh.chmod(0o755)
+
+        def respond(answers, **env):
+            master, slave = pty.openpty()
+            try:
+                process = subprocess.Popen(
+                    [self.script, "--latest-release", "lab/app"],
+                    env=self.env | env,
+                    stdin=slave,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                os.close(slave)
+                os.write(master, answers)
+                output, error = process.communicate(timeout=30)
+            finally:
+                os.close(master)
+            self.assertNotEqual(process.returncode, 0)
+            self.assertFalse(self.log.exists())
+            return output + error
+
+        actions = self.log.with_name("actions")
+        respond(b"n\n")
+        self.assertFalse(actions.exists())
+        respond(b"y\nn\n")
+        self.assertEqual(
+            actions.read_text().splitlines(),
+            ["update", "install -y --no-install-recommends gh"],
+        )
+        self.assertFalse(self.trace.exists())
+        before = actions.read_text()
+        for key in ("GH_TOKEN", "GITHUB_TOKEN"):
+            message = respond(b"y\n", **{key: "fixture-only-token"})
+            self.assertIn("Bad credentials", message)
+            self.assertNotIn("fixture-only-token", message)
+            self.assertEqual(actions.read_text(), before)
+        self.assertIn("No successful publication", respond(b"y\n"))
+        self.assertIn("auth login --hostname github.com", actions.read_text())
+        self.assertFalse(self.trace.exists())
+
+    def test_github_failures_preserve_the_actual_error(self):
+        gh = self.log.with_name("gh")
+        gh.write_text("""#!/usr/bin/env bash
+echo "workflow lookup denied" >&2
+exit 1
+""")
+        gh.chmod(0o755)
+        self.assertFalse(self.invoke("--latest-release", "lab/app", success=False))
+        self.assertIn("gh auth login", self.error)
+        self.assertNotIn("Malformed application release data", self.error)
+        self.assertIn("workflow lookup denied", self.error)
+        self.assertFalse(self.trace.exists())
+        self.assertFalse(self.log.with_suffix(".applied").exists())
+
     def test_latest_release_checks_exact_components_before_applying_images(self):
         gh = self.log.with_name("gh")
         gh.write_text("""#!/usr/bin/env python3
@@ -517,10 +618,9 @@ import json, os, sys
 from pathlib import Path
 args = sys.argv[1:]
 sha = "a" * 40
-if args[:2] == ["run", "list"]:
-    assert args[args.index("--repo") + 1] == "lab/app"
-    assert args[args.index("--status") + 1] == "success"
-    assert args[args.index("--branch") + 1] == "main"
+if args[:2] == ["api", "repos/lab/app/actions/workflows/publish-images.yml/runs?branch=main&status=success&per_page=1"]:
+    fields = args[args.index("--jq") + 1]
+    assert all(key in fields for key in (".workflow_runs", ".run_attempt", ".head_sha", ".id", ".html_url"))
     print(json.dumps([{"databaseId":12, "attempt":1, "headSha":sha, "url":"sample"}]))
 elif args[:3] == ["run", "download", "12"]:
     if os.getenv("ACTIVATE_DURING_DOWNLOAD"):
