@@ -62,6 +62,7 @@ class ApplicationSetupTest(unittest.TestCase):
         kubectl = root / "kubectl"
         kubectl.write_text("""#!/usr/bin/env python3
 import os, sys
+assert "fixture-release-token" not in os.environ.values()
 args = sys.argv[1:]
 if args == ["-n", "platform", "get", "ingress", "platform-authentik-portal", "-o", "json"]:
     print(os.environ["PORTAL"])
@@ -92,6 +93,7 @@ else:
         helm.write_text("""#!/usr/bin/env python3
 import json, os, shutil, sys
 from pathlib import Path
+assert "fixture-release-token" not in os.environ.values()
 args = sys.argv[1:]
 with open(os.environ["TRACE"], "a") as trace:
     print(json.dumps(args), file=trace)
@@ -529,60 +531,73 @@ else:
         self.invoke("activate", STATUS="deployed")
 
     @unittest.skipIf(os.name == "nt", "requires a Unix pseudo-terminal")
-    def test_application_setup_only_offers_github_login(self):
+    def test_application_setup_prompts_once_for_a_temporary_github_token(self):
         import pty
+        import termios
+        import time
 
         self.isolate_release_tools()
         apt = self.log.with_name("apt-get")
         apt.write_text('#!/usr/bin/env bash\necho apt-get >> "$HOME/actions"\nexit 1\n')
         apt.chmod(0o755)
 
-        def respond(answers, **env):
+        def respond(answer, success=False, **env):
             master, slave = pty.openpty()
             try:
                 process = subprocess.Popen(
                     [self.script, "--latest-release", "lab/app"],
-                    env=self.env | env,
+                    env=self.env | {"release_token": "inherited"} | env,
                     stdin=slave,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     text=True,
                 )
                 os.close(slave)
-                os.write(master, answers)
+                if success:
+                    # Wait for the hidden read before sending the token over the PTY.
+                    deadline = time.monotonic() + 10
+                    while termios.tcgetattr(master)[3] & termios.ECHO:
+                        if process.poll() is not None or time.monotonic() > deadline:
+                            process.kill()
+                            process.communicate()
+                            self.fail("GitHub token prompt did not disable echo")
+                        time.sleep(0.01)
+                os.write(master, (answer + "\n").encode())
                 output, error = process.communicate(timeout=30)
             finally:
                 os.close(master)
-            self.assertNotEqual(process.returncode, 0)
-            self.assertFalse(self.log.exists())
+            self.assertEqual(process.returncode == 0, success, error)
+            self.assertEqual(self.log.exists(), success)
+            self.assertNotIn("fixture-release-token", output + error)
+            self.assertFalse(actions.exists())
             return output + error
 
         actions = self.log.with_name("actions")
-        self.assertIn("init-server.sh", respond(b"y\n"))
-        self.assertFalse(actions.exists())
-        gh = self.log.with_name("gh")
-        gh.write_text("""#!/usr/bin/env bash
-case "$1 $2" in
-  'auth status') exit 0 ;; # Debian gh 2.46 also returns success for stale credentials.
-  'auth login') echo "$*" >> "$HOME/actions"; : > "$HOME/logged-in" ;;
-  'api repos/lab/app/actions/'*)
-    [[ -e "$HOME/logged-in" ]] || { echo 'Bad credentials' >&2; exit 1; }
-    echo '[]' ;;
-  *) exit 1 ;;
-esac
-""")
-        gh.chmod(0o755)
-        respond(b"n\n")
-        self.assertFalse(actions.exists())
-        self.assertFalse(self.trace.exists())
+        self.assertIn("init-server.sh", respond(""))
+        self.mock_release()
+        self.env["REQUIRE_TOKEN"] = "1"
+        self.assertIn("cancelled", respond(""))
+        self.assertEqual(respond("invalid").count("input hidden"), 1)
         for key in ("GH_TOKEN", "GITHUB_TOKEN"):
-            message = respond(b"y\n", **{key: "fixture-only-token"})
+            message = respond("fixture-release-token", **{key: "fixture-only-token"})
             self.assertIn("Bad credentials", message)
             self.assertNotIn("fixture-only-token", message)
-            self.assertFalse(actions.exists())
-        self.assertIn("No successful publication", respond(b"y\n"))
-        self.assertIn("auth login --hostname github.com", actions.read_text())
+            self.assertNotIn("input hidden", message)
         self.assertFalse(self.trace.exists())
+        message = respond("fixture-release-token", success=True)
+        self.assertIn("input hidden", message)
+        self.assertNotIn("fixture-release-token", self.trace.read_text())
+
+    def test_github_environment_tokens_are_used_without_prompting(self):
+        self.mock_release()
+        for key in ("GH_TOKEN", "GITHUB_TOKEN"):
+            self.invoke(
+                "--latest-release",
+                "lab/app",
+                REQUIRE_TOKEN="1",
+                **{key: "fixture-release-token"},
+            )
+            self.assertNotIn("fixture-release-token", self.error)
 
     def test_github_failures_preserve_the_actual_error(self):
         gh = self.log.with_name("gh")
@@ -592,18 +607,28 @@ exit 1
 """)
         gh.chmod(0o755)
         self.assertFalse(self.invoke("--latest-release", "lab/app", success=False))
-        self.assertIn("gh auth login", self.error)
+        self.assertIn("GH_TOKEN", self.error)
         self.assertNotIn("Malformed application release data", self.error)
         self.assertIn("workflow lookup denied", self.error)
         self.assertFalse(self.trace.exists())
         self.assertFalse(self.log.with_suffix(".applied").exists())
 
-    def test_latest_release_checks_exact_components_before_applying_images(self):
+    def mock_release(self):
+        self.env["CHECK_DIGEST"] = "sha256:" + "b" * 64
+        self.env["DECLARATION"] = "components: {web: {}}"
         gh = self.log.with_name("gh")
         gh.write_text("""#!/usr/bin/env python3
 import json, os, sys
 from pathlib import Path
 args = sys.argv[1:]
+if args[0] == "auth":
+    Path(os.environ["HOME"], "actions").touch()
+    sys.exit(1)
+assert "fixture-release-token" not in args
+assert os.getenv("GH_HOST") == "github.com"
+assert os.getenv("GH_PROMPT_DISABLED") == "1"
+if os.getenv("REQUIRE_TOKEN") and os.getenv("GH_TOKEN") != "fixture-release-token":
+    sys.exit("Bad credentials")
 sha = "a" * 40
 if args[:2] == ["api", "repos/lab/app/actions/workflows/publish-images.yml/runs?branch=main&status=success&per_page=1"]:
     fields = args[args.index("--jq") + 1]
@@ -625,17 +650,17 @@ else:
     sys.exit(2)
 """)
         gh.chmod(0o755)
+
+    def test_latest_release_checks_exact_components_before_applying_images(self):
+        self.mock_release()
         args = ("--latest-release", "lab/app")
-        env = {"CHECK_DIGEST": "sha256:" + "b" * 64}
         for components in ("{}", "{web: {}, api: {}}", "{api: {}}"):
             declaration = (
                 "registryPullSecret: {enabled: true}\ncomponents: " + components
             )
-            self.assertFalse(
-                self.invoke(*args, success=False, DECLARATION=declaration, **env)
-            )
+            self.assertFalse(self.invoke(*args, success=False, DECLARATION=declaration))
             self.assertFalse(self.log.with_suffix(".applied").exists())
-        closed, opened = self.invoke(*args, DECLARATION="components: {web: {}}", **env)
+        closed, opened = self.invoke(*args)
         self.assertIn("gateway.routes.enabled=false", closed)
         self.assertFalse(Path(closed[closed.index("-f") + 1]).exists())
         self.assertNotIn("-f", opened)
@@ -651,7 +676,6 @@ else:
                 ACTIVATE_DURING_DOWNLOAD="1",
                 DECLARATION="registryPullSecret: {enabled: true}\ncomponents: {web: {}}",
                 REGISTRY_STATE="kubernetes.io/dockerconfigjson present",
-                **env,
             )
         )
         self.assertTrue(self.log.with_suffix(".active").exists())

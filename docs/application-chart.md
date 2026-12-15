@@ -117,13 +117,11 @@ Use `--app NAME` for the release and namespace, or enter the name when prompted.
 
 Only `--latest-release` needs GitHub CLI (`gh`). [Server initialization](runbooks/debian-bootstrap.md#2-install-the-platform) installs it. If it is missing on an existing managed server, run `sudo bash ./init-server.sh` from the updated `scripts/` directory before retrying.
 
-Setup looks up the workflow before pulling the chart. With `sudo`, it checks GitHub access as root. If the lookup fails, check the repository name, network access and permission to read Actions and repository contents. Setup can offer [GitHub sign-in](https://cli.github.com/manual/gh_auth_login) and retry once with your consent. If `GH_TOKEN` or `GITHUB_TOKEN` supplies credentials, correct those credentials before retrying.
+Setup checks GitHub access before pulling the chart. With `sudo`, it uses root's GitHub CLI credentials. If the workflow lookup fails, check the repository name and network access. When prompted, paste a [fine-grained personal access token](https://github.com/settings/personal-access-tokens/new) limited to the application repository with **Actions** and **Contents** set to **Read-only**. Press Enter with no token to cancel.
 
-For unattended setup, prepare the same account in advance. Skip login if the account already has access. Git authentication is optional. Protect the account's configuration directory because `gh` can store credentials there in plain text when no credential store is available.
+The prompt hides the input. Setup retries once and uses the token only for GitHub CLI release requests in this run. It does not save the token or open a browser. Helm and image pulls still use separate GHCR credentials.
 
-```bash
-sudo gh auth login --hostname github.com --git-protocol https --web
-```
+For unattended setup, use an authenticated account or supply [`GH_TOKEN` or `GITHUB_TOKEN`](https://cli.github.com/manual/gh_help_environment) securely in the setup process's environment. If a supplied token fails or no terminal is available, setup stops without prompting. Check that the account running setup has access.
 
 Register the reviewed publication with routes closed.
 

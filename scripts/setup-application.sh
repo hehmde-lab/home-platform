@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Run from a trusted copy of the setup scripts with reviewed application inputs.
 set -Eeuo pipefail
-set +x
+set +ax
 umask 077
 # Prompted credentials must never inherit the export flag from the environment.
-unset registry_user registry_token
+unset registry_user registry_token release_token
+release_token=${GH_TOKEN:-${GITHUB_TOKEN:-}}
+unset GH_TOKEN GITHUB_TOKEN
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 CHART=oci://ghcr.io/hehmde-lab/home-platform/charts/application
@@ -125,34 +127,33 @@ inspect_installation() {
   fi
 }
 
-confirm_action() {
-  local answer
-  [[ -t 0 ]] && read -r -p "$1 [y/N] " answer && [[ ${answer,,} == y || ${answer,,} == yes ]]
+release_gh() {
+  GH_HOST=github.com GH_PROMPT_DISABLED=1 GH_TOKEN=$release_token gh "$@"
 }
 
 lookup_publication() {
   # Debian 13's gh run list cannot export the run attempt needed to verify the manifest.
-  gh api "repos/$release_repo/actions/workflows/publish-images.yml/runs?branch=main&status=success&per_page=1" \
+  release_gh api "repos/$release_repo/actions/workflows/publish-images.yml/runs?branch=main&status=success&per_page=1" \
     --jq '[.workflow_runs[] | {databaseId: .id, headSha: .head_sha, attempt: .run_attempt, url: .html_url}]' >"$tmp/runs.json"
 }
 
 select_publication() {
-  local login='gh auth login --hostname github.com --git-protocol https --web'
   local denied="Cannot read publish-images.yml runs for $release_repo. Check the repository name, connectivity, authentication and Actions read access."
-  if [[ $EUID -eq 0 && -n ${SUDO_USER:-} ]]; then login="sudo $login"; fi
   command -v gh >/dev/null ||
     fail "GitHub CLI (gh) is required for --latest-release. On a managed Debian 13 server run sudo bash \"$SCRIPT_DIR/init-server.sh\". Alternatively use --values and --overrides."
 
   # Query the workflow directly. Older gh auth status can succeed with an expired token.
   if ! lookup_publication; then
-    if [[ -n ${GH_TOKEN:-} || -n ${GITHUB_TOKEN:-} ]]; then
+    if [[ -n $release_token ]]; then
       fail "$denied Check GH_TOKEN or GITHUB_TOKEN in the setup environment."
     fi
+    [[ -t 0 ]] || fail "$denied Supply GH_TOKEN or GITHUB_TOKEN in the setup environment."
     echo "$denied" >&2
-    confirm_action 'Sign in to GitHub CLI with a browser for the current system account and retry?' ||
-      fail "To sign in, run $login with the same system account as setup."
-    echo 'If asked to authenticate Git, choose No. Setup only needs GitHub CLI access.' >&2
-    gh auth login --hostname github.com --git-protocol https --web || fail "GitHub login failed. Run $login to retry."
+    echo "For this run only, provide a GitHub token with Actions and Contents read access to $release_repo." >&2
+    IFS= read -r -s -p 'GitHub release token (input hidden, Enter to cancel): ' release_token ||
+      fail "GitHub token entry cancelled."
+    echo >&2
+    [[ -n $release_token ]] || fail "GitHub token entry cancelled."
     lookup_publication || fail "$denied"
   fi
   publication=$(release_check run <"$tmp/runs.json")
@@ -161,10 +162,11 @@ select_publication() {
 download_release() {
   local run sha attempt url
   read -r run sha attempt url <<<"$publication"
-  gh run download "$run" --repo "$release_repo" --name release-manifest --dir "$tmp/manifest"
+  release_gh run download "$run" --repo "$release_repo" --name release-manifest --dir "$tmp/manifest"
   release_check manifest "$release_repo" "$sha" "$run" "$attempt" "$tmp/overrides.json" <"$tmp/manifest/release.json"
   values=$tmp/values.yaml
-  gh api "repos/$release_repo/contents/platform-values.yaml?ref=$sha" -H 'Accept: application/vnd.github.raw+json' >"$values"
+  release_gh api "repos/$release_repo/contents/platform-values.yaml?ref=$sha" -H 'Accept: application/vnd.github.raw+json' >"$values"
+  unset release_token
   [[ -s $values ]] || fail "Missing application values"
   echo "Selected successful release: $url"
 }
@@ -258,8 +260,7 @@ main() {
   tmp=$(mktemp -d)
   trap 'rm -rf -- "$tmp"' EXIT
   if [[ -n $release_repo ]]; then
-    export GH_HOST=github.com
-    unset GH_DEBUG
+    unset GH_DEBUG DEBUG
     select_publication
   fi
   download_chart
