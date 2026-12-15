@@ -32,6 +32,7 @@ class SetupOciTests(unittest.TestCase):
             "helm",
             """echo "helm $*" >> "$TRACE"
         case "$1 $2" in
+          'version --short') echo v4.3.2 ;;
           'show values')
             echo '    registrationGuardUpgrade: false'
             [[ ${TEST_OLD_CHART:-} ]] || echo '    sharedGatewayProvider: false' ;;
@@ -45,12 +46,21 @@ class SetupOciTests(unittest.TestCase):
             [[ $password == test-token && ! ${TEST_LOGIN_FAIL:-} ]] || exit 1
             printf '{}\\n' > "$HELM_REGISTRY_CONFIG"
             touch "$AUTH_FILE" ;;
-          'status home-platform')
-            [[ ${TEST_EXISTING:-} || -f $AUTH_FILE.installed ]] || exit 1
-            echo '{"version":1,"info":{"status":"deployed"}}' ;;
-          'list --namespace') echo '[{"name":"home-platform","chart":"home-platform-'"${TEST_INSTALLED_VERSION:-0.1.1}"'"}]' ;;
-          'get values') echo "$TEST_VALUES" ;;
-          'upgrade --install') touch "$AUTH_FILE.installed" "$AUTH_FILE.operator"; [[ ${TEST_BOOTSTRAP_MISSING:-} ]] || touch "$AUTH_FILE.recon" ;;
+          'list --namespace')
+            [[ -z ${TEST_LIST_FAIL:-} ]] || exit 1
+            if [[ ${TEST_EXISTING:-} || ${TEST_UNMANAGED:-} || -f $AUTH_FILE.installed ]]; then
+              status=deployed
+              if [[ ${TEST_FAILED_RELEASE:-} ]]; then status=failed; fi
+              echo '[{"name":"home-platform","status":"'"$status"'","chart":"home-platform-'"${TEST_INSTALLED_VERSION:-0.1.1}"'"}]'
+            else echo '[]'; fi ;;
+          'get values')
+            if [[ -f $AUTH_FILE.gateway ]]; then echo "$TEST_ACTIVE"
+            elif [[ -f $AUTH_FILE.isolated ]]; then echo "$TEST_ISOLATED"
+            else echo "$TEST_VALUES"; fi ;;
+          'upgrade --install')
+            if [[ $* == *'authorization.tailscale.isolationManaged=true'* ]]; then touch "$AUTH_FILE.isolated"; fi
+            if [[ $* == *'authorization.enabled=true'* ]]; then touch "$AUTH_FILE.gateway"; fi
+            touch "$AUTH_FILE.installed" "$AUTH_FILE.operator"; [[ ${TEST_BOOTSTRAP_MISSING:-} ]] || touch "$AUTH_FILE.recon" ;;
         esac""",
         )
         self.stub(
@@ -73,7 +83,7 @@ class SetupOciTests(unittest.TestCase):
           else echo 'kubernetes.io/dockerconfigjson present'; fi
         fi
         if [[ $* == *'get secret platform-authentik-reconciler'* && ! ( ${TEST_MISSING_RECON:-} && ! -f $AUTH_FILE.recon ) ]]; then
-          if [[ ${TEST_BAD_RECON:-} ]]; then echo 'Opaque '; else echo 'Opaque present'; fi
+          if [[ ${TEST_BAD_RECON:-} || ( ${TEST_CHANGE_RECON:-} && -f $AUTH_FILE.paused ) ]]; then echo 'Opaque '; else echo 'Opaque present'; fi
         fi
         if [[ $* == 'create -f -' ]]; then
           payload=$(cat)
@@ -83,13 +93,15 @@ class SetupOciTests(unittest.TestCase):
           if [[ $payload == *'"name": "platform-authentik-reconciler"'* ]]; then touch "$AUTH_FILE.recon"; fi
         fi
         if [[ $* == *'get configmap home-platform-fresh-install'* ]]; then
-          [[ ${TEST_EXISTING:-} ]] && echo configmap/home-platform-fresh-install
+          [[ ${TEST_EXISTING:-} || -f $AUTH_FILE.installed ]] && echo configmap/home-platform-fresh-install
         fi
         if [[ ${TEST_KUBECTL_FAIL:-} && $* == *'get secret platform-postgres-admin'* ]]; then exit 1; fi
-        if [[ ${TEST_POSTGRES_PV:-} && $* == *'get pv/platform-postgres-data'* ]]; then echo pv/platform-postgres-data; fi
-        if [[ ${TEST_EXISTING:-} && ! ${TEST_MISSING_SILO:-} && $* == *'get pvc/platform-silo-data'* ]]; then echo pvc/platform-silo-data; fi
-        if [[ ${TEST_EXISTING:-} && $* == *'get pv platform-silo-data'* ]]; then echo pv/platform-silo-data; fi
-        if [[ ${TEST_EXISTING:-} && $* == *'get secret/platform-silo-admin'* ]]; then echo secret/platform-silo-admin; fi
+        if [[ ${TEST_BOUND:-} && ${*//\\// } == *"get $TEST_BOUND "* ]]; then echo "$TEST_BOUND"; fi
+        if [[ ${TEST_EXISTING:-} || -f $AUTH_FILE.installed ]]; then
+          if [[ ! ${TEST_MISSING_SILO:-} && $* == *'get pvc/platform-silo-data'* ]]; then echo pvc/platform-silo-data; fi
+          if [[ $* == *'get pv platform-silo-data'* ]]; then echo pv/platform-silo-data; fi
+          if [[ $* == *'get secret/platform-silo-admin'* ]]; then echo secret/platform-silo-admin; fi
+        fi
         if [[ ${TEST_EXISTING:-} && $* == *'get secret platform-silo-admin'* ]]; then echo secret/platform-silo-admin; fi
         if [[ ${TEST_EXISTING:-} && $* == *'get secret operator-oauth'* ]]; then echo secret/operator-oauth; fi
         if [[ ${TEST_MYSQL:-} && $* == *'get pv platform-mysql-data'* ]]; then echo pv/platform-mysql-data; fi
@@ -98,34 +110,196 @@ class SetupOciTests(unittest.TestCase):
         )
         self.stub(
             "python3",
-            '''if [[ $1 == -c ]]; then
-          if [[ $2 == *'import base64, json, sys'* || $2 == *'json.dump({"apiVersion":"v1"'* ]]; then exec "$REAL_PYTHON" "$@"; fi
-          if [[ $2 == *'x["chart"]'* ]]; then cat >/dev/null; echo home-platform-${TEST_INSTALLED_VERSION:-0.1.1}; exit 0; fi
-          if [[ $2 == *'identity = values.get'* ]]; then exec "$REAL_PYTHON" "$@"; fi
-          [[ ${TEST_FAILED_RELEASE:-} ]] && exit 1; exit 0; fi
+            '''if [[ $1 == -c || $1 == *platform-release.py ]]; then exec "$REAL_PYTHON" "$@"; fi
         if [[ $1 == *tailscale-domain.py ]]; then [[ ${TEST_DOMAIN_FAIL:-} ]] && exit 1; echo tail123.ts.net; exit 0; fi
+        if [[ $1 == *tailscale-approve-gateway.py ]]; then
+          echo "gateway approval $2" >> "$TRACE"
+          [[ -z ${TEST_APPROVAL_FAIL:-} ]] || exit 1
+          exit 0
+        fi
         echo 'tailscale bootstrap' >> "$TRACE"''',
         )
         self.stub("openssl", "printf '0123456789abcdef0123456789abcdef\\n'")
         self.stub("k3s", "exit 0")
         self.stub("install", 'mkdir -p "${@: -1}"')
         (self.root / "scripts/k3s-encryption-check.sh").write_text(
-            "require_k3s_secretbox() { :; }\n"
+            'require_k3s_secretbox() { [[ ! -f $AUTH_FILE.gateway ]] || touch "$AUTH_FILE.paused"; '
+            "[[ -z ${TEST_CHANGE_ENCRYPTION:-} || ! -f $AUTH_FILE.paused ]]; }\n"
+        )
+        (self.root / "scripts/init-server.sh").write_text(
+            'echo "init-server $*" >> "$TRACE"\n'
+            "[[ -z ${TEST_INIT_FAIL:-} ]] || exit 1\n"
         )
         (self.root / "scripts/tailscale-bootstrap.py").touch()
         (self.root / "scripts/tailscale-domain.py").touch()
-        source = (ROOT / "scripts/setup-home-platform.sh").read_text(encoding="utf8")
-        source = source.replace("[[ $EUID -eq 0 ]]", "true").replace(
-            "[[ -t 0 ]]", "[[ -z ${TEST_NONINTERACTIVE:-} ]]"
-        )
-        source = source.replace("/etc/rancher/k3s/k3s.yaml", self.kubeconfig.as_posix())
-        source = source.replace("/root/.config", (self.root / "config").as_posix())
-        source = source.replace(
-            "/root/home-platform-credentials", (self.root / "credentials").as_posix()
-        )
-        source = source.replace("/var/lib/platform", (self.root / "data").as_posix())
+        (self.root / "scripts/tailscale-approve-gateway.py").touch()
+        shutil.copy(ROOT / "scripts/platform-release.py", self.root / "scripts")
         self.script = self.root / "scripts/setup-home-platform.sh"
-        self.script.write_text(source, encoding="utf8")
+        for name in ("setup-home-platform.sh", "platform-credentials.sh"):
+            source = (ROOT / "scripts" / name).read_text(encoding="utf8")
+            source = source.replace("[[ $EUID -eq 0 ]]", "true").replace(
+                "[[ -t 0 ]]", "[[ -z ${TEST_NONINTERACTIVE:-} ]]"
+            )
+            for path, fixture in (
+                ("/etc/rancher/k3s/k3s.yaml", self.kubeconfig),
+                ("/root/.config", self.root / "config"),
+                ("/root/home-platform-credentials", self.root / "credentials"),
+                ("/var/lib/platform", self.root / "data"),
+            ):
+                source = source.replace(path, fixture.as_posix())
+            (self.root / "scripts" / name).write_text(
+                source, encoding="utf8", newline="\n"
+            )
+
+    def test_gateway_name_argument_and_explicit_stage(self):
+        result, trace = self.run_setup(
+            args=("--gateway-name", "new-gateway", "--prepare-isolation")
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("authorization.tailscale.isolationManaged=true", trace)
+        self.assertIn("https://new-gateway.tail123.ts.net", result.stdout)
+        result, trace = self.run_setup(args=("--gateway-name",))
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_initializer_runs_before_platform_setup(self):
+        result, trace = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(trace.startswith("init-server "))
+
+    def test_initializer_failure_stops_platform_setup(self):
+        result, trace = self.run_setup(TEST_INIT_FAIL="true")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(trace.strip(), "init-server")
+
+    def test_removed_erase_option_fails_before_initialization(self):
+        result, trace = self.run_setup(args=("--erase",))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(trace, "")
+
+    def test_guided_stages_share_one_ghcr_version_and_refresh_state(self):
+        result, trace = self.existing_gateway(
+            isolated=False,
+            guided=True,
+            input_text="VERIFIED\n" * 3,
+            TEST_ISOLATED=json.dumps(self.gateway_values()),
+            TEST_ACTIVE=json.dumps(self.gateway_values(enabled=True)),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(trace.count("init-server "), 1)
+        self.assertEqual(trace.count("helm show chart "), 1)
+        self.assertEqual(trace.count("helm show values "), 1)
+        self.assertEqual(trace.count("helm get values "), 4)
+        upgrades = [
+            line for line in trace.splitlines() if line.startswith("helm upgrade")
+        ]
+        self.assertEqual(len(upgrades), 4)
+        for line in upgrades:
+            self.assertIn(
+                "oci://ghcr.io/hehmde-lab/home-platform/charts/home-platform --version 0.1.1",
+                line,
+            )
+        self.assertNotIn("authorization.", upgrades[0])
+        self.assertIn("isolationManaged=true", upgrades[1])
+        self.assertIn("authorization.enabled=true", upgrades[2])
+        self.assertIn("publishIngress=true", upgrades[3])
+        self.assertEqual(trace.count("gateway approval"), 1)
+
+    def test_fresh_guided_run_installs_operator_guard_and_slots_before_gateway(self):
+        def values(**options):
+            state = self.gateway_values(**options)
+            state["identity"]["authentik"]["baseUrl"] = (
+                "https://platform.tail123.ts.net"
+            )
+            return json.dumps(state)
+
+        self.auth.touch()
+        result, trace = self.run_setup(
+            guided=True,
+            input_text="VERIFIED\n" * 3,
+            TEST_VALUES=values(isolated=False),
+            TEST_ISOLATED=values(),
+            TEST_ACTIVE=values(enabled=True),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(trace.count("helm show chart "), 1)
+        self.assertEqual(trace.count("create configmap home-platform-fresh-install"), 1)
+        upgrades = [
+            line for line in trace.splitlines() if line.startswith("helm upgrade")
+        ]
+        self.assertEqual(len(upgrades), 6)
+        for line in upgrades:
+            self.assertIn(
+                "oci://ghcr.io/hehmde-lab/home-platform/charts/home-platform --version 0.1.1",
+                line,
+            )
+        self.assertNotIn("--reset-then-reuse-values", upgrades[0])
+        self.assertTrue(
+            all("--reset-then-reuse-values" in line for line in upgrades[1:])
+        )
+        self.assertIn("applicationRegistrationGuardEnabled=true", upgrades[1])
+        self.assertIn("applicationRegistrationSlotEnabled=true", upgrades[2])
+        self.assertIn("publishIngress=true", upgrades[-1])
+
+    def test_guided_flow_stops_at_each_unconfirmed_gate(self):
+        for confirmed in range(3):
+            with self.subTest(confirmed=confirmed):
+                self.trace.unlink(missing_ok=True)
+                result, trace = self.existing_gateway(
+                    isolated=False,
+                    guided=True,
+                    input_text="VERIFIED\n" * confirmed + "NO\n",
+                    TEST_ISOLATED=json.dumps(self.gateway_values()),
+                    TEST_ACTIVE=json.dumps(self.gateway_values(enabled=True)),
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Verification not confirmed", result.stderr)
+                self.assertEqual(trace.count("helm upgrade"), confirmed + 1)
+                self.assertNotIn("publishIngress=true", trace)
+                self.assertNotIn("gateway approval", trace)
+
+    def test_guided_flow_requires_terminal_before_init(self):
+        result, trace = self.run_setup(guided=True, TEST_NONINTERACTIVE="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(trace, "")
+
+    def test_guided_flow_rechecks_security_before_publication(self):
+        for change in ("TEST_CHANGE_RECON", "TEST_CHANGE_ENCRYPTION"):
+            with self.subTest(change=change):
+                self.trace.unlink(missing_ok=True)
+                for suffix in ("paused", "gateway", "isolated"):
+                    self.auth.with_suffix("." + suffix).unlink(missing_ok=True)
+                result, trace = self.existing_gateway(
+                    isolated=False,
+                    guided=True,
+                    input_text="VERIFIED\n" * 3,
+                    TEST_ISOLATED=json.dumps(self.gateway_values()),
+                    TEST_ACTIVE=json.dumps(self.gateway_values(enabled=True)),
+                    **{change: "1"},
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("authorization.enabled=true", trace)
+                self.assertNotIn("publishIngress=true", trace)
+                self.assertNotIn("gateway approval", trace)
+
+    def test_non_tailscale_gateway_skips_host_approval(self):
+        self.auth.touch()
+        values = self.gateway_values(enabled=True, isolated=False)
+        values["identity"]["authentik"]["baseUrl"] = "https://platform.example.org"
+        del values["authorization"]["tailscale"]["publishIngress"]
+        result, trace = self.run_setup(
+            TEST_EXISTING="1", TEST_VALUES=json.dumps(values)
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("gateway approval", trace)
+
+    def test_explicit_platform_only_keeps_gateway_closed(self):
+        self.auth.touch()
+        result, trace = self.run_setup(
+            args=("--platform-only",), TEST_NONINTERACTIVE="1"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("authorization.", trace)
+        self.assertNotIn("gateway approval", trace)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -135,7 +309,9 @@ class SetupOciTests(unittest.TestCase):
         path.write_text("#!/usr/bin/env bash\n" + body + "\n", encoding="utf8")
         path.chmod(0o755)
 
-    def run_setup(self, args=(), input_text="tester\ntest-token\n", **extra):
+    def run_setup(
+        self, args=(), input_text="tester\ntest-token\n", guided=False, **extra
+    ):
         env = dict(
             os.environ,
             TEST_BIN=(self.root / "bin").as_posix(),
@@ -145,6 +321,15 @@ class SetupOciTests(unittest.TestCase):
             REAL_PYTHON=sys.executable,
             **extra,
         )
+        if (
+            not guided
+            and not args
+            and not any(
+                key.startswith("HOME_PLATFORM_") and key != "HOME_PLATFORM_GATEWAY_NAME"
+                for key in extra
+            )
+        ):
+            args = ("--platform-only",)
         env.setdefault("HOME_PLATFORM_GATEWAY_NAME", "platform")
         env.setdefault(
             "TEST_VALUES",
@@ -402,10 +587,9 @@ class SetupOciTests(unittest.TestCase):
         self.assertNotIn("identity.authentik.enabled", upgrades[0])
         self.assertIn("identity.authentik.enabled=true", upgrades[1])
 
-    def existing_gateway(
-        self, isolated=True, enabled=False, shared=True, published=False, **options
+    def gateway_values(
+        self, isolated=True, enabled=False, shared=True, published=False
     ):
-        self.auth.touch()
         values = {
             "identity": {
                 "authentik": {
@@ -428,6 +612,13 @@ class SetupOciTests(unittest.TestCase):
         }
         if shared:
             values["identity"]["authentik"]["sharedGatewayProvider"] = True
+        return values
+
+    def existing_gateway(
+        self, isolated=True, enabled=False, shared=True, published=False, **options
+    ):
+        self.auth.touch()
+        values = self.gateway_values(isolated, enabled, shared, published)
         return self.run_setup(
             TEST_EXISTING="1", TEST_VALUES=json.dumps(values), **options
         )
@@ -441,7 +632,7 @@ class SetupOciTests(unittest.TestCase):
     def test_provider_migration_needs_explicit_confirmation(self):
         result, trace = self.existing_gateway(enabled=True, shared=False)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("HOME_PLATFORM_SHARED_PROVIDER_MIGRATION_READY", result.stderr)
+        self.assertIn("--shared-provider-migration-ready", result.stderr)
         self.assertNotIn("helm upgrade", trace)
 
     def test_provider_migration_requires_unpublished_gateway(self):
@@ -512,6 +703,16 @@ class SetupOciTests(unittest.TestCase):
         self.assertNotIn("registrationGuardUpgrade=true", trace)
         self.assertNotIn("authorization.", trace)
 
+    def test_published_gateway_rerun_checks_host_approval(self):
+        result, trace = self.existing_gateway(enabled=True, published=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("gateway approval https://platform.example.ts.net", trace)
+
+    def test_unpublished_gateway_never_checks_host_approval(self):
+        result, trace = self.existing_gateway(enabled=True, published=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("gateway approval", trace)
+
     def test_isolation_preparation_leaves_gateway_closed(self):
         result, trace = self.run_setup(HOME_PLATFORM_PREPARE_ISOLATION="true")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -549,6 +750,21 @@ class SetupOciTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("authorization.tailscale.publishIngress=true", trace)
+        self.assertIn("gateway approval https://platform.example.ts.net", trace)
+
+    def test_gateway_approval_failure_stops_setup_and_can_retry(self):
+        result, trace = self.existing_gateway(
+            enabled=True,
+            HOME_PLATFORM_PUBLISH_INGRESS="true",
+            TEST_APPROVAL_FAIL="true",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("gateway approval https://platform.example.ts.net", trace)
+        result, trace = self.existing_gateway(
+            enabled=True, HOME_PLATFORM_PUBLISH_INGRESS="true"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("gateway approval https://platform.example.ts.net", trace)
 
     def test_old_chart_fails_before_install(self):
         result, trace = self.run_setup(TEST_OLD_CHART="1")
@@ -648,6 +864,39 @@ class SetupOciTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertNotIn("helm upgrade", trace)
 
+    def test_unmanaged_or_unreadable_release_never_creates_marker(self):
+        self.auth.touch()
+        for failure in ("TEST_LIST_FAIL", "TEST_UNMANAGED"):
+            with self.subTest(failure=failure):
+                result, trace = self.run_setup(**{failure: "1"})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("kubectl create", trace)
+                self.assertNotIn("helm upgrade", trace)
+
+    def test_malformed_release_flags_stop_before_helm_upgrade(self):
+        values = self.gateway_values(enabled=True)
+        values["authorization"]["tailscale"]["publishIngress"] = "false"
+        self.auth.touch()
+        result, trace = self.run_setup(
+            TEST_EXISTING="1", TEST_VALUES=json.dumps(values)
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Expected a boolean", result.stderr)
+        self.assertNotIn("helm upgrade", trace)
+
+    def test_guided_flow_stops_when_identity_changes_during_confirmation(self):
+        changed = self.gateway_values()
+        changed["identity"]["authentik"]["baseUrl"] = "https://platform.changed.ts.net"
+        result, trace = self.existing_gateway(
+            isolated=False,
+            guided=True,
+            input_text="VERIFIED\n" * 3,
+            TEST_ISOLATED=json.dumps(changed),
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("identity changed", result.stderr)
+        self.assertNotIn("authorization.enabled=true", trace)
+
     def test_existing_release_refuses_failed_status(self):
         self.auth.touch()
         result, trace = self.run_setup(TEST_EXISTING="1", TEST_FAILED_RELEASE="1")
@@ -669,13 +918,38 @@ class SetupOciTests(unittest.TestCase):
         self.assertNotIn("create secret generic platform-postgres-admin", trace)
         self.assertNotIn("helm upgrade", trace)
 
+    def use_host_initializer(self):
+        """Exercise both scripts on a simulated existing Debian host."""
+        self.stub("uname", "echo aarch64")
+        self.stub("hostname", "echo test-node")
+        self.stub("dpkg-query", "echo 'install ok installed'")
+        self.stub("k3s", "echo 'k3s version v1.36.1+k3s1 (fixture)'")
+        for name in ("curl", "apt-get", "systemctl", "fstrim"):
+            self.stub(name, "exit 1")
+        source = (ROOT / "scripts/init-server.sh").read_text(encoding="utf8")
+        source = source.replace("[[ $EUID -eq 0 ]]", "true")
+        source = source.replace("[[ -r /etc/os-release ]]", "true")
+        source = source.replace(". /etc/os-release", "ID=debian; VERSION_ID=13")
+        source = source.replace("/etc/rancher/k3s/k3s.yaml", self.kubeconfig.as_posix())
+        source = source.replace("/var/lib/platform", (self.root / "data").as_posix())
+        (self.root / "scripts/init-server.sh").write_text(source, newline="\n")
+
     def test_missing_directory_with_existing_volume_refuses_initialization(self):
+        self.use_host_initializer()
         self.auth.touch()
-        (self.root / "data/postgres").rmdir()
-        result, trace = self.run_setup(TEST_POSTGRES_PV="1")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("recover it first", result.stderr)
-        self.assertNotIn("helm upgrade", trace)
+        for store in ("postgres", "silo"):
+            path = self.root / "data" / store
+            path.rmdir()
+            for kind in ("pv", "pvc"):
+                with self.subTest(store=store, kind=kind):
+                    result, trace = self.run_setup(
+                        TEST_BOUND=f"{kind} platform-{store}-data"
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(path.exists())
+                    self.assertNotIn("helm upgrade", trace)
+                    self.assertNotIn("kubectl create", trace)
+            path.mkdir(exist_ok=True)
 
     def test_existing_data_without_credentials_refuses_regeneration(self):
         self.auth.touch()
@@ -688,6 +962,7 @@ class SetupOciTests(unittest.TestCase):
         self.assertNotIn("helm upgrade", trace)
 
     def test_missing_data_directory_is_created_for_fresh_postgres(self):
+        self.use_host_initializer()
         self.auth.touch()
         (self.root / "data/postgres").rmdir()
         result, trace = self.run_setup()

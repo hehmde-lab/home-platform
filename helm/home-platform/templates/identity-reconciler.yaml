@@ -3,11 +3,7 @@
 {{- if or (ne .Release.Namespace "platform") (not .Values.identity.authentik.enabled) (not .Values.authorization.enabled) (not .Values.authorization.applicationOwnedGateway) (not .Values.identity.authentik.applicationRegistrationGuardEnabled) }}{{ fail "reconciler requires protected app-owned platform gateway" }}{{ end }}
 {{- $api := $rec.apiEndpoints | default list }}
 {{- if not $api }}
-{{- $service := lookup "v1" "Service" "default" "kubernetes" }}
-{{- $endpoints := lookup "v1" "Endpoints" "default" "kubernetes" }}
-{{- if or (not $service) (not $endpoints) }}{{ fail "reconciler requires Kubernetes API endpoint discovery or explicit apiEndpoints" }}{{ end }}
-{{- range $service.spec.ports }}{{- $api = append $api (dict "address" $service.spec.clusterIP "port" .port) }}{{- end }}
-{{- range $endpoints.subsets }}{{- $subset := . }}{{- range .addresses }}{{- $address := .ip }}{{- range $subset.ports }}{{- $api = append $api (dict "address" $address "port" .port) }}{{- end }}{{- end }}{{- end }}
+  {{- $api = include "home-platform.discoverApiEndpoints" "reconciler requires Kubernetes API endpoint discovery or explicit apiEndpoints" | fromJsonArray }}
 {{- end }}
 {{- if not $api }}{{ fail "reconciler needs at least one Kubernetes API endpoint" }}{{ end }}
 {{- $read := list "platform-application-registration" "platform-authentik-outpost-writer-lock" "platform-authentik-reconciler-evidence" }}

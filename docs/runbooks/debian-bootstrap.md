@@ -3,9 +3,8 @@
 Start here for a fresh single-node installation. Copy the complete
 [scripts directory](../../scripts)
 from a trusted Home Platform checkout. Run the commands **on the server**
-from the directory containing `scripts/`. The first script prepares the host.
-The second installs the shared services. Applications and gateway publication
-come later.
+from the directory containing `scripts/`. The setup script prepares the host and
+installs the shared services, then guides the operator through gateway checks.
 
 ## 1. Check the host and access
 
@@ -41,14 +40,25 @@ these credentials available for hidden prompts in a private terminal.
 | Platform image pulls | Separate GHCR login with read access to the required images. Setup creates `platform/ghcr-pull` if missing. |
 | First Tailscale setup | Short-lived API token allowed to manage tag ownership, DNS, HTTPS and OAuth clients. Review the [tailnet changes](tailscale-access.md) first. |
 
-## 2. Initialize the host
+## 2. Install the platform
+
+Choose an unused lowercase DNS label for the shared gateway. Omit `--gateway-name`
+to enter it when prompted. Guided setup
+requires a terminal and stops at each verification gate until the operator
+confirms the checks described in [private access](tailscale-access.md).
 
 ```bash
-sudo bash scripts/init-server.sh
+sudo bash scripts/setup-home-platform.sh --gateway-name platform-gateway
 sudo k3s secrets-encrypt status
 sudo k3s kubectl get nodes -l home-platform/storage=true -o wide
 sudo helm version --short
 ```
+
+To install or upgrade the platform without advancing the gateway stages, run
+`sudo bash scripts/setup-home-platform.sh --platform-only --gateway-name platform-gateway`
+instead. Omit the name on upgrades to reuse the existing origin. This mode
+preserves an already published gateway and checks its managed proxy approval.
+Missing credentials still require a private terminal.
 
 A fresh run upgrades Debian packages, prepares `/var/lib/platform/postgres`
 and `/var/lib/platform/silo`, and enables periodic TRIM if discard succeeds.
@@ -62,20 +72,15 @@ at the server's private DNS name covered by its certificate.
 
 Reruns require the pinned K3s version, compatible encryption and no K3s
 environment overrides. Stop on partial state or missing data and investigate
-before retrying. **The `--erase` option permanently removes the cluster,
-platform data and generated administrator credentials.** Reserve it for
-explicitly authorized resets after verifying recovery.
+before retrying. The initializer checks both services before creating any
+missing data directory. An existing corresponding volume or claim, or a failed
+lookup, stops creation. Verify the backing filesystem is mounted even when the
+directories exist. Setup does not delete the cluster or its data.
 
-## 3. Install the platform
-
-Choose an unused lowercase DNS label for the future shared gateway.
-
-```bash
-sudo env HOME_PLATFORM_GATEWAY_NAME=platform-gateway bash scripts/setup-home-platform.sh
-```
-
-1. Setup selects the latest published private OCI chart, prints its version
-   and source commit and prepares the platform and Tailscale namespaces.
+1. Setup selects the latest private chart from
+   `oci://ghcr.io/hehmde-lab/home-platform/charts/home-platform`, prints its
+   version and source commit, and uses that version for every stage in this run.
+   It prepares the platform and Tailscale namespaces.
    Setup requires a published chart supporting the shared gateway provider. An older package stops setup before the Helm upgrade.
 2. It creates or reuses administrator Secrets for PostgreSQL and Silo and
    the Tailscale operator credentials. It installs the base release and waits
@@ -85,9 +90,11 @@ sudo env HOME_PLATFORM_GATEWAY_NAME=platform-gateway bash scripts/setup-home-pla
    [administrator identity](../platform-chart.md#administrator-identity)
    and scoped reconciler credentials. Setup waits for Jobs and rollouts.
    The configured HTTPS origin is reserved for the gateway. A fresh setup
-   installs the registration guard, then mounts the protected blueprint files. It leaves the gateway disabled until the [private access steps](tailscale-access.md).
+   installs the registration guard, then mounts the protected blueprint files.
+   Guided setup continues through the [private access checks](tailscale-access.md)
+   and publishes the gateway only after the operator confirms each gate.
 
-## 4. Verify the result
+## 3. Verify the result
 
 ```bash
 sudo env KUBECONFIG=/etc/rancher/k3s/k3s.yaml helm -n platform history home-platform

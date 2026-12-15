@@ -29,11 +29,23 @@ connections before narrowing any rules and preserve administrator access.
 
 ## Managed setup
 
-Run each command separately on the server, after the corresponding checks below. These flags change the existing platform release. A normal rerun preserves settings, including publication.
+Guided `scripts/setup-home-platform.sh` runs these stages in sequence and pauses for the operator to complete and confirm each check. A terminal is required. Each confirmation rechecks the managed release and its identity before proceeding with the selected GHCR chart version. A rejected confirmation stops setup and leaves completed stages in place.
 
-1. Review the impact on LAN services, then run `sudo env HOME_PLATFORM_PREPARE_ISOLATION=true bash scripts/setup-home-platform.sh`. This switches Traefik to ClusterIP.
-2. Verify isolation, MFA, administrator recovery, existing workload protection and [reconciler permissions](../../helm/home-platform/AUTHORIZATION.md). Run `sudo env HOME_PLATFORM_GATEWAY_READY=true bash scripts/setup-home-platform.sh` to enable the portal, admission controls and automatic reconciliation. First enablement leaves the portal unpublished.
-3. Test the portal and isolation. Run `sudo env HOME_PLATFORM_PUBLISH_INGRESS=true bash scripts/setup-home-platform.sh` to publish it. Verify DNS and TLS before enabling [application routes](../application-chart.md#deploy-a-protected-application).
+For a platform upgrade without advancing these stages, use `--platform-only`. For recovery or individual stages, choose one stage per invocation after completing the corresponding checks below. Each invocation resolves the published chart again. A rerun preserves existing publication until explicitly changed.
+
+1. Review the impact on LAN services, then run `sudo bash scripts/setup-home-platform.sh --prepare-isolation`. This switches Traefik to ClusterIP.
+2. Verify isolation, MFA, administrator recovery, existing workload protection and [reconciler permissions](../../helm/home-platform/AUTHORIZATION.md). Run `sudo bash scripts/setup-home-platform.sh --gateway-ready` to enable the portal, admission controls and automatic reconciliation. First enablement leaves the portal unpublished.
+3. Test the portal and isolation. Run `sudo bash scripts/setup-home-platform.sh --publish-ingress` to publish it. Verify DNS and TLS before enabling [application routes](../application-chart.md#deploy-a-protected-application).
+
+When publishing the managed HTTPS ingress, setup uses the existing operator OAuth
+client to approve the current verified gateway proxy for the matching Tailscale
+Service. It checks the ingress, ProxyGroup and pod ownership and changes no
+other hosts or tailnet access grants. Existing manual or automatic approval is
+reused. The client needs `services` and `devices:core` permissions. If approval
+fails, setup reports an error; fix the permission or registration problem and
+rerun setup. An ingress may already have been published when that error occurs.
+Approval establishes the service host, not a guarantee that a particular client
+is authorized or can connect; verify DNS, TLS and the intended and denied paths.
 
 All applications share one Tailscale ingress. Withdrawing it affects every app and the portal. Close an individual app by repeating its registration stage with routes disabled. Keep the shared provider and proxy group in place. For existing per-app hosts, follow [provider migration](../../helm/home-platform/AUTHORIZATION.md#migrate-from-per-application-providers) first.
 

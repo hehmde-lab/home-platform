@@ -1,4 +1,7 @@
 {{- if .Values.silo.enabled }}
+{{- if not (has (toString .Values.silo.replicas) (list "0" "1")) }}
+{{- fail "silo.replicas must be 0 or 1 because the data directory supports a single writer" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:

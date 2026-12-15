@@ -33,7 +33,7 @@ Expect an `example-app-web` Deployment and ClusterIP Service. Requests on Servic
 | `components.<name>` | Each lowercase DNS label creates a Deployment and Service named `<release>-<name>`. The container port is named `http`. Set replicas, image, service ports and any probes, resources, scheduling, `env` or `envFrom` references. |
 | `componentDefaults` and `containerSecurityContext` | Component settings override shared defaults. Workloads disable automatic ServiceAccount token mounting. Review the full security context if replacing its defaults. |
 | `imageRepositoryRoot` | Derives repositories as `<root>/<app>/<component>` when omitted. `image.digest` takes precedence over `image.tag`. Pull policy defaults to `IfNotPresent`. Use [published digests](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/ci-cd.md) for deployment. |
-| `registryPullSecret` | Opts into the `ghcr-pull` name. Create separate Secrets for workloads and provisioning in their respective namespaces. |
+| `registryPullSecret` | Opts into a workload pull Secret (default `ghcr-pull`). Application setup reuses a valid Secret or prompts for separate GHCR read credentials; provisioning uses its own platform namespace Secret. |
 | `configMaps` and `applicationConfig` | Declare named maps or enable the conventional app ConfigMap. Use string data and reference Secrets separately. `mediaBucketKey` inserts the effective bucket name. |
 | `platform.namespace`, `postgres`, `silo` and `tooling` | Operator settings for provisioners. Match endpoints, administrator Secret references and [images](images.md) to the platform. The namespace is a string, default `platform`. |
 | `platformBootstrap.enabled` | Copies the [verified administrator UID](platform-chart.md#administrator-identity) into an immutable local `platform-bootstrap` ConfigMap. Requires a connected Helm installation. |
@@ -79,7 +79,7 @@ Set `gateway.routes.apiOnly: true` and `gateway.routes.api.component` to the API
 
 Use a trusted Home Platform checkout with the local `helm/application` chart matching the installed platform. The [managed gateway](runbooks/tailscale-access.md#managed-setup) and reconciler must be ready. Run as a trusted operator with Helm, kubectl, Python 3 and the intended kubeconfig. The default is `/etc/rancher/k3s/k3s.yaml`.
 
-`APP_NAME` selects the release, namespace and sibling `../$APP_NAME/platform-values.yaml`. Use `APP_VALUES_FILE` for another location. Provide reviewed environment settings such as pinned component images and application-specific settings via `APP_OVERRIDES_FILE`. Repeat that file on every deploy or registration because the script resets the release inputs. Supply private image pull Secrets in the application namespace before installation. The platform pull Secret stays in its own namespace.
+Use `--app NAME` to select the release, namespace and sibling `../NAME/platform-values.yaml`. Without it, setup prompts for the application name. Use `--values FILE` for another location and `--overrides FILE` for reviewed settings such as image digests. Repeat overrides on each deploy or registration because the script resets release inputs. When registry access is enabled, setup reuses a valid application Secret or prompts for separate GHCR read credentials. The platform pull Secret stays in its own namespace. Existing `APP_NAME`, `APP_VALUES_FILE` and `APP_OVERRIDES_FILE` environment variables remain supported; command-line inputs take precedence.
 
 The script reads the host from `platform/platform-authentik-portal` and pins `gateway.origin` to that HTTPS origin for both stages. Application releases create no additional Tailscale endpoints. The slug is the release name unless `nameOverride` is set. Keep it unique and immutable. Paths belonging to the portal and other platform services are reserved.
 
@@ -106,21 +106,21 @@ The chart supplies the shared origin, the outpost sign-out URL and the app's sig
 For a first deployment, register with routes closed and inspect the shared provider, outpost assignment and app-specific users-group binding.
 
 ```bash
-export APP_NAME=example-app
-export APP_OVERRIDES_FILE=/path/to/reviewed-values.yaml
-scripts/application-setup.sh register
+scripts/setup-application.sh register --app example-app --overrides /path/to/reviewed-values.yaml
 ```
 
 Check membership, nonmember denial, MFA and recovery before asserting approval. Activation reuses the registered values and verifies evidence for the preceding Helm revision.
 
 ```bash
-GATEWAY_ACCESS_VERIFIED=true scripts/application-setup.sh activate
+scripts/setup-application.sh activate --app example-app --verify-access
 ```
+
+For guided setup, run `scripts/setup-application.sh` in a terminal. It installs the registration with routes closed, then asks the operator to verify membership, nonmember denial, MFA, recovery and outpost assignment before activating routes. Declining or running without a terminal leaves routes closed and returns an error.
 
 For an already verified configuration, run both stages in one invocation. A failed first stage stops deployment. Without the acknowledgment, a new deployment stops after registration.
 
 ```bash
-GATEWAY_ACCESS_VERIFIED=true scripts/application-setup.sh
+scripts/setup-application.sh --app example-app --verify-access
 ```
 
-Routine reruns preserve active routes and check the previous evidence. For the migration from the single-slot verifier, a changed blueprint or reviewed recovery from a failed release, schedule downtime and run `ALLOW_ROUTE_DOWNTIME=true scripts/application-setup.sh register`, then recheck and activate. Inspect failed hooks and any retained [outpost lock](../helm/home-platform/AUTHORIZATION.md#outpost-lock) first. A failed post-upgrade hook can leave routes active. Confirm one app cannot use another app's group membership, check signed media, and test direct service denial after each change.
+Routine reruns preserve active routes and check the previous evidence. For the migration from the single-slot verifier, a changed blueprint or reviewed recovery from a failed release, schedule downtime and run `scripts/setup-application.sh register --app example-app --allow-route-downtime`, then recheck and activate. Inspect failed hooks and any retained [outpost lock](../helm/home-platform/AUTHORIZATION.md#outpost-lock) first. A failed post-upgrade hook can leave routes active. Confirm one app cannot use another app's group membership, check signed media, and test direct service denial after each change.

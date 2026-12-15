@@ -2,23 +2,7 @@
 {{- if and .Values.identity.authentik.enabled ($bootstrap.automated | default false) }}
 {{- $api := $bootstrap.apiEndpoints | default list }}
 {{- if not $api }}
-  {{- $service := lookup "v1" "Service" "default" "kubernetes" }}
-  {{- $endpoints := lookup "v1" "Endpoints" "default" "kubernetes" }}
-  {{- if or (not $service) (not $endpoints) }}
-    {{- fail "automated authentik bootstrap requires Kubernetes API Service and Endpoints discovery, or explicit bootstrap.apiEndpoints" }}
-  {{- end }}
-  {{- range $service.spec.ports }}
-    {{- $api = append $api (dict "address" $service.spec.clusterIP "port" .port) }}
-  {{- end }}
-  {{- range $endpoints.subsets }}
-    {{- $subset := . }}
-    {{- range .addresses }}
-      {{- $address := .ip }}
-      {{- range $subset.ports }}
-        {{- $api = append $api (dict "address" $address "port" .port) }}
-      {{- end }}
-    {{- end }}
-  {{- end }}
+  {{- $api = include "home-platform.discoverApiEndpoints" "automated authentik bootstrap requires Kubernetes API Service and Endpoints discovery, or explicit bootstrap.apiEndpoints" | fromJsonArray }}
 {{- end }}
 {{- if not $api }}{{ fail "automated authentik bootstrap requires at least one Kubernetes API endpoint" }}{{ end }}
 apiVersion: networking.k8s.io/v1

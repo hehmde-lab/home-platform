@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import unittest
 
-SCRIPT = Path(__file__).resolve().parents[1] / "scripts/application-setup.sh"
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts/setup-application.sh"
 ORIGIN = "https://portal.sample.ts.net"
 
 
@@ -15,7 +15,7 @@ class ApplicationSetupTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
-        self.script = root / "platform/scripts/application-setup.sh"
+        self.script = root / "platform/scripts/setup-application.sh"
         self.script.parent.mkdir(parents=True)
         shutil.copy(SCRIPT, self.script)
         self.values = root / "sample/platform-values.yaml"
@@ -25,17 +25,40 @@ class ApplicationSetupTest(unittest.TestCase):
         kubectl = root / "kubectl"
         kubectl.write_text("""#!/usr/bin/env python3
 import os, sys
-if sys.argv[1:] != ["-n", "platform", "get", "ingress", "platform-authentik-portal", "-o", "json"]:
+args = sys.argv[1:]
+if args == ["-n", "platform", "get", "ingress", "platform-authentik-portal", "-o", "json"]:
+    print(os.environ["PORTAL"])
+    sys.exit(int(os.getenv("FAIL_PORTAL", "0")))
+if args[:2] == ["create", "namespace"]:
+    print("kind: Namespace")
+elif args[:2] == ["apply", "-f"]:
+    sys.stdin.read()
+    with open(os.environ["LOG"] + ".applied", "w") as log:
+        log.write("applied")
+elif len(args) > 4 and args[2:4] == ["get", "secret"]:
+    print(os.getenv("REGISTRY_STATE", ""), end="")
+elif args[:2] == ["create", "-f"]:
+    if "registry_token" in os.environ:
+        sys.exit(3)
+    payload = sys.stdin.read()
+    if os.getenv("SECRET_CREATE_FAIL"):
+        print(payload, file=sys.stderr)
+        sys.exit(1)
+    with open(os.environ["SECRET_LOG"], "w") as log:
+        log.write(payload)
+else:
     sys.exit(2)
-print(os.environ["PORTAL"])
-sys.exit(int(os.getenv("FAIL_PORTAL", "0")))
 """)
         kubectl.chmod(0o755)
         helm = root / "helm"
         helm.write_text("""#!/usr/bin/env python3
 import json, os, sys
 args = sys.argv[1:]
-if args[0] == "list":
+if args[0] == "template":
+    import base64
+    value = {"enabled": os.getenv("REGISTRY_ENABLED") == "true", "name": os.getenv("REGISTRY_NAME", "ghcr-pull")}
+    print('  setting: "' + base64.b64encode(json.dumps(value).encode()).decode() + '"')
+elif args[0] == "list":
     status = os.getenv("STATUS")
     print(json.dumps([{"name":"sample", "status":status, "chart":"application-0.1.0"}] if status else []))
 elif args[0] == "get":
@@ -53,6 +76,7 @@ else:
             "PORTAL": self.portal("portal.sample.ts.net"),
             "OLD_ORIGIN": ORIGIN,
             "LOG": str(self.log),
+            "SECRET_LOG": str(root / "secret-log"),
             "PATH": f"{root}:{os.environ['PATH']}",
         }
 
@@ -95,8 +119,219 @@ else:
         self.assertIn("gateway.routes.enabled=true", opened)
         self.assertIn("gateway.policyConfigured=true", opened)
 
+    def test_arguments_select_application_values_overrides_and_mode(self):
+        alternate = self.values.parent / "alternate.yaml"
+        alternate.write_text("{}")
+        overrides = self.values.parent / "overrides.yaml"
+        overrides.write_text("{}")
+        (closed,) = self.invoke(
+            "--app",
+            "sample",
+            "--values",
+            str(alternate),
+            "--overrides",
+            str(overrides),
+            "register",
+            APP_NAME="wrong",
+            APP_VALUES_FILE="/missing",
+        )
+        self.assertIn(str(alternate), closed)
+        self.assertIn(str(overrides), closed)
+        self.assertIn("gateway.routes.enabled=false", closed)
+        self.invoke("--app", success=False, APP_NAME="")
+        self.invoke(success=False, APP_NAME="")
+
+    @unittest.skipIf(os.name == "nt", "requires a Unix pseudo-terminal")
+    def test_application_name_and_missing_values_are_prompted(self):
+        import pty
+
+        master, slave = pty.openpty()
+        try:
+            process = subprocess.Popen(
+                [self.script, "register"],
+                env=self.env | {"APP_NAME": ""},
+                stdin=slave,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            os.close(slave)
+            os.write(master, b"sample\n")
+            _, error = process.communicate(timeout=30)
+            self.assertEqual(process.returncode, 0, error)
+        finally:
+            os.close(master)
+        self.log.unlink()
+        missing = self.values.parent / "missing.yaml"
+        master, slave = pty.openpty()
+        try:
+            process = subprocess.Popen(
+                [self.script, "register", "--values", str(missing)],
+                env=self.env,
+                stdin=slave,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            os.close(slave)
+            os.write(master, (str(self.values) + "\n").encode())
+            _, error = process.communicate(timeout=30)
+            self.assertEqual(process.returncode, 0, error)
+        finally:
+            os.close(master)
+
+    def test_rejected_restage_does_not_prepare_registry(self):
+        upgrades = self.invoke(
+            "register",
+            success=False,
+            STATUS="deployed",
+            ACTIVE="true",
+            REGISTRY_ENABLED="true",
+        )
+        self.assertFalse(upgrades)
+        self.assertFalse(self.log.with_suffix(".applied").exists())
+        self.assertFalse(Path(self.env["SECRET_LOG"]).exists())
+
+    def test_registry_secret_preflight_fails_closed_and_reuses_valid_secret(self):
+        self.invoke(success=False, REGISTRY_ENABLED="true")
+        self.assertFalse(self.log.exists())
+        self.invoke(
+            success=False, REGISTRY_ENABLED="true", REGISTRY_STATE="Opaque present"
+        )
+        self.assertFalse(self.log.exists())
+        (closed,) = self.invoke(
+            "register",
+            REGISTRY_ENABLED="true",
+            REGISTRY_NAME="custom-pull",
+            REGISTRY_STATE="kubernetes.io/dockerconfigjson present",
+        )
+        self.assertIn("gateway.routes.enabled=false", closed)
+
+    @unittest.skipIf(os.name == "nt", "requires a Unix pseudo-terminal")
+    def test_missing_registry_secret_is_created_from_hidden_input(self):
+        import base64
+        import pty
+
+        master, slave = pty.openpty()
+        try:
+            process = subprocess.Popen(
+                [self.script, "register"],
+                env=self.env
+                | {
+                    "REGISTRY_ENABLED": "true",
+                    "REGISTRY_NAME": "custom-pull",
+                    "registry_token": "inherited",
+                },
+                stdin=slave,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            os.close(slave)
+            os.write(master, b"test-user\ntest-token\n")
+            output, error = process.communicate(timeout=30)
+            self.assertEqual(process.returncode, 0, error)
+            self.assertNotIn("test-token", output + error)
+            secret = json.loads(Path(self.env["SECRET_LOG"]).read_text())
+            self.assertEqual(secret["metadata"]["name"], "custom-pull")
+            config = json.loads(secret["stringData"][".dockerconfigjson"])
+            self.assertEqual(
+                base64.b64decode(config["auths"]["ghcr.io"]["auth"]),
+                b"test-user:test-token",
+            )
+        finally:
+            os.close(master)
+
+    @unittest.skipIf(os.name == "nt", "requires a Unix pseudo-terminal")
+    def test_registry_creation_failure_does_not_expose_credentials(self):
+        import pty
+
+        master, slave = pty.openpty()
+        try:
+            process = subprocess.Popen(
+                [self.script, "register"],
+                env=self.env
+                | {"REGISTRY_ENABLED": "true", "SECRET_CREATE_FAIL": "true"},
+                stdin=slave,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            os.close(slave)
+            os.write(master, b"test-user\ntest-token\n")
+            output, error = process.communicate(timeout=30)
+            self.assertNotEqual(process.returncode, 0)
+            self.assertNotIn("test-token", output + error)
+            self.assertNotIn("dGVzdC11c2VyOnRlc3QtdG9rZW4=", output + error)
+            self.assertFalse(self.log.exists())
+        finally:
+            os.close(master)
+
+    @unittest.skipIf(os.name == "nt", "requires a Unix pseudo-terminal")
+    def test_guided_activation_requires_confirmation(self):
+        import pty
+
+        for response, expected_upgrades in (("NO", 1), ("VERIFIED", 2)):
+            with self.subTest(response=response):
+                master, slave = pty.openpty()
+                try:
+                    process = subprocess.Popen(
+                        [self.script],
+                        env=self.env,
+                        stdin=slave,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                    )
+                    os.close(slave)
+                    os.write(master, (response + "\n").encode())
+                    _, error = process.communicate(timeout=30)
+                    self.assertEqual(
+                        process.returncode == 0, response == "VERIFIED", error
+                    )
+                    upgrades = self.log.read_text().splitlines()
+                    self.assertEqual(len(upgrades), expected_upgrades)
+                    self.assertIn("gateway.routes.enabled=false", upgrades[0])
+                    if expected_upgrades == 2:
+                        self.assertIn("gateway.routes.enabled=true", upgrades[1])
+                    self.log.unlink()
+                finally:
+                    os.close(master)
+
+    @unittest.skipIf(os.name == "nt", "requires a Unix pseudo-terminal")
+    def test_guided_rerun_preserves_active_routes(self):
+        import pty
+
+        for response in ("NO", "VERIFIED"):
+            with self.subTest(response=response):
+                master, slave = pty.openpty()
+                try:
+                    process = subprocess.Popen(
+                        [self.script],
+                        env=self.env | {"STATUS": "deployed", "ACTIVE": "true"},
+                        stdin=slave,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                    )
+                    os.close(slave)
+                    os.write(master, (response + "\n").encode())
+                    _, error = process.communicate(timeout=30)
+                    self.assertEqual(
+                        process.returncode == 0, response == "VERIFIED", error
+                    )
+                    if response == "VERIFIED":
+                        upgrades = self.log.read_text().splitlines()
+                        self.assertEqual(len(upgrades), 1)
+                        self.assertIn("gateway.routes.enabled=true", upgrades[0])
+                        self.log.unlink()
+                    else:
+                        self.assertFalse(self.log.exists())
+                finally:
+                    os.close(master)
+
     def test_activation_requires_approval_and_successful_registration(self):
-        (closed,) = self.invoke()
+        (closed,) = self.invoke(success=False)
         self.assertIn("gateway.routes.enabled=false", closed)
         self.assertFalse(self.invoke("activate", STATUS="deployed", success=False))
         approved = {"GATEWAY_ACCESS_VERIFIED": "true"}
@@ -144,7 +379,9 @@ else:
 
     def test_failed_release_recovery_requires_explicit_restage(self):
         self.assertFalse(self.invoke(success=False, STATUS="failed"))
-        (closed,) = self.invoke(STATUS="failed", ALLOW_ROUTE_DOWNTIME="true")
+        (closed,) = self.invoke(
+            STATUS="failed", ALLOW_ROUTE_DOWNTIME="true", success=False
+        )
         self.assertIn("gateway.routes.enabled=false", closed)
 
     def test_missing_or_ambiguous_portal_never_upgrades(self):

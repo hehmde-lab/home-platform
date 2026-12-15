@@ -1,6 +1,7 @@
 import pathlib
 import subprocess
 import unittest
+from copy import deepcopy
 
 import yaml
 
@@ -66,6 +67,44 @@ class AtlasChartTest(unittest.TestCase):
             for d in yaml.safe_load_all(result.stdout)
             if d and (all_resources or "atlas" in d["metadata"]["name"])
         ]
+
+    def test_api_egress_overrides_are_scoped_to_each_workload(self):
+        values = deepcopy(VALUES)
+        identity = values["identity"]["authentik"]
+        identity["applicationRegistrationGuardEnabled"] = True
+        identity["reconciler"] = {"enabled": True}
+        workloads = {
+            "platform-authentik-bootstrap": identity["bootstrap"],
+            "platform-authentik-reconciler": identity["reconciler"],
+            "platform-atlas": values["atlas"],
+        }
+        for index, config in enumerate(workloads.values(), 1):
+            config["apiEndpoints"] = [
+                {"address": f"192.0.2.{index}", "port": 440 + index},
+                {"address": f"2001:db8::{index}", "port": 6440 + index},
+            ]
+        policies = {
+            item["metadata"]["name"]: item["spec"]["egress"]
+            for item in self.render(values, all_resources=True)
+            if item["kind"] == "NetworkPolicy" and item["metadata"]["name"] in workloads
+        }
+        for index, (name, config) in enumerate(workloads.items(), 1):
+            with self.subTest(workload=name):
+                destinations = [
+                    (rule["to"][0]["ipBlock"]["cidr"], rule["ports"][0]["port"])
+                    for rule in policies[name]
+                    if "ipBlock" in rule["to"][0]
+                ]
+                self.assertEqual(
+                    destinations,
+                    [
+                        (f"192.0.2.{index}/32", 440 + index),
+                        (f"2001:db8::{index}/128", 6440 + index),
+                    ],
+                )
+                endpoints = config.pop("apiEndpoints")
+                self.assertIn("discovery", self.render(values, valid=False))
+                config["apiEndpoints"] = endpoints
 
     def test_disabled_and_fail_closed(self):
         self.assertEqual(self.render({}), [])

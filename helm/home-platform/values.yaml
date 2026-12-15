@@ -10,8 +10,6 @@ tailscaleOperator:
 platformBootstrap:
   administratorSubject: ""
 
-nameOverride: ""
-fullnameOverride: ""
 platform:
   namespace:
     # Create this only when Helm, rather than your secret-management process,
@@ -70,7 +68,6 @@ silo:
   replicas: 1
   image: { repository: docker.io/pgsty/silo, tag: 'sha256:03a0c8c46c8d171499b7a7765aaea4e868b1efa6c2706b792f863ceffcf3a293', pullPolicy: IfNotPresent }
   initImage: { repository: busybox, tag: 1.37.0, pullPolicy: IfNotPresent }
-  clientImage: { repository: ghcr.io/hehmde-lab/home-platform/mc, tag: latest, pullPolicy: Always }
   adminSecret: { name: platform-silo-admin, accessKeyKey: MINIO_ROOT_USER, secretKeyKey: MINIO_ROOT_PASSWORD }
   service: { type: ClusterIP, s3Port: 9000, consolePort: 9001 }
   dataDirectory: /data
@@ -99,7 +96,7 @@ networkPolicy:
   siloIngressNamespaces: [kube-system, traefik]
   siloIngressPodSelector: { app.kubernetes.io/name: traefik }
 
-# Experimental authentik workloads. This alone does not enable any gateway route.
+# Managed setup enables Authentik before any gateway route.
 identity:
   authentik:
     enabled: false
@@ -153,6 +150,9 @@ authorization:
   domain: ""
   authHost: ""
   tlsSecretName: ""
+
+  # Compatibility with platform-owned application routes. Managed setup uses
+  # applicationOwnedGateway and takes these settings from each app's release.
   applicationNamespace: ""
   frontendService: ""
   frontendPort: 80
@@ -168,6 +168,9 @@ authorization:
     path: ""
     serviceName: ""
     servicePort: 0
+  apiErrors:
+    image: ghcr.io/nginx/nginx-unprivileged:1.30.9-alpine
+
   # Members of these Kubernetes groups may manage protected routing resources.
   gatewayAdminGroups: [system:masters]
   # Only administrators may manage workloads in these namespaces via Kubernetes RBAC.
@@ -190,7 +193,7 @@ authorization:
     traefikNamespace: kube-system
     traefikSelector: { app.kubernetes.io/name: traefik }
     targetPort: 8443
-    # Experimental HTTPS termination by Tailscale; configure entrypoint isolation first.
+    # Configure entrypoint isolation before Tailscale terminates HTTPS.
     httpsIngress: false
     isolationAcknowledged: false
     # Opt in separately before enabling the gateway; retain these protections on uninstall.
@@ -199,8 +202,6 @@ authorization:
     publishIngress: true
     traefikService: traefik
     traefikWebPort: 80
-  apiErrors:
-    image: ghcr.io/nginx/nginx-unprivileged:1.30.9-alpine
 
 # Administrator-only topology viewer. An empty image creates no resources.
 atlas:

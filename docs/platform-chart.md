@@ -20,6 +20,10 @@ Install one `home-platform` release in `platform`. It supplies storage, PostgreS
 
 The chart defaults leave the operator, Authentik and gateway disabled. Managed setup enables the operator, identity and protected registration mounts. [Gateway setup](runbooks/tailscale-access.md) uses explicit isolation and publication steps. See [images](images.md) for dependencies and [private access](runbooks/tailscale-access.md) for the separate gateway stages.
 
+For maintenance, `silo.replicas: 0` stops the writer while retaining its claim. Restore `1` to resume service. The enabled chart rejects other counts because the data directory supports a single writer.
+
+Managed setup derives the Tailscale hostname, domain and authentication host from one HTTPS origin. Direct Helm installations using separate TLS hosts still need distinct `domain` and `authHost` values. The older platform-owned application routes remain available for existing releases. Follow [provider migration](../helm/home-platform/AUTHORIZATION.md#migrate-from-per-application-providers) before switching ownership.
+
 ### Required Secrets
 
 Managed setup prepares these namespace-local credentials. For direct Helm installations supply the corresponding Secrets before the workloads start. Never pass credential values through Helm.
@@ -112,7 +116,7 @@ Check the paths, image pins, Secret references, admission rules and egress desti
 
 1. Follow [Debian setup](runbooks/debian-bootstrap.md) to prepare encrypted K3s, storage, registry access and Tailscale. On the initialized server, run `sudo bash scripts/setup-home-platform.sh`. It selects the latest published private OCI chart, validates the version and source commit, and uses that version throughout setup.
 2. On first installation the script deploys the data services and operator, discovers the tailnet domain and upgrades the release with Authentik bootstrap. It waits for Jobs and checks server, worker and operator rollouts. Verify bound claims and [administrator identity](#administrator-identity) before onboarding.
-3. For a managed upgrade, review the target chart against the installed manifest and values. Verify [backups](runbooks/backup-restore.md), rehearse recovery and schedule downtime. Rerun the same script. It merges saved values over new defaults and preserves the existing identity origin.
+3. For a managed upgrade, review the target chart against the installed manifest and values. Verify [backups](runbooks/backup-restore.md), rehearse recovery and schedule downtime. Use `sudo bash scripts/setup-home-platform.sh --platform-only` to preserve the current gateway stage. Setup merges saved values over new defaults and preserves the existing identity origin.
 
 For a separate operator-reviewed Helm change, use a connected administrator context with GHCR access. Pin the reviewed version and supply only non-secret changes. Do not use this command to bypass setup recovery checks.
 

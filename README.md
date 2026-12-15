@@ -21,7 +21,7 @@ Run `lab verify` from the repository root with the [shared runner and pinned cli
 
 Use a trusted checkout, persistent storage, root access and credentials for private GHCR packages and Tailscale. The initializer accepts ARM64 and AMD64. Published helper and application images target **Linux ARM64**. Verify all image manifests before choosing another architecture.
 
-1. Follow the [Debian setup guide](docs/runbooks/debian-bootstrap.md). Setup installs the private published chart and initializes Authentik. The gateway stays disabled on a fresh installation.
+1. Follow the [Debian setup guide](docs/runbooks/debian-bootstrap.md). Setup installs the private GHCR chart and initializes Authentik. Use `--platform-only` to stop there. Guided setup continues through three operator confirmations before publishing the gateway.
 2. Review [security](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/security.md) and [prepare private access](docs/runbooks/tailscale-access.md#managed-setup). Use [application setup](docs/application-chart.md#deploy-a-protected-application) for each protected release.
 3. Before rerunning setup, review the [platform upgrade procedure](docs/platform-chart.md) and verify [backup and recovery](docs/runbooks/backup-restore.md).
 

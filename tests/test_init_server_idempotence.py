@@ -1,4 +1,4 @@
-"""Exercise initialization and reset gates using temporary paths and stubbed commands."""
+"""Exercise non-destructive initialization using temporary paths and stubbed commands."""
 
 import os
 import shutil
@@ -30,12 +30,19 @@ class InitServerTests(unittest.TestCase):
         self.stub("hostname", "echo test-node")
         self.stub("helm", "echo v4.3.2")
         self.stub("dpkg-query", 'printf "install ok installed"')
-        self.stub("kubectl", 'echo kubectl >> "$TRACE"')
+        self.stub(
+            "kubectl",
+            """echo "$*" >> "$TRACE"
+            if [[ $1 == label ]]; then
+              [[ -d $STUB_BIN/../data/postgres && -d $STUB_BIN/../data/silo ]] || exit 1
+            fi
+            if [[ -n ${TEST_RESOURCE:-} && " $* " == *" get $TEST_RESOURCE "* ]]; then
+              [[ -z ${TEST_FAIL:-} ]] || exit 1
+              echo "$TEST_RESOURCE"
+            fi""",
+        )
         self.stub("apt-get", 'echo apt >> "$TRACE"')
         self.stub("curl", "exit 0")
-        self.stub(
-            "findmnt", '[[ ${TEST_MOUNT:-} ]] && printf "%s\\n" "$TEST_MOUNT"; exit 0'
-        )
         self.stub(
             "k3s",
             """if [[ $1 == --version ]]; then
@@ -46,17 +53,12 @@ class InitServerTests(unittest.TestCase):
           printf 'Encryption Status: Enabled\\n * secretbox key1\\n'
         fi""",
         )
-        self.uninstaller = self.root / "uninstall"
-        self.uninstaller.write_text(
-            '#!/usr/bin/env bash\necho uninstall >> "$TRACE"\nexit 19\n',
-            encoding="utf8",
-        )
-        self.uninstaller.chmod(0o755)
         script = (ROOT / "scripts/init-server.sh").read_text(encoding="utf8")
         script = script.replace("[[ $EUID -eq 0 ]]", "true").replace(
             "[[ -r /etc/os-release ]]", "true"
         )
         script = script.replace(". /etc/os-release", "ID=debian; VERSION_ID=13")
+        script = script.replace("command -v k3s >/dev/null", '[[ -x "$STUB_BIN/k3s" ]]')
         # The fixture can test the requested mode without privileges to chown.
         owner_install = "install -d -m 0700 -o 999 -g 999"
         self.assertIn(owner_install, script)
@@ -64,9 +66,7 @@ class InitServerTests(unittest.TestCase):
             command = "mkdir -p" if os.name == "nt" else "install -d -m 0700"
             script = script.replace(owner_install, command)
         for source, dest in [
-            ("/usr/local/bin/k3s-uninstall.sh", self.uninstaller),
             ("/var/lib/platform", self.root / "data"),
-            ("/root/home-platform-credentials", self.root / "credentials"),
             ("/etc/rancher/k3s", self.root / "etc-k3s"),
             ("/var/lib/rancher/k3s", self.root / "data-k3s"),
             ("/etc/systemd/system/k3s.service", self.root / "k3s.service"),
@@ -105,20 +105,64 @@ class InitServerTests(unittest.TestCase):
             env=env,
         )
 
-    def test_existing_compatible_cluster_is_reused_and_missing_directory_recreated(
-        self,
-    ):
-        shutil.rmtree(self.root / "data/postgres")
+    def test_fresh_install_prepares_both_directories_before_labelling(self):
+        (self.root / "bin/k3s").rename(self.root / "bin/k3s-fixture")
+        shutil.rmtree(self.root / "etc-k3s")
+        shutil.rmtree(self.root / "data")
+        self.stub("fstrim", "exit 1")
+        self.stub("systemctl", "exit 1")
+        self.stub("sh", 'mv "$STUB_BIN/k3s-fixture" "$STUB_BIN/k3s"')
         result = self.run_init()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        trace = (self.root / "trace").read_text().splitlines()
+        self.assertEqual(
+            trace[-1], "label node test-node home-platform/storage=true --overwrite"
+        )
+        for service in ("postgres", "silo"):
+            self.assertTrue((self.root / "data" / service).is_dir())
+            self.assertIn(
+                f"get pv/platform-{service}-data --ignore-not-found -o name", trace
+            )
+            self.assertIn(
+                f"-n platform get pvc/platform-{service}-data --ignore-not-found -o name",
+                trace,
+            )
+
+    def test_existing_cluster_preserves_data_and_creates_unclaimed_directory(self):
+        marker = self.root / "data/silo/preserved"
+        marker.touch()
+        (self.root / "data/postgres").rmdir()
+        result = self.run_init()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(marker.exists())
         self.assertTrue((self.root / "data/postgres").is_dir())
         if os.name != "nt":
             self.assertEqual(
                 (self.root / "data/postgres").stat().st_mode & 0o777, 0o700
             )
-        self.assertEqual(
-            (self.root / "trace").read_text().splitlines(), ["kubectl"] * 4
-        )
+        trace = (self.root / "trace").read_text()
+        self.assertNotIn("apt", trace)
+        self.assertNotIn("platform-silo-data", trace)
+        self.assertIn("label node", trace)
+
+    def test_existing_storage_or_failed_lookup_blocks_missing_directory(self):
+        postgres = self.root / "data/postgres"
+        silo = self.root / "data/silo"
+        postgres.rmdir()
+        silo.rmdir()
+        for service in ("postgres", "silo"):
+            for kind in ("pv", "pvc"):
+                for fail in ("", "1"):
+                    resource = f"{kind}/platform-{service}-data"
+                    with self.subTest(resource=resource, fail=fail):
+                        trace = self.root / "trace"
+                        trace.unlink(missing_ok=True)
+                        result = self.run_init(TEST_RESOURCE=resource, TEST_FAIL=fail)
+                        self.assertNotEqual(result.returncode, 0, result.stdout)
+                        self.assertIn(resource, result.stderr)
+                        self.assertFalse(postgres.exists())
+                        self.assertFalse(silo.exists())
+                        self.assertNotIn("label node", trace.read_text())
 
     def test_incompatible_version_or_encryption_fail_before_changes(self):
         for changes in ({"TEST_VERSION": "v0.0.0"}, {"TEST_DISABLED": "1"}):
@@ -148,38 +192,13 @@ class InitServerTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("K3s data or configuration exists", result.stderr)
 
-    def test_erase_rejects_mount_and_only_runs_uninstaller_when_explicit(self):
-        result = self.run_init(
-            "--erase", TEST_MOUNT=(self.root / "data/postgres").as_posix()
-        )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Refusing mounted storage", result.stderr)
-        self.assertFalse((self.root / "trace").exists())
-        result = self.run_init("--erase")
-        self.assertEqual(result.returncode, 19, result.stderr)
-        self.assertEqual((self.root / "trace").read_text().splitlines(), ["uninstall"])
-
-    def test_erase_rejects_symlink(self):
-        shutil.rmtree(self.root / "data/postgres")
-        try:
-            (self.root / "data/postgres").symlink_to(
-                self.root, target_is_directory=True
-            )
-        except OSError:
-            self.skipTest("Creating symlinks is unavailable")
-        result = self.run_init("--erase")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Refusing symlink", result.stderr)
-        self.assertFalse((self.root / "trace").exists())
-
-    def test_incomplete_uninstall_preserves_platform_data(self):
-        self.uninstaller.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf8")
+    def test_removed_erase_option_fails_without_changes(self):
         marker = self.root / "data/postgres/preserved"
         marker.touch()
         result = self.run_init("--erase")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("K3s removal is incomplete", result.stderr)
         self.assertTrue(marker.exists())
+        self.assertFalse((self.root / "trace").exists())
 
 
 if __name__ == "__main__":

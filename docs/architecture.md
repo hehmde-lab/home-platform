@@ -12,7 +12,7 @@ A Debian 13 host runs K3s. One platform release shares PostgreSQL, Silo object s
 | App namespace | Deployments, Services, runtime configuration and restricted credentials belong to one app. Its release can also create provisioning Jobs and access policies in `platform`. |
 | Atlas (optional) | A read-only [administrator view](platform-chart.md#atlas) of the Kubernetes resources in scope. One Helm release can install Atlas and its protected route on a prepared gateway. Without routing, the Atlas network policy denies ingress. The browser receives a topology graph. The service account and Kubernetes client stay inside the cluster. |
 
-The [platform chart](platform-chart.md) defaults to storage and data services with admission controls. The server setup script also enables the operator and Authentik bootstrap. **A fresh setup leaves gateway access disabled.** The operator must verify identity, isolation and app access before publishing routes.
+The [platform chart](platform-chart.md) defaults to storage and data services with admission controls. Managed setup selects one private GHCR chart version for the run and enables the operator and Authentik bootstrap. On a fresh installation, `--platform-only` leaves the gateway disabled. Guided setup pauses before isolation, gateway activation and publication. Application releases own their routes.
 
 ### Request paths
 
