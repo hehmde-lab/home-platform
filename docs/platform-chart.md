@@ -39,7 +39,7 @@ With automated identity bootstrap, the protected Job manages `platform-authentik
 
 ## Atlas
 
-[Atlas](../atlas/README.md) is part of the platform chart. The defaults are `atlas.enabled: true`, `atlas.routing: auto` and an empty `atlas.image`. Until an operator supplies a [published ARM64 image pinned by digest](images.md), the default chart creates no Atlas resources. Keep the pin in your normal release values or pass it on the command line. No separate Atlas values file is needed.
+[Atlas](../images/atlas/README.md) is part of the platform chart. The defaults are `atlas.enabled: true`, `atlas.routing: auto` and an empty `atlas.image`. Until an operator supplies a [published ARM64 image pinned by digest](images.md), the default chart creates no Atlas resources. Keep the pin in your normal release values or pass it on the command line. No separate Atlas values file is needed.
 
 ### One upgrade on a prepared gateway
 

@@ -8,7 +8,7 @@ import sys
 IMAGES = [
     {
         "image": "atlas",
-        "context": "./atlas",
+        "context": "./images/atlas",
         "upstream": "https://github.com/hehmde-lab/home-platform",
     },
     {

@@ -14,7 +14,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 SELECTOR = ROOT / ".github/scripts/changed-platform-images.py"
 ZERO = "0" * 40
-CONTEXTS = {"atlas": "./atlas", "mc": "./images/mc", "kubectl": "./images/kubectl"}
+CONTEXTS = {
+    "atlas": "./images/atlas",
+    "mc": "./images/mc",
+    "kubectl": "./images/kubectl",
+}
 
 
 class ImageSelectionTests(unittest.TestCase):
@@ -66,17 +70,18 @@ class ImageSelectionTests(unittest.TestCase):
     def test_full_push_range_and_rename(self):
         source = self.write("images/mc/file")
         first = self.commit()
-        source.rename(self.repo / "atlas/file")
+        source.rename(self.repo / "images/atlas/file")
         second = self.commit()
         self.assertEqual(
-            self.select(first, second), {"mc": "./images/mc", "atlas": "./atlas"}
+            self.select(first, second), {"mc": "./images/mc", "atlas": "./images/atlas"}
         )
         self.write("images/kubectl/extra")
         self.assertEqual(self.select(first, self.commit()), CONTEXTS)
 
     def test_unrelated_changes_and_reverts(self):
         for path in (
-            "atlas-old/main.go",
+            "atlas/main.go",
+            "images/atlas-old/main.go",
             "images/mc2/Dockerfile",
             "images/README.md",
             "images/silo/Dockerfile",
@@ -84,7 +89,7 @@ class ImageSelectionTests(unittest.TestCase):
             "helm/home-platform/values.yaml",
         ):
             self.write(path)
-        temporary = self.write("atlas/temp")
+        temporary = self.write("images/atlas/temp")
         self.commit()
         temporary.unlink()
         self.assertEqual(self.select(self.base, self.commit()), {})

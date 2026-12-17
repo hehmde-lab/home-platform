@@ -12,7 +12,7 @@ Start with the [architecture](docs/architecture.md) and the [platform contract](
 | [scripts](scripts/) | Initialize the host and install or upgrade a managed platform release |
 | [helm/home-platform](helm/home-platform/) | Shared services, local storage, network policies and [gateway controls](helm/home-platform/AUTHORIZATION.md) |
 | [helm/application](helm/application/README.md) | Workloads, provisioning, application registration and routes |
-| [images](images/) and [workflows](.github/workflows/) | Build provisioning tools, package charts and publish application images |
+| [images](images/) and [workflows](.github/workflows/) | Build [Atlas](images/atlas/README.md) and provisioning tools, package charts and publish application images |
 | [tests](tests/) | Chart, script, identity and publication checks |
 
 Run `lab verify` from the repository root with the [shared runner and pinned clients](https://github.com/hehmde-lab/agent-team/blob/main/docs/engineering/verification.md). The tests need loopback sockets for a disposable Kubernetes API. No live cluster is required.
