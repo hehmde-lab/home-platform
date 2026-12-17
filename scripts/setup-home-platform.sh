@@ -111,8 +111,12 @@ resolve_platform_chart() {
   if ! grep -Eq '^[[:space:]]+sharedGatewayProvider: false[[:space:]]*$' <<<"$chart_values"; then
     fail 'Cannot verify shared gateway provider support in the published platform chart.'
   fi
-  if [[ $architecture == aarch64 ]] && ! grep -Eq '^[[:space:]]+useManagedImage: false[[:space:]]*$' <<<"$chart_values"; then
-    fail 'Cannot verify managed Atlas support in the published platform chart.'
+  if [[ $architecture == aarch64 ]]; then
+    if ! grep -Eq '^[[:space:]]+useManagedImage: false[[:space:]]*$' <<<"$chart_values" ||
+      ! grep -Eq '^[[:space:]]+discoverAllByDefault: false[[:space:]]*$' <<<"$chart_values"; then
+      fail 'Cannot verify managed Atlas image and discovery support in the published platform chart.'
+    fi
+    echo 'When enabled, Atlas will list Deployments, Services, Ingresses and NetworkPolicies cluster-wide, including future namespaces. An explicit atlas.namespaces list overrides this default.' >&2
   fi
 }
 
@@ -297,7 +301,7 @@ apply_stage() {
   args+=(--set identity.authentik.registrationGuardUpgrade=false --set identity.authentik.applicationRegistrationSlotEnabled=true)
   # The ARM64 image needs the administrator identity from the preceding bootstrap.
   if [[ $architecture == aarch64 ]]; then
-    args+=(--set atlas.useManagedImage=true)
+    args+=(--set atlas.useManagedImage=true --set atlas.discoverAllByDefault=true)
   fi
   case $requested in
   isolation)

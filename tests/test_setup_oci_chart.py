@@ -36,6 +36,7 @@ class SetupOciTests(unittest.TestCase):
           'show values')
             echo '    registrationGuardUpgrade: false'
             [[ ${TEST_NO_MANAGED_ATLAS:-} ]] || echo '  useManagedImage: false'
+            [[ ${TEST_NO_ATLAS_DISCOVERY:-} ]] || echo '  discoverAllByDefault: false'
             [[ ${TEST_OLD_CHART:-} ]] || echo '    sharedGatewayProvider: false' ;;
           'show chart')
             [[ -f $AUTH_FILE ]] || exit 1
@@ -247,6 +248,8 @@ class SetupOciTests(unittest.TestCase):
         self.assertEqual(len(upgrades), 4)
         for line in upgrades:
             self.assertIn("--set atlas.useManagedImage=true", line)
+            self.assertIn("--set atlas.discoverAllByDefault=true", line)
+            self.assertNotIn("atlas.namespaces=", line)
             self.assertIn("--reset-then-reuse-values", line)
             self.assertNotIn("atlas.image=", line)
             self.assertNotIn("atlas.enabled=", line)
@@ -306,6 +309,7 @@ class SetupOciTests(unittest.TestCase):
             self.assertNotIn("atlas.", line)
         for line in upgrades[2:]:
             self.assertIn("--set atlas.useManagedImage=true", line)
+            self.assertIn("--set atlas.discoverAllByDefault=true", line)
         self.assertIn("publishIngress=true", upgrades[-1])
 
     def test_full_setup_stops_if_isolation_was_not_applied(self):
@@ -366,6 +370,8 @@ class SetupOciTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--set atlas.useManagedImage=true", trace)
+        self.assertIn("--set atlas.discoverAllByDefault=true", trace)
+        self.assertIn("cluster-wide", result.stderr)
         self.assertNotIn("authorization.", trace)
         self.assertNotIn("gateway approval", trace)
 
@@ -378,6 +384,18 @@ class SetupOciTests(unittest.TestCase):
     def test_chart_without_managed_atlas_stops_before_install(self):
         self.auth.touch()
         result, trace = self.run_setup(TEST_NO_MANAGED_ATLAS="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Atlas", result.stderr)
+        self.assertNotIn("helm upgrade", trace)
+
+    def test_chart_without_atlas_discovery_stops_before_upgrade(self):
+        self.auth.touch()
+        result, trace = self.run_setup(
+            TEST_EXISTING="1",
+            TEST_INSTALLED_VERSION="0.32.1",
+            TEST_TARGET_VERSION="0.32.1",
+            TEST_NO_ATLAS_DISCOVERY="1",
+        )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Atlas", result.stderr)
         self.assertNotIn("helm upgrade", trace)

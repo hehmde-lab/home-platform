@@ -124,6 +124,8 @@ class AtlasChartTest(unittest.TestCase):
             ("atlas.namespaces=null", "nonempty list"),
             ("atlas.namespaces={*,other}", "wildcard"),
             ("atlas.namespaces={invalid.name}", "invalid Atlas namespace"),
+            ("atlas.namespaces={platform,123}", "invalid Atlas namespace"),
+            ("atlas.namespaces=true", "nonempty list"),
         ]:
             with self.subTest(setting=setting):
                 self.assertIn(
@@ -134,6 +136,7 @@ class AtlasChartTest(unittest.TestCase):
         for key in [
             "atlas.enabled",
             "atlas.useManagedImage",
+            "atlas.discoverAllByDefault",
             "authorization.enabled",
             "authorization.tailscale.httpsIngress",
             "authorization.tailscale.isolationAcknowledged",
@@ -163,6 +166,16 @@ class AtlasChartTest(unittest.TestCase):
             r"^ghcr\.io/hehmde-lab/home-platform/atlas@sha256:[a-f0-9]{64}$",
         )
         self.assertEqual(pod["imagePullSecrets"], [{"name": "ghcr-pull"}])
+        self.assertEqual(
+            next(
+                e["value"]
+                for e in pod["containers"][0]["env"]
+                if e["name"] == "ATLAS_NAMESPACES"
+            ),
+            "platform",
+        )
+        self.assertIn("Role", items)
+        self.assertNotIn("ClusterRole", items)
         self.assertIn("Ingress", items)
         self.assertEqual(self.render(values, "--set", "atlas.enabled=false"), [])
         self.assertIn(
@@ -179,6 +192,55 @@ class AtlasChartTest(unittest.TestCase):
         self.assertEqual(pod["containers"][0]["image"], IMAGE)
         self.assertEqual(pod["imagePullSecrets"], [{"name": "existing"}])
         self.assertNotIn("Ingress", items)
+
+    def test_managed_discovery_upgrades_only_the_inherited_scope(self):
+        # --reset-then-reuse-values carries operator overrides, not the old
+        # 0.32.1 chart's default [platform], into the new chart.
+        for override, expected in [
+            (None, "*"),
+            (["platform"], "platform"),
+            (["platform", "example"], "platform,example"),
+        ]:
+            with self.subTest(override=override):
+                values = deepcopy(VALUES)
+                del values["atlas"]["image"]
+                if override is not None:
+                    values["atlas"]["namespaces"] = override
+                docs = self.render(
+                    values,
+                    "--is-upgrade",
+                    "--set",
+                    "atlas.useManagedImage=true,atlas.discoverAllByDefault=true",
+                )
+                deployment = next(d for d in docs if d["kind"] == "Deployment")
+                env = deployment["spec"]["template"]["spec"]["containers"][0]["env"]
+                self.assertEqual(
+                    next(e["value"] for e in env if e["name"] == "ATLAS_NAMESPACES"),
+                    expected,
+                )
+                if override is None:
+                    global_docs = self.render(VALUES, "--set", "atlas.namespaces={*}")
+                    for kind in ("ClusterRole", "ClusterRoleBinding"):
+                        self.assertEqual(
+                            [d for d in docs if d["kind"] == kind],
+                            [d for d in global_docs if d["kind"] == kind],
+                        )
+                else:
+                    self.assertFalse(any(d["kind"].startswith("Cluster") for d in docs))
+                    for kind in ("Role", "RoleBinding"):
+                        self.assertEqual(
+                            {
+                                d["metadata"]["namespace"]
+                                for d in docs
+                                if d["kind"] == kind
+                            },
+                            set(override),
+                        )
+
+    def test_empty_managed_scope_never_grants_cluster_access(self):
+        values = deepcopy(VALUES)
+        values["atlas"].update(discoverAllByDefault=True, namespaces=[])
+        self.assertIn("nonempty list", self.render(values, valid=False))
 
     def test_internal_mode_has_no_gateway_access(self):
         for setting in [

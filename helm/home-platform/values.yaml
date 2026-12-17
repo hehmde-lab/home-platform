@@ -212,8 +212,11 @@ atlas:
   image: ""
   # Managed setup selects this image after administrator bootstrap.
   useManagedImage: false
-  managedImage: ghcr.io/hehmde-lab/home-platform/atlas@sha256:f2ac6f1e417fd898fc706dae0f596a4256de53c0f3bea71376b7905920a0df4e
-  # Set to ["*"] only to opt into cluster-wide discovery, including future namespaces.
-  namespaces: [platform]
+  managedImage: ghcr.io/hehmde-lab/home-platform/atlas@sha256:876a43149363f79d45a397cbd5b7dbdb07c80f5c37175d4f706c8887e4c6b3e4
+  # auto uses [platform] for standalone installs and ["*"] for managed discovery.
+  # An explicit nonempty list always takes precedence, including [platform].
+  namespaces: auto
+  # Managed setup enables cluster-wide listing, including future namespaces.
+  discoverAllByDefault: false
   # Discover Kubernetes Service and endpoint addresses when omitted.
   apiEndpoints: []

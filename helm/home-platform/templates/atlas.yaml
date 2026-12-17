@@ -1,6 +1,7 @@
 {{- $atlas := .Values.atlas }}
 {{- if not (kindIs "bool" $atlas.enabled) }}{{ fail "atlas.enabled must be a boolean" }}{{ end }}
 {{- if not (kindIs "bool" $atlas.useManagedImage) }}{{ fail "atlas.useManagedImage must be a boolean" }}{{ end }}
+{{- if not (kindIs "bool" $atlas.discoverAllByDefault) }}{{ fail "atlas.discoverAllByDefault must be a boolean" }}{{ end }}
 {{- if not (has $atlas.routing (list "auto" "enabled" "disabled")) }}{{ fail "atlas.routing must be auto, enabled or disabled" }}{{ end }}
 {{- if not (kindIs "string" $atlas.image) }}{{ fail "atlas.image must be a string" }}{{ end }}
 {{- $install := and $atlas.enabled (or $atlas.useManagedImage (ne $atlas.image "")) }}
@@ -38,12 +39,15 @@
 {{- if not (and (kindIs "string" $image) (regexMatch "^ghcr[.]io/hehmde-lab/home-platform/atlas@sha256:[a-f0-9]{64}$" $image)) }}
 {{- fail "Atlas requires the published image pinned by digest" }}
 {{- end }}
-{{- if not (and (kindIs "slice" $atlas.namespaces) $atlas.namespaces) }}
-{{- fail "atlas.namespaces must be a nonempty list" }}
+{{- $namespaces := $atlas.namespaces }}
+{{- if and (kindIs "string" $namespaces) (eq $namespaces "auto") }}
+{{- $namespaces = ternary (list "*") (list "platform") $atlas.discoverAllByDefault }}
+{{- else if not (and (kindIs "slice" $namespaces) $namespaces) }}
+{{- fail "atlas.namespaces must be auto or a nonempty list" }}
 {{- end }}
-{{- $namespaces := uniq $atlas.namespaces }}
 {{- $global := has "*" $namespaces }}
 {{- if and $global (ne (len $namespaces) 1) }}{{ fail "Atlas wildcard must be the only namespace" }}{{ end }}
+{{- $namespaces = uniq $namespaces }}
 {{- $prefix := ternary "Cluster" "" $global }}
 {{- $api := $atlas.apiEndpoints | default list }}
 {{- if not $api }}
@@ -58,7 +62,7 @@ automountServiceAccountToken: false
 {{- $metadata := dict "name" "platform-atlas" }}
 {{- if not $global }}
 {{- $_ := set $metadata "namespace" $ns }}
-{{- if or (gt (len $ns) 63) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $ns)) }}
+{{- if or (not (kindIs "string" $ns)) (gt (len $ns) 63) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $ns)) }}
 {{- fail "invalid Atlas namespace" }}
 {{- end }}
 {{- end }}
