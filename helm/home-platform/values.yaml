@@ -203,13 +203,16 @@ authorization:
     traefikService: traefik
     traefikWebPort: 80
 
-# Administrator-only topology viewer. An empty image creates no resources.
+# Administrator-only topology viewer. Standalone installs require an explicit pin.
 atlas:
   enabled: true
   # auto follows the isolated gateway, enabled requires it, disabled denies ingress.
   routing: auto
-  # Pin ghcr.io/hehmde-lab/home-platform/atlas by digest to install.
+  # An operator-supplied pin takes precedence over the managed ARM64 image.
   image: ""
+  # Managed setup selects this image after administrator bootstrap.
+  useManagedImage: false
+  managedImage: ghcr.io/hehmde-lab/home-platform/atlas@sha256:f2ac6f1e417fd898fc706dae0f596a4256de53c0f3bea71376b7905920a0df4e
   # Set to ["*"] only to opt into cluster-wide discovery, including future namespaces.
   namespaces: [platform]
   # Discover Kubernetes Service and endpoint addresses when omitted.

@@ -35,6 +35,7 @@ class SetupOciTests(unittest.TestCase):
           'version --short') echo v4.3.2 ;;
           'show values')
             echo '    registrationGuardUpgrade: false'
+            [[ ${TEST_NO_MANAGED_ATLAS:-} ]] || echo '  useManagedImage: false'
             [[ ${TEST_OLD_CHART:-} ]] || echo '    sharedGatewayProvider: false' ;;
           'show chart')
             [[ -f $AUTH_FILE ]] || exit 1
@@ -121,6 +122,7 @@ class SetupOciTests(unittest.TestCase):
         )
         self.stub("openssl", "printf '0123456789abcdef0123456789abcdef\\n'")
         self.stub("k3s", "exit 0")
+        self.stub("uname", 'echo "${TEST_ARCH:-aarch64}"')
         self.stub("install", 'mkdir -p "${@: -1}"')
         (self.root / "scripts/k3s-encryption-check.sh").write_text(
             'require_k3s_secretbox() { [[ ! -f $AUTH_FILE.gateway ]] || touch "$AUTH_FILE.gateway_checked"; '
@@ -244,6 +246,11 @@ class SetupOciTests(unittest.TestCase):
         ]
         self.assertEqual(len(upgrades), 4)
         for line in upgrades:
+            self.assertIn("--set atlas.useManagedImage=true", line)
+            self.assertIn("--reset-then-reuse-values", line)
+            self.assertNotIn("atlas.image=", line)
+            self.assertNotIn("atlas.enabled=", line)
+            self.assertNotIn("atlas.routing=", line)
             self.assertIn(
                 "oci://ghcr.io/hehmde-lab/home-platform/charts/home-platform --version 0.1.1",
                 line,
@@ -295,6 +302,10 @@ class SetupOciTests(unittest.TestCase):
         )
         self.assertIn("applicationRegistrationGuardEnabled=true", upgrades[1])
         self.assertIn("applicationRegistrationSlotEnabled=true", upgrades[2])
+        for line in upgrades[:2]:
+            self.assertNotIn("atlas.", line)
+        for line in upgrades[2:]:
+            self.assertIn("--set atlas.useManagedImage=true", line)
         self.assertIn("publishIngress=true", upgrades[-1])
 
     def test_full_setup_stops_if_isolation_was_not_applied(self):
@@ -354,8 +365,22 @@ class SetupOciTests(unittest.TestCase):
             args=("--platform-only",), TEST_NONINTERACTIVE="1"
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--set atlas.useManagedImage=true", trace)
         self.assertNotIn("authorization.", trace)
         self.assertNotIn("gateway approval", trace)
+
+    def test_amd64_does_not_select_arm64_atlas(self):
+        self.auth.touch()
+        result, trace = self.run_setup(TEST_ARCH="x86_64", TEST_NO_MANAGED_ATLAS="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("atlas.", trace)
+
+    def test_chart_without_managed_atlas_stops_before_install(self):
+        self.auth.touch()
+        result, trace = self.run_setup(TEST_NO_MANAGED_ATLAS="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Atlas", result.stderr)
+        self.assertNotIn("helm upgrade", trace)
 
     def tearDown(self):
         self.tmp.cleanup()

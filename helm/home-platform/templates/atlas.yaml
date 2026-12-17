@@ -1,10 +1,11 @@
 {{- $atlas := .Values.atlas }}
 {{- if not (kindIs "bool" $atlas.enabled) }}{{ fail "atlas.enabled must be a boolean" }}{{ end }}
+{{- if not (kindIs "bool" $atlas.useManagedImage) }}{{ fail "atlas.useManagedImage must be a boolean" }}{{ end }}
 {{- if not (has $atlas.routing (list "auto" "enabled" "disabled")) }}{{ fail "atlas.routing must be auto, enabled or disabled" }}{{ end }}
 {{- if not (kindIs "string" $atlas.image) }}{{ fail "atlas.image must be a string" }}{{ end }}
-{{- $install := and $atlas.enabled (ne $atlas.image "") }}
+{{- $install := and $atlas.enabled (or $atlas.useManagedImage (ne $atlas.image "")) }}
 {{- if and (eq $atlas.routing "enabled") (not $install) }}
-{{- fail "atlas.routing=enabled requires atlas.enabled=true and atlas.image" }}
+{{- fail "atlas.routing=enabled requires atlas.enabled=true and either atlas.image or atlas.useManagedImage=true" }}
 {{- end }}
 {{- if $install }}
 {{- $a := .Values.authorization }}
@@ -33,8 +34,9 @@
 {{- fail "Atlas requires the K3s Traefik selector" }}
 {{- end }}
 {{- end }}
-{{- if not (regexMatch "^ghcr[.]io/hehmde-lab/home-platform/atlas@sha256:[a-f0-9]{64}$" $atlas.image) }}
-{{- fail "atlas.image requires the published Atlas image pinned by digest" }}
+{{- $image := default $atlas.managedImage $atlas.image }}
+{{- if not (and (kindIs "string" $image) (regexMatch "^ghcr[.]io/hehmde-lab/home-platform/atlas@sha256:[a-f0-9]{64}$" $image)) }}
+{{- fail "Atlas requires the published image pinned by digest" }}
 {{- end }}
 {{- if not (and (kindIs "slice" $atlas.namespaces) $atlas.namespaces) }}
 {{- fail "atlas.namespaces must be a nonempty list" }}
@@ -87,8 +89,10 @@ spec:
     spec:
       serviceAccountName: platform-atlas
       automountServiceAccountToken: true
-      {{- with .Values.platform.imagePullSecrets }}
-      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- if .Values.platform.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml .Values.platform.imagePullSecrets | nindent 8 }}
+      {{- else if $atlas.useManagedImage }}
+      imagePullSecrets: [{ name: ghcr-pull }]
       {{- end }}
       securityContext:
         runAsNonRoot: true
@@ -96,7 +100,7 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: atlas
-          image: {{ $atlas.image | quote }}
+          image: {{ $image | quote }}
           ports: [{ name: http, containerPort: 8080 }]
           env:
             - name: ATLAS_NAMESPACES

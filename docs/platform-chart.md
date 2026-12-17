@@ -39,7 +39,13 @@ With automated identity bootstrap, the protected Job manages `platform-authentik
 
 ## Atlas
 
-[Atlas](../images/atlas/README.md) is part of the platform chart. The defaults are `atlas.enabled: true`, `atlas.routing: auto` and an empty `atlas.image`. Until an operator supplies a [published ARM64 image pinned by digest](images.md), the default chart creates no Atlas resources. Keep the pin in your normal release values or pass it on the command line. No separate Atlas values file is needed.
+[Atlas](../images/atlas/README.md) shows the platform administrator a read-only map. On ARM64, [managed setup](runbooks/debian-bootstrap.md) sets `atlas.useManagedImage=true` after identity bootstrap. It uses the chart's [pinned image](images.md) and the `ghcr-pull` Secret unless you supplied `platform.imagePullSecrets`. Confirm the pull credentials can read the private Atlas package.
+
+On an existing managed ARM64 server, follow the [upgrade precautions](#install-and-upgrade), update the scripts and rerun `sudo bash scripts/setup-home-platform.sh`. With an active gateway, `atlas.routing: auto` adds the protected route at `/atlas/`. A full run also publishes the shared gateway. Use `--platform-only` to keep the existing gateway stage. Setup preserves an explicit `atlas.image` digest, `atlas.enabled: false` and `atlas.routing: disabled`.
+
+Verify that Authentik's embedded outpost has the `platform-shared-forward-auth` provider and admits the platform administrator. This matters especially before the first protected application has run its [registration hook](../helm/home-platform/AUTHORIZATION.md). Atlas uses that shared sign-in configuration and does not assign providers itself.
+
+For direct Helm installs, the defaults leave `atlas.useManagedImage` off and `atlas.image` empty. No Atlas resources are created until you select the managed image or provide an explicit digest. An explicit digest takes precedence over the managed pin.
 
 ### One upgrade on a prepared gateway
 

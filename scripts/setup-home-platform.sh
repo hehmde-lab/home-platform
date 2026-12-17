@@ -87,10 +87,11 @@ initialize_host() {
   done
   require_k3s_secretbox
   kubectl get nodes >/dev/null
+  architecture=$(uname -m)
 }
 
 resolve_platform_chart() {
-  local path chart_metadata chart_source
+  local path chart_metadata chart_source chart_values
   for path in /root/.config /root/.config/helm /root/.config/helm/registry "$HELM_REGISTRY_CONFIG"; do
     [[ ! -L $path ]] || fail "Refusing symlinked Helm config path: $path"
   done
@@ -106,8 +107,12 @@ resolve_platform_chart() {
   [[ $chart_source =~ ^[0-9a-f]{40}$ ]] || fail 'Published platform chart has an invalid source commit.'
   echo "Using platform chart version $chart_version from commit $chart_source."
 
-  if ! helm show values "$PLATFORM_CHART" --version "$chart_version" | grep -E '^[[:space:]]+sharedGatewayProvider: false[[:space:]]*$' >/dev/null; then
+  chart_values=$(helm show values "$PLATFORM_CHART" --version "$chart_version")
+  if ! grep -Eq '^[[:space:]]+sharedGatewayProvider: false[[:space:]]*$' <<<"$chart_values"; then
     fail 'Cannot verify shared gateway provider support in the published platform chart.'
+  fi
+  if [[ $architecture == aarch64 ]] && ! grep -Eq '^[[:space:]]+useManagedImage: false[[:space:]]*$' <<<"$chart_values"; then
+    fail 'Cannot verify managed Atlas support in the published platform chart.'
   fi
 }
 
@@ -290,6 +295,10 @@ apply_stage() {
     upgrade_platform "${args[@]}" --set "identity.authentik.registrationGuardUpgrade=$upgrade_guard"
   fi
   args+=(--set identity.authentik.registrationGuardUpgrade=false --set identity.authentik.applicationRegistrationSlotEnabled=true)
+  # The ARM64 image needs the administrator identity from the preceding bootstrap.
+  if [[ $architecture == aarch64 ]]; then
+    args+=(--set atlas.useManagedImage=true)
+  fi
   case $requested in
   isolation)
     if ! enabled isolated; then

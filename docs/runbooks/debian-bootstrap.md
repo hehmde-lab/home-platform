@@ -104,7 +104,7 @@ This command does not upgrade the platform release or publish the gateway.
    `oci://ghcr.io/hehmde-lab/home-platform/charts/home-platform`, prints its
    version and source commit, and uses that version for every stage in this run.
    It prepares the platform and Tailscale namespaces.
-   Setup requires a published chart supporting the shared gateway provider. An older package stops setup before the Helm upgrade.
+   Setup requires a published chart supporting the shared gateway provider. On ARM64 it also checks for managed Atlas support before the Helm upgrade.
 2. It creates or reuses administrator Secrets for PostgreSQL and Silo and
    the Tailscale operator credentials. It installs the base release and waits
    for the operator. Revoke the temporary Tailscale API token after use.
@@ -114,6 +114,10 @@ This command does not upgrade the platform release or publish the gateway.
    and scoped reconciler credentials. Setup waits for Jobs and rollouts.
    The configured HTTPS origin is reserved for the gateway. A fresh setup
    installs the registration guard, then mounts the protected blueprint files.
+   On ARM64, setup also installs [Atlas](../platform-chart.md#atlas) after
+   identity bootstrap unless explicitly disabled. Verify the registry credentials
+   can pull `ghcr.io/hehmde-lab/home-platform/atlas`. The default discovery
+   scope is the `platform` namespace.
    Full setup advances through the [gateway stages](tailscale-access.md#managed-setup)
    automatically. Verify the resulting access, DNS and TLS before onboarding applications.
 

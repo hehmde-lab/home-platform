@@ -43,7 +43,7 @@ Adding, editing or deleting a file in a directory counts. Moving a file between 
 
 There is no weekly or manual full rebuild. Retry a failed image job from its original GitHub Actions run only if no newer build has superseded it. Rerunning an older job can move `latest` backwards. Review upstream security updates and change the affected Dockerfile or dependency pin to publish a new build.
 
-Review the `trivy-atlas` artifact and use the digest from its `image.txt` for `ghcr.io/hehmde-lab/home-platform/atlas`. Keep the previous digest for rollback. Publication leaves the running cluster unchanged.
+Review the `trivy-atlas` artifact and copy the full reference from its `image.txt` into `atlas.managedImage` in the [platform chart](../helm/home-platform/values.yaml). Publish that chart after the image is available. [Managed ARM64 setup](platform-chart.md#atlas) uses the new digest on the next run unless the operator pinned `atlas.image`. Keep the previous digest for rollback. Publication leaves the running cluster unchanged.
 
 ## Select and update a build
 

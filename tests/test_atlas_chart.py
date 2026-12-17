@@ -133,6 +133,7 @@ class AtlasChartTest(unittest.TestCase):
     def test_strict_boolean_values(self):
         for key in [
             "atlas.enabled",
+            "atlas.useManagedImage",
             "authorization.enabled",
             "authorization.tailscale.httpsIngress",
             "authorization.tailscale.isolationAcknowledged",
@@ -150,6 +151,34 @@ class AtlasChartTest(unittest.TestCase):
     def test_no_install_without_image_or_when_disabled(self):
         for setting in ["atlas.enabled=false", "atlas.image="]:
             self.assertEqual(self.render(VALUES, "--set", setting), [])
+
+    def test_managed_image_and_pull_secret_on_upgrade(self):
+        values = deepcopy(VALUES)
+        del values["atlas"]["image"]
+        values["atlas"]["useManagedImage"] = True
+        items = {d["kind"]: d for d in self.render(values, "--is-upgrade")}
+        pod = items["Deployment"]["spec"]["template"]["spec"]
+        self.assertRegex(
+            pod["containers"][0]["image"],
+            r"^ghcr\.io/hehmde-lab/home-platform/atlas@sha256:[a-f0-9]{64}$",
+        )
+        self.assertEqual(pod["imagePullSecrets"], [{"name": "ghcr-pull"}])
+        self.assertIn("Ingress", items)
+        self.assertEqual(self.render(values, "--set", "atlas.enabled=false"), [])
+        self.assertIn(
+            "pinned by digest",
+            self.render(values, "--set", "atlas.managedImage=latest", valid=False),
+        )
+
+    def test_managed_setup_preserves_image_credentials_and_routing_overrides(self):
+        values = deepcopy(VALUES)
+        values["atlas"].update(useManagedImage=True, routing="disabled")
+        values["platform"] = {"imagePullSecrets": [{"name": "existing"}]}
+        items = {d["kind"]: d for d in self.render(values)}
+        pod = items["Deployment"]["spec"]["template"]["spec"]
+        self.assertEqual(pod["containers"][0]["image"], IMAGE)
+        self.assertEqual(pod["imagePullSecrets"], [{"name": "existing"}])
+        self.assertNotIn("Ingress", items)
 
     def test_internal_mode_has_no_gateway_access(self):
         for setting in [
