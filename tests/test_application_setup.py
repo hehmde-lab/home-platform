@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import unittest
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/setup-application.sh"
 ORIGIN = "https://portal.sample.ts.net"
 CHART = "oci://ghcr.io/hehmde-lab/home-platform/charts/application"
+ICON = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 
 
 class ApplicationSetupTest(unittest.TestCase):
@@ -133,8 +135,17 @@ elif args[0] == "get":
     routes = {"routes":{"enabled":active}} if os.getenv("OLD_ROUTES") else {"routesEnabled":active,"routes":[]}
     print(json.dumps({"gateway":{"origin":os.environ["OLD_ORIGIN"], **routes}}))
 elif args[0] == "upgrade":
+    files = [Path(args[i + 1]) for i, arg in enumerate(args) if arg == "-f"]
+    icons = [f for f in files if f.name == "icon.json"]
+    if "CHECK_ICON" in os.environ and "--install" in args:
+        assert len(icons) == 1
+        assert json.loads(icons[0].read_text()) == {
+            "gateway": {"icon": None, "iconPng": os.environ["CHECK_ICON"]}
+        }
+    else:
+        assert not icons
     if os.getenv("CHECK_DIGEST") and "--install" in args:
-        values, overrides = [args[i + 1] for i, arg in enumerate(args) if arg == "-f"]
+        values, overrides = files[0], files[-1]
         with open(overrides) as source:
             image = json.load(source)["components"]["web"]["image"]
         assert image == {"digest": os.environ["CHECK_DIGEST"], "repository": "ghcr.io/lab/app/web"}
@@ -216,6 +227,66 @@ else:
         self.assertNotIn("-f", opened)
         self.assertIn("gateway.routesEnabled=true", opened)
         self.assertIn("gateway.policyConfigured=true", opened)
+
+    def test_optional_icon_resolves_next_to_values_and_only_on_registration(self):
+        icon = self.values.with_name("platform-icon.png")
+        icon.write_bytes(base64.b64decode(ICON))
+        closed, opened = self.invoke(CHECK_ICON=ICON)
+        self.assertNotIn(ICON, self.trace.read_text() + self.error)
+        self.assertNotIn("-f", opened)
+        self.assertFalse(
+            Path(next(v for v in closed if v.endswith("icon.json"))).exists()
+        )
+        self.values.write_text("gateway: {icon: null}")
+        self.invoke("register", CHECK_ICON=ICON)
+        self.values.write_text('gateway: {icon: ""}')
+        self.invoke("register", CHECK_ICON="")
+        self.values.write_text(f"gateway: {{iconPng: {ICON}}}")
+        self.invoke("register")
+        self.values.write_text('gateway: {iconPng: ""}')
+        self.invoke("register")
+
+    def test_icon_override_relative_to_values_and_unsafe_files_fail_closed(self):
+        override = self.log.parent / "override.yaml"
+        override.write_text("gateway: {icon: ./assets/logo.2.png}")
+        args = ("register", "--overrides", str(override))
+        self.assertFalse(self.invoke(*args, success=False))
+        folder = self.values.parent / "assets"
+        folder.mkdir()
+        path = folder / "logo.2.png"
+        path.write_bytes(base64.b64decode(ICON))
+        self.invoke(*args, CHECK_ICON=ICON)
+        for content in (b"", b"<svg/>", b"x" * 32769):
+            path.write_bytes(content)
+            self.assertFalse(self.invoke(*args, success=False))
+            self.assertFalse(self.helm_calls("list"))
+        path.unlink()
+        outside = self.log.parent / "logo.2.png"
+        outside.write_bytes(base64.b64decode(ICON))
+        path.symlink_to(outside)
+        self.assertFalse(self.invoke(*args, success=False))
+        path.unlink()
+        folder.rmdir()
+        folder.symlink_to(self.log.parent, target_is_directory=True)
+        self.assertFalse(self.invoke(*args, success=False))
+
+    def test_explicit_icon_is_required_and_excludes_legacy_input(self):
+        for fields in (
+            {"icon": "./platform-icon.png"},
+            {"icon": "./platform-icon.png", "iconPng": ICON},
+            {"icon": "", "iconPng": ""},
+            {"icon": True},
+            {"icon": "https://example.org/logo.png"},
+            {"icon": "/logo.png"},
+            {"icon": "./../logo.png"},
+            {"icon": "logo.png?ref=main"},
+            {"icon": "x" * 252 + ".png"},
+        ):
+            with self.subTest(fields=fields):
+                self.values.write_text(json.dumps({"gateway": fields}))
+                self.assertFalse(self.invoke("register", success=False))
+                self.assertIn("gateway.icon", self.error)
+                self.assertFalse(self.helm_calls("list"))
 
     def test_arguments_select_application_values_overrides_and_mode(self):
         alternate = self.values.parent / "alternate.yaml"
@@ -635,6 +706,18 @@ if args[:2] == ["api", "repos/lab/app/actions/workflows/publish-images.yml/runs?
     fields = args[args.index("--jq") + 1]
     assert all(key in fields for key in (".workflow_runs", ".run_attempt", ".head_sha", ".id", ".html_url"))
     print(json.dumps([{"databaseId":12, "attempt":1, "headSha":sha, "url":"sample"}]))
+elif args[:2] == ["api", "repos/lab/app/contents/" + os.getenv("ICON_PATH", "platform-icon.png") + "?ref=" + sha]:
+    import base64
+    assert "--include" in args
+    status = os.getenv("ICON_STATUS", "404")
+    if status == "offline":
+        sys.exit(1)
+    print("HTTP/2 " + status + "\\r\\nContent-Type: application/json\\r\\n\\r\\n", end="")
+    if status != "200":
+        sys.exit(1)
+    data = os.environ["CHECK_ICON"]
+    print(json.dumps({"type":"file", "encoding":"base64", "size":len(base64.b64decode(data)),
+        "path":os.getenv("ICON_PATH", "platform-icon.png"), "content":data[:40] + "\\n" + data[40:]}))
 elif args[:3] == ["run", "download", "12"]:
     if os.getenv("ACTIVATE_DURING_DOWNLOAD"):
         Path(os.environ["LOG"] + ".active").touch()
@@ -651,6 +734,35 @@ else:
     sys.exit(2)
 """)
         gh.chmod(0o755)
+
+    def test_release_icon_uses_the_values_commit_and_only_implicit_404_is_optional(
+        self,
+    ):
+        self.mock_release()
+        args = ("--latest-release", "lab/app")
+        declaration = "components: {web: {}}\ngateway: {icon: ./assets/mark.png}"
+        self.invoke(*args, ICON_STATUS="200", CHECK_ICON=ICON)
+        self.invoke(
+            *args,
+            DECLARATION=declaration,
+            ICON_PATH="assets/mark.png",
+            ICON_STATUS="200",
+            CHECK_ICON=ICON,
+        )
+        self.invoke(*args, ICON_STATUS="404")
+        self.assertFalse(
+            self.invoke(
+                *args,
+                success=False,
+                DECLARATION=declaration,
+                ICON_PATH="assets/mark.png",
+                ICON_STATUS="404",
+            )
+        )
+        for status in ("403", "500", "offline"):
+            self.assertFalse(self.invoke(*args, success=False, ICON_STATUS=status))
+            self.assertFalse(self.helm_calls("list"))
+            self.assertIn("gateway.icon", self.error)
 
     def test_latest_release_checks_exact_components_before_applying_images(self):
         self.mock_release()

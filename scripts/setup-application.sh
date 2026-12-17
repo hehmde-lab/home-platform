@@ -162,11 +162,11 @@ select_publication() {
 download_release() {
   local run sha attempt url
   read -r run sha attempt url <<<"$publication"
+  icon_commit=$sha
   release_gh run download "$run" --repo "$release_repo" --name release-manifest --dir "$tmp/manifest"
   release_check manifest "$release_repo" "$sha" "$run" "$attempt" "$tmp/overrides.json" <"$tmp/manifest/release.json"
   values=$tmp/values.yaml
   release_gh api "repos/$release_repo/contents/platform-values.yaml?ref=$sha" -H 'Accept: application/vnd.github.raw+json' >"$values"
-  unset release_token
   [[ -s $values ]] || fail "Missing application values"
   echo "Selected successful release: $url"
 }
@@ -174,6 +174,7 @@ download_release() {
 prepare_inputs() {
   local entered_values
   if [[ -n $release_repo ]]; then
+    icon_values=$values
     download_release
   else
     values=${values:-$SCRIPT_DIR/../../$app/platform-values.yaml}
@@ -182,6 +183,7 @@ prepare_inputs() {
       read -r -p "Application values file [$values]: " entered_values
       values=${entered_values:-$values}
     fi
+    icon_values=$values
   fi
   [[ -f $values && -r $values ]] || fail "Missing application values file: $values"
   inputs=(-f "$values")
@@ -205,8 +207,31 @@ check_chart_defaults() {
 {{- if or (not (kindIs "slice" $g.routes)) (not .Values.componentDefaults.service.port) }}
 {{- fail "Expected gateway.routes to be a list" }}
 {{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: capabilities }
+data:
+  setting: {{ dict "icon" $g.icon | toJson | b64enc | quote }}
 TEMPLATE
-  helm template capabilities "$check" >/dev/null || fail "Select an application chart with managed gateway and component route support"
+  helm template capabilities "$check" >"$tmp/capabilities.yaml" || fail "Select an application chart with managed gateway and component route support"
+}
+
+prepare_icon() {
+  local requirement path status
+  if [[ -f $tmp/icon-source ]]; then
+    read -r requirement path <"$tmp/icon-source"
+    if [[ -n $icon_values ]]; then
+      release_check local-icon "$icon_values" "$path" "$requirement" "$tmp/icon.json"
+    elif release_gh api "repos/$release_repo/contents/$path?ref=$icon_commit" --include >"$tmp/icon-response" 2>"$tmp/icon-error"; then
+      release_check github-icon "$path" "$tmp/icon.json" <"$tmp/icon-response"
+    else
+      # Only a confirmed missing implicit default is optional.
+      IFS= read -r status <"$tmp/icon-response" || status=
+      [[ $requirement == optional && $status =~ ^HTTP/[^[:space:]]+[[:space:]]404([[:space:]]|$) ]] ||
+        fail "Cannot read gateway.icon $path at $icon_commit in $release_repo"
+    fi
+  fi
+  if [[ -f $tmp/icon.json ]]; then inputs+=(-f "$tmp/icon.json"); fi
 }
 
 inspect_inputs() {
@@ -218,12 +243,17 @@ kind: ConfigMap
 metadata:
   name: preflight
 data:
-  setting: {{ dict "registry" .Values.registryPullSecret "components" (keys .Values.components) | toJson | b64enc | quote }}
+  setting: {{ dict "registry" .Values.registryPullSecret "components" (keys .Values.components) "icon" .Values.gateway.icon "iconPng" .Values.gateway.iconPng | toJson | b64enc | quote }}
 TEMPLATE
   # Check the declared components before generated image overrides can add any.
   local manifest=
   if [[ -n $release_repo ]]; then manifest=$tmp/manifest/release.json; fi
-  registry_secret=$(helm template preflight "$check" "${inputs[@]}" | release_check settings "$manifest")
+  # Mask the packaged default only for inspection so an explicit default path
+  # remains distinguishable from an optional icon that the app never declared.
+  printf 'gateway: {icon: null}\n' >"$tmp/implicit-icon.yaml"
+  registry_secret=$(helm template preflight "$check" -f "$tmp/implicit-icon.yaml" "${inputs[@]}" | release_check settings "$manifest" "$tmp")
+  prepare_icon
+  unset release_token
   if [[ -n $release_repo ]]; then inputs+=(-f "$tmp/overrides.json"); fi
 }
 

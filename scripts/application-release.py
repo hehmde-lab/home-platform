@@ -1,8 +1,12 @@
 """Validate kubectl, Helm and GitHub release data for setup-application.sh."""
 
 import base64
+from contextlib import ExitStack
 import json
+import os
+from pathlib import Path
 import re
+import stat
 import sys
 
 DNS_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
@@ -147,11 +151,14 @@ def image_overrides(release, repo, sha, run, attempt):
     return {"components": overrides}
 
 
-def registry_secret(rendered, manifest):
+def preflight_settings(rendered):
     match = re.search(r'^  setting: "([A-Za-z0-9+/=]+)"$', rendered, re.M)
     if not match:
         raise ValueError("Cannot inspect application settings")
-    settings = json.loads(base64.b64decode(match.group(1), validate=True))
+    return json.loads(base64.b64decode(match.group(1), validate=True))
+
+
+def registry_secret(settings, manifest):
     if manifest:
         with open(manifest) as source:
             release = json.load(source)
@@ -172,6 +179,111 @@ def registry_secret(rendered, manifest):
     return name
 
 
+def write_icon(output, data):
+    if data is not None:
+        if not 0 < len(data) <= 32768:
+            raise ValueError("gateway.icon must be a nonempty file of at most 32 KiB")
+        if (
+            not data.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+            or b"IDAT" not in data
+            or not data.endswith(b"\x00\x00\x00\x00IEND\xaeB\x60\x82")
+        ):
+            raise ValueError("gateway.icon must be a PNG")
+        for offset in (16, 20):
+            if not 1 <= int.from_bytes(data[offset : offset + 4], "big") <= 256:
+                raise ValueError("gateway.icon dimensions must be 1 to 256 pixels")
+    encoded = base64.b64encode(data or b"").decode("ascii")
+    output.write_text(json.dumps({"gateway": {"icon": None, "iconPng": encoded}}))
+
+
+def select_icon(settings, tmp):
+    path = settings.get("icon")
+    if settings.get("iconPng") is not None:
+        if path is not None:
+            raise ValueError("Choose only one of gateway.icon and gateway.iconPng")
+        return
+    default = preflight_settings((tmp / "capabilities.yaml").read_text()).get("icon")
+    if default is None:
+        if path is not None:
+            raise ValueError("Select an application chart with gateway.icon support")
+        return
+    required = path is not None
+    if path == "":
+        write_icon(tmp / "icon.json", None)
+        return
+    if not required:
+        path = default
+    if (
+        not isinstance(path, str)
+        or len(path) > 255
+        or not re.fullmatch(
+            r"(?:\./)?(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\.png",
+            path,
+        )
+    ):
+        raise ValueError("Expected gateway.icon to be a relative PNG path")
+    mode = "required" if required else "optional"
+    (tmp / "icon-source").write_text(f"{mode} {path.removeprefix('./')}\n")
+
+
+def read_local_icon(directory, path):
+    if os.name == "nt":
+        target = directory
+        for part in path.split("/"):
+            target /= part
+            if target.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                raise ValueError("gateway.icon cannot follow links")
+        if not target.is_file():
+            raise ValueError("gateway.icon must be a regular file")
+        with target.open("rb") as source:
+            return source.read(32769)
+    # On the managed host, do not follow even an intermediate symlink. Keep
+    # each directory pinned while opening its child, including on rename.
+    with ExitStack() as stack:
+        parent = os.open(directory, os.O_DIRECTORY)
+        stack.callback(os.close, parent)
+        *folders, filename = path.split("/")
+        for folder in folders:
+            parent = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+            stack.callback(os.close, parent)
+        fd = os.open(filename, os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        stack.callback(os.close, fd)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("gateway.icon must be a regular file")
+        return os.read(fd, 32769)
+
+
+def local_icon(values, path, mode, output):
+    try:
+        data = read_local_icon(Path(values).parent, path)
+    except FileNotFoundError:
+        if mode == "optional":
+            return
+        raise ValueError(f"Missing gateway.icon file: {path}") from None
+    except OSError:
+        raise ValueError(f"Cannot safely read gateway.icon file: {path}") from None
+    write_icon(Path(output), data)
+
+
+def github_icon(path, output):
+    # gh api --include emits an HTTP status line and headers before the JSON.
+    headers, separator, body = sys.stdin.read().replace("\r\n", "\n").partition("\n\n")
+    if not separator or not re.match(r"HTTP/\S+ 200(?:\s|$)", headers):
+        raise ValueError("Invalid GitHub response for gateway.icon")
+    record = json.loads(body)
+    if (
+        not isinstance(record, dict)
+        or record.get("type") != "file"
+        or record.get("path") != path
+        or record.get("encoding") != "base64"
+    ):
+        raise ValueError("Expected a PNG file for gateway.icon")
+    data = base64.b64decode(record["content"].replace("\n", ""), validate=True)
+    if len(data) != record["size"]:
+        raise ValueError("Incomplete GitHub file for gateway.icon")
+    write_icon(Path(output), data)
+
+
 def main():
     command, *args = sys.argv[1:]
     sys.stdout.reconfigure(newline="\n")
@@ -179,7 +291,16 @@ def main():
         print(chart_identity(sys.stdin.read(), *args))
         return
     if command == "settings":
-        print(registry_secret(sys.stdin.read(), *args))
+        manifest, tmp = args
+        settings = preflight_settings(sys.stdin.read())
+        print(registry_secret(settings, manifest))
+        select_icon(settings, Path(tmp))
+        return
+    if command == "local-icon":
+        local_icon(*args)
+        return
+    if command == "github-icon":
+        github_icon(*args)
         return
     data = json.load(sys.stdin)
     if command == "portal":

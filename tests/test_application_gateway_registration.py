@@ -226,7 +226,11 @@ class RegistrationTest(unittest.TestCase):
         )
 
     def test_omitted_icon_and_explicit_dashboard_removal(self):
-        for flags in ((), ("--set-string", "gateway.iconPng=")):
+        for flags in (
+            (),
+            ("--set-string", "gateway.iconPng="),
+            ("--set-string", "gateway.icon="),
+        ):
             docs = self.render_paths(
                 {"web": {}}, [{"component": "web", "type": "ui"}], *flags
             )
@@ -238,6 +242,33 @@ class RegistrationTest(unittest.TestCase):
             self.assertNotIn(("Ingress", "platform-app-icon"), docs)
             self.assertNotIn("binaryData", docs["ConfigMap", "platform-api-errors"])
             self.assertNotIn("app-icon", str(docs))
+
+    def test_file_icon_contract_for_direct_helm(self):
+        default = yaml.safe_load((CHART / "values.yaml").read_text())["gateway"]["icon"]
+        self.assertEqual(default, "./platform-icon.png")
+        for path in (default, None):
+            result = self.render(
+                "--set-json",
+                "gateway.icon=" + json.dumps(path),
+                "--set-string",
+                "gateway.iconPng=" + png_icon(),
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("/example/.well-known/app-icon.png", result.stdout)
+
+        for settings, message in [
+            ({"icon": "assets/brand.png"}, "setup-application.sh"),
+            ({"icon": False}, "gateway.icon must be"),
+            ({"icon": "", "iconPng": png_icon()}, "cannot combine"),
+            ({"icon": "brand.png", "iconPng": ""}, "cannot combine"),
+        ]:
+            with self.subTest(message=message):
+                flags = []
+                for name, value in settings.items():
+                    flags.extend(["--set-json", f"gateway.{name}={json.dumps(value)}"])
+                result = self.render(*flags)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
 
     def test_offline_app_render_validates_icon_without_publishing_it(self):
         for icon in (png_icon(), "not-png"):

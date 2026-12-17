@@ -4,6 +4,15 @@
 
 {{- define "application.validateIcon" -}}
 {{- $icon := .Values.gateway.iconPng -}}
+{{- $path := .Values.gateway.icon -}}
+{{/* Helm merges defaults before rendering. Only setup can detect an explicit default path. */}}
+{{- if not (kindIs "invalid" $path) -}}
+{{- if not (kindIs "string" $path) }}{{ fail "gateway.icon must be a relative PNG path or an empty string" }}{{ end -}}
+{{- if ne $path "./platform-icon.png" -}}
+{{- if not (kindIs "invalid" $icon) }}{{ fail "cannot combine gateway.icon and gateway.iconPng" }}{{ end -}}
+{{- if $path }}{{ fail "resolve gateway.icon with scripts/setup-application.sh or pass only gateway.iconPng to Helm" }}{{ end -}}
+{{- end -}}
+{{- end -}}
 {{- if not (kindIs "invalid" $icon) -}}
 {{- if not (kindIs "string" $icon) }}{{ fail "gateway.iconPng must be a base64 PNG string" }}{{ end -}}
 {{- if $icon -}}

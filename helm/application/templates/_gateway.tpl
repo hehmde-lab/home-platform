@@ -74,7 +74,7 @@ entries:
       name: {{ $app | title | quote }}
       {{- if .Values.gateway.iconPng }}
       icon: {{ print $origin (include "application.iconPath" .) | quote }}
-      {{- else if kindIs "string" .Values.gateway.iconPng }}
+      {{- else if or (kindIs "string" .Values.gateway.iconPng) (eq .Values.gateway.icon "") }}
       meta_icon: ""
       {{- end }}
       {{- if eq $launch.type "api" }}

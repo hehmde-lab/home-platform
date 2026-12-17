@@ -35,11 +35,17 @@ List each public-facing component path under `gateway.routes`, for example `{ pa
 
 ### Shared application icon
 
-Set `gateway.iconPng` in the application's `platform-values.yaml` to the standard base64 encoding of a PNG, on one line without a data URL prefix. Use a small square image such as 96 × 96 pixels. The maximum size is 256 × 256 pixels and 32 KiB after decoding. Remove private metadata before encoding. Anyone who can reach the gateway can retrieve the image without signing in.
+Place `platform-icon.png` beside `platform-values.yaml`. Leave `gateway.icon` out of the application values to use this optional default. A missing default file keeps an application without an icon deployable. Use a small square PNG such as 96 × 96 pixels, at most 256 × 256 pixels and 32 KiB. Remove private metadata. Anyone who can reach the gateway can retrieve the image without signing in.
+
+`scripts/setup-application.sh` resolves the icon during registration or deployment. A local path is relative to the primary values file, even if the setting comes from an override. For GitHub values, setup reads the icon from the same repository and commit as the values file. Activation reuses the registered image bytes.
+
+To require a file, set `gateway.icon` explicitly, for example `./assets/reports.png`. Even an explicit `./platform-icon.png` must exist. Use at most 255 characters. Directory names and filename parts can contain ASCII letters, digits, hyphens and underscores. Use forward slashes between directories and a lowercase `.png` extension. Avoid symbolic links, absolute paths, parent directories and URLs.
 
 The chart registers the icon URL with Authentik and places its same-origin path in the `home-platform.hehmde.dev/app-icon-path` annotation on component Deployments for Atlas. With routes active, the gateway serves the image at the exact path `<base>/.well-known/app-icon.png`. For a base path of `/reports`, the URL path is `/reports/.well-known/app-icon.png`. The chart handles the icon for API-only applications too.
 
-To add or replace an icon, [register the application and activate its routes](https://github.com/hehmde-lab/home-platform/blob/main/docs/application-chart.md#deploy-a-protected-application) with the updated values. Schedule downtime for active routes. Keep `gateway.iconPng: ""` in the values to clear an existing dashboard icon and remove its route and annotation. Omitting the setting leaves the Authentik icon field unmanaged.
+To add or replace an icon, [register the application and activate its routes](https://github.com/hehmde-lab/home-platform/blob/main/docs/application-chart.md#deploy-a-protected-application) with the updated values and file. Schedule downtime for active routes. Set `gateway.icon: ""` to clear an existing dashboard icon and remove its route and annotation. Deleting the file alone leaves the Authentik icon field unmanaged.
+
+**Direct Helm and legacy values.** Helm cannot read files beside an external values file. It treats the default path as a placeholder and rejects other unresolved paths. To supply an icon directly, omit `gateway.icon` and set `gateway.iconPng` to standard base64 on one line without a data URL prefix. An empty `gateway.iconPng` still clears the icon. Setup skips file discovery when this field is present and rejects explicit non-null values for both fields.
 
 Verify the image on both the dashboard and Atlas. Check that an anonymous GET returns the expected PNG with `Content-Type: image/png` and `X-Content-Type-Options: nosniff`. Confirm that a POST cannot retrieve the image and that adjacent paths still require the normal application permissions.
 

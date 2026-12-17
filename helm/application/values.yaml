@@ -49,7 +49,10 @@ platformBootstrap: { enabled: false }
 # Gateway registration and routing are separate operator-controlled stages.
 gateway:
   origin: ""
-  # Canonical base64 PNG, up to 32 KiB and 256x256. "" clears a dashboard icon.
+  # Setup looks beside platform-values.yaml. A missing implicit default is optional.
+  # Set a relative PNG path to require the file or "" to clear a dashboard icon.
+  icon: ./platform-icon.png
+  # Resolved icon for Helm and legacy deployments. Canonical base64, <=32 KiB and 256x256.
   iconPng: null
   # Optional applicationConfig keys populated from the shared portal.
   originConfigKey: ""
