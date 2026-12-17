@@ -23,7 +23,9 @@ The K3s version selects the bundled Traefik controller. `tailscaleOperator.versi
 
 Set a positive numeric [`USER`](https://docs.docker.com/reference/dockerfile/#user) in the final image stage, for example `USER 10001:10001` or `USER 101`. Make application files readable and scratch directories writable by that user. Test startup and any operations that write temporary files.
 
-The [application image workflow](../.github/workflows/publish-application-images.yml) pulls each Linux ARM64 candidate by digest and checks its configured user before recording the component for release. A missing, named or root user blocks promotion. Applications pinned to a previous workflow must update their pin to a reviewed commit containing this check. Inspect prebuilt and previously published images separately.
+The [application image workflow](../.github/workflows/publish-application-images.yml) builds each component on a native `ubuntu-24.04-arm` runner. Choose ARM64-compatible build tools and base images for every stage. The workflow retains intermediate layers per repository, component and UTC week. Compare the BuildKit cache export time on the first build of the week with a repeat build and a source-only change. Check that dependency layers report `CACHED` on the latter two builds.
+
+The workflow pulls each Linux ARM64 candidate by digest and checks its configured user before recording the component for release. A missing, named or root user blocks promotion. Applications pinned to a previous workflow must update their pin to a reviewed commit containing this check. Inspect prebuilt and previously published images separately.
 
 ## Build Atlas
 

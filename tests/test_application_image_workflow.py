@@ -119,6 +119,20 @@ class ApplicationImageWorkflowTest(unittest.TestCase):
                 if "uses" in step:
                     self.assertRegex(step["uses"], r"@[0-9a-f]{40}$")
 
+    def test_native_arm_build_reuses_intermediate_layers_within_the_week(self):
+        workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+        build = workflow["jobs"]["build"]
+        self.assertEqual(build["runs-on"], "ubuntu-24.04-arm")
+        steps = build["steps"]
+        for step in steps:
+            self.assertNotIn("docker/setup-qemu-action", step.get("uses", ""))
+        options = next(step for step in steps if step.get("id") == "build")["with"]
+        self.assertEqual(options["platforms"], "linux/arm64")
+        self.assertTrue(options["pull"])
+        scope = "scope=app-${{ github.repository_id }}-${{ matrix.name }}-${{ needs.prepare.outputs.cache_epoch }}"
+        self.assertEqual(options["cache-from"], f"type=gha,{scope}")
+        self.assertEqual(options["cache-to"], f"type=gha,mode=max,{scope}")
+
     def test_candidate_requires_numeric_non_root_user_before_promotion(self):
         workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
         steps = workflow["jobs"]["build"]["steps"]
