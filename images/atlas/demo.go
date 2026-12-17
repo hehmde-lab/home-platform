@@ -20,15 +20,15 @@ func example() graph {
 		g.Nodes = append(g.Nodes, n)
 	}
 	g.Edges = []edge{
-		{"entry", "proxy", "Route", "/", "Private ingress"},
-		{"proxy", "auth", "Route", "/", "Identity portal"},
-		{"proxy", "store", "Route", "/signed-media/gallery", "Signed media ingress"},
-		{"proxy", "store", "Policy", "TCP 9000", "Object storage ingress"},
-		{"proxy", "app/web", "Route", "/gallery", "Web ingress · Exact /gallery · Prefix /gallery/"},
-		{"proxy", "app/api", "Route", "/gallery/api", "API ingress"},
-		{"app/api", "db", "Policy", "TCP 5432", "Database ingress"},
-		{"auth", "db", "Policy", "TCP 5432", "Identity egress"},
-		{"app/api", "store", "Policy", "TCP 9000", "Object storage ingress"},
+		{From: "entry", To: "proxy", Kind: "Route", Label: "/", Evidence: "Private ingress"},
+		{From: "proxy", To: "auth", Kind: "Route", Label: "/", Evidence: "Identity portal"},
+		{From: "proxy", To: "store", Kind: "Route", Label: "/signed-media/gallery", Evidence: "Signed media ingress"},
+		{From: "proxy", To: "store", Kind: "Policy", Label: "TCP 9000", Evidence: "Object storage ingress"},
+		{From: "proxy", To: "app/web", Kind: "Route", Label: "/gallery", Evidence: "Web ingress · Exact /gallery · Prefix /gallery/", Authentik: true},
+		{From: "proxy", To: "app/api", Kind: "Route", Label: "/gallery/api", Evidence: "API ingress", Authentik: true},
+		{From: "app/api", To: "db", Kind: "Policy", Label: "TCP 5432", Evidence: "Database ingress"},
+		{From: "auth", To: "db", Kind: "Policy", Label: "TCP 5432", Evidence: "Identity egress"},
+		{From: "app/api", To: "store", Kind: "Policy", Label: "TCP 9000", Evidence: "Object storage ingress"},
 	}
 	return g
 }

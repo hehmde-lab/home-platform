@@ -420,7 +420,7 @@ input {
   gap: 9px;
   align-items: flex-start;
 }
-.appbox svg {
+.appbox > svg {
   margin-top: 1px;
   color: #4974c4;
 }
@@ -436,6 +436,10 @@ input {
   margin: 10px 0;
 }
 .appitems h3 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  overflow-wrap: anywhere;
   margin: 0 0 12px 4px;
   font-size: 15px;
   color: #233a65;
@@ -462,13 +466,40 @@ input {
 .node small,
 .item b,
 .item small,
-.appbox span {
+.appbox > span:first-of-type {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .appbox {
   white-space: nowrap;
+}
+.protection {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 15px;
+  font-weight: 650;
+  letter-spacing: 0;
+  white-space: nowrap;
+  color: #175448;
+  background: #d5f4e9;
+  margin-left: auto;
+}
+.protection svg {
+  width: 13px;
+  height: 13px;
+}
+.protection.unlocked {
+  color: #88420c;
+  background: #ffebd3;
+}
+button .protection {
+  margin-top: 4px;
 }
 .node i,
 .item i {

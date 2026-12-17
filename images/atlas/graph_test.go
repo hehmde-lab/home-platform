@@ -48,6 +48,55 @@ func TestRoutePairs(t *testing.T) {
 	}
 }
 
+func TestAuthentikRoutes(t *testing.T) {
+	const forward = "platform-platform-forward-auth@kubernetescrd"
+	const atlas = "platform-atlas-auth@kubernetescrd"
+	for _, tc := range []struct {
+		name, namespace, class, chain string
+		want                          bool
+	}{
+		{"application", "photos", "traefik", "clear, photos-platform-forward-auth@kubernetescrd ,rewrite", true},
+		{"atlas", "platform", "traefik", atlas, true},
+		{"missing", "photos", "traefik", "", false},
+		{"access check alone", "photos", "traefik", "photos-platform-app-access@kubernetescrd", false},
+		{"other namespace", "photos", "traefik", forward, false},
+		{"atlas outside platform", "photos", "traefik", atlas, false},
+		{"similar name", "platform", "traefik", "other-" + forward, false},
+		{"other controller", "platform", "tailscale", forward, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var inv inventory
+			for data, dst := range map[string]any{
+				`[{"metadata":{"name":"app"},"spec":{"template":{"metadata":{"labels":{"app":"viewer"}}}}}]`: &inv.deployments,
+				`[{"metadata":{"name":"web"},"spec":{"selector":{"app":"viewer"}}}]`:                         &inv.services,
+				`[{"metadata":{"name":"first","annotations":{}},"spec":{"defaultBackend":{"service":{"name":"web"}}}},
+				  {"metadata":{"name":"second"},"spec":{"ingressClassName":"traefik","rules":[{"http":{"paths":[{"path":"/other","backend":{"service":{"name":"web"}}}]}}]}}]`: &inv.ingresses,
+			} {
+				if err := json.Unmarshal([]byte(data), dst); err != nil {
+					t.Fatal(err)
+				}
+			}
+			inv.deployments[0].Namespace = tc.namespace
+			inv.services[0].Namespace = tc.namespace
+			for j := range inv.ingresses {
+				inv.ingresses[j].Namespace = tc.namespace
+			}
+			ing := &inv.ingresses[0]
+			ing.Spec.IngressClassName = &tc.class
+			ing.Annotations["traefik.ingress.kubernetes.io/router.middlewares"] = tc.chain
+			edges := inv.build().Edges
+			if len(edges) != 2 {
+				t.Fatal(edges)
+			}
+			for _, e := range edges {
+				if e.Authentik != (tc.want && e.Label == "Default") {
+					t.Fatalf("unexpected route protection: %+v", e)
+				}
+			}
+		})
+	}
+}
+
 func TestStoragePolicyPeers(t *testing.T) {
 	var inv inventory
 	const deployments = `[

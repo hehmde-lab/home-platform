@@ -27,7 +27,9 @@ In production the service uses the in-cluster service account through client-go.
 
 Atlas combines an exact base path and its trailing-slash prefix into one route when the same Ingress host rule sends both to the same Service and port. Select a resource to see both matches. A route and a NetworkPolicy between the same workloads have separate lines. Policies appear only when both selected Deployments are visible.
 
-A route or grant cannot prove traffic, effective reachability or application health. Replica counts come from Deployment status. The graph omits standalone Pods, StatefulSets, selectorless Services, wildcard peers, IP blocks and unresolved targets. A Tailscale ingress appears when the corresponding Ingress and its Traefik backend are visible. The identity portal and its policies can appear separately from the application's routes. Atlas does not inspect middleware definitions.
+The Authentik lock shows **Yes** when every visible Ingress route to an application references the platform’s Authentik middleware on Traefik. Atlas recognizes the namespace’s `platform-forward-auth` reference and the platform’s `atlas-auth` reference. **No** means one or more routes lack that reference. Select a component to check individual routes. Apps without resolved routes have no indicator. Atlas does not inspect middleware definitions or test sign-in. Other access controls may still apply.
+
+A route or grant cannot prove traffic, effective reachability or application health. Replica counts come from Deployment status. The graph omits standalone Pods, StatefulSets, selectorless Services, wildcard peers, IP blocks and unresolved targets. A Tailscale ingress appears when the corresponding Ingress and its Traefik backend are visible. The identity portal and its policies can appear separately from the application's routes.
 
 ## Deploy
 

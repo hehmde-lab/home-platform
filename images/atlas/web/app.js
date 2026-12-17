@@ -10,6 +10,8 @@ const icons = {
   plus: 'M5 12h14M12 5v14',
   close: 'M6 6l12 12M6 18 18 6',
   next: 'M9 6l6 6-6 6',
+  locked: 'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 15v2',
+  unlocked: 'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0M12 15v2',
 };
 const icon = (k) =>
   '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="' +
@@ -59,17 +61,28 @@ function logo(n) {
   const mark = n.Kind === 'Silo' ? marks.silo : n.Name === 'frontend' ? marks.web : marks.api;
   return `<svg class="logo" viewBox="0 0 40 40">${mark}</svg>`;
 }
+const isApp = (n) => ['Component', 'Deployment', 'Atlas'].includes(n.Kind);
+function protection(routes) {
+  if (!routes.length) return '';
+  const covered = routes.every((e) => e.Authentik);
+  const description = covered
+    ? 'All shown routes use Authentik'
+    : 'At least one shown route lacks Authentik';
+  return `<span class="protection ${covered ? 'locked' : 'unlocked'}" title="${description}">${icon(covered ? 'locked' : 'unlocked')}Authentik · ${covered ? 'Yes' : 'No'}</span>`;
+}
 function card(n, list = false, qualified = false) {
   const ready =
     n.Desired === null
       ? ''
       : `<i class="${!n.Desired ? 'idle' : n.Ready < n.Desired ? 'warning' : ''}" title="${n.Ready}/${n.Desired} ready"></i>`;
   const role = n.Kind === 'Ingress class' ? 'Ingress class' : n.Namespace;
-  return `<button class="${list ? 'item' : 'node'}" data-id="${escapeText(n.ID)}" title="${escapeText(n.ID)}">${logo(n)}<span><b>${escapeText(qualified ? fullName(n) : name(n))}</b><small>${escapeText(role)}</small></span>${ready}${list ? '<span class="push muted">' + related(n).length + '</span>' + icon('next') : ''}</button>`;
+  const badge = !n.App || qualified ? protection(n.routes) : '';
+  return `<button class="${list ? 'item' : 'node'}" data-id="${escapeText(n.ID)}" title="${escapeText(n.ID)}">${logo(n)}<span><b>${escapeText(qualified ? fullName(n) : name(n))}</b><small>${escapeText(role)}</small>${badge}</span>${ready}${list ? '<span class="push muted">' + related(n).length + '</span>' + icon('next') : ''}</button>`;
 }
 function groupNodes() {
   const byKey = new Map();
   for (const n of nodes) {
+    n.routes = isApp(n) ? edges.filter((e) => e.Kind === 'Route' && e.To === n.ID) : [];
     const key = n.App ? [n.Namespace, n.Instance, n.App].join('/') : '@' + n.ID;
     if (!byKey.has(key))
       byKey.set(key, { app: n.App, instance: n.Instance, ns: n.Namespace, members: [] });
@@ -79,7 +92,8 @@ function groupNodes() {
 }
 function heading(g) {
   const duplicate = groups.some((other) => other !== g && other.app === g.app);
-  return escapeText(capitalize(g.app) + (duplicate ? ' · ' + g.ns + '/' + g.instance : ''));
+  const label = capitalize(g.app) + (duplicate ? ' · ' + g.ns + '/' + g.instance : '');
+  return `<span title="${escapeText(label)}">${escapeText(label)}</span>${protection(g.members.flatMap((n) => n.routes))}`;
 }
 function column(g) {
   const kind = g.members[0].Kind;
@@ -238,7 +252,7 @@ function render() {
       last = g.members.at(-1);
     const box = document.createElement('div');
     box.className = 'appbox' + (members.length ? '' : ' dim');
-    box.innerHTML = icon('map') + '<span>' + heading(g) + '</span>';
+    box.innerHTML = icon('map') + heading(g);
     position(box, first.x - 125, first.y - 96, last.x - first.x + 250, last.y - first.y + 158);
     world.append(box);
   }
@@ -348,7 +362,8 @@ function details(id) {
   const rows = related(n).map((e) => {
     const target = e.From === id ? e.To : e.From;
     const other = nodes.find((item) => item.ID === target);
-    return `<button class="link" data-id="${escapeText(target)}">${target === e.To ? 'To' : 'From'} ${escapeText(fullName(other))}<small>${e.Kind} · ${escapeText(e.Label)}</small><small>${escapeText(e.Evidence)}</small></button>`;
+    const badge = e.Kind === 'Route' && isApp(target === e.To ? other : n) ? protection([e]) : '';
+    return `<button class="link" data-id="${escapeText(target)}">${target === e.To ? 'To' : 'From'} ${escapeText(fullName(other))}<small>${e.Kind} · ${escapeText(e.Label)}</small>${badge}<small>${escapeText(e.Evidence)}</small></button>`;
   });
   const health = n.Desired === null ? '' : `<p>${n.Ready} of ${n.Desired} replicas ready</p>`;
   panel(
@@ -369,7 +384,7 @@ document.addEventListener('click', (e) => {
 $('about').onclick = () =>
   panel(
     'About Atlas',
-    '<p>Each shaded area groups workloads from one application release. Select a resource to inspect its replica count and connections.</p><p>Routes follow Ingress rules through Services. Policy arrows show individual NetworkPolicy grants. Neither confirms live traffic or end-to-end access.</p><p>Green indicates ready replicas, amber indicates a shortfall and gray indicates a scaled-down workload.</p>',
+    '<p>Each shaded area groups workloads from one application release. Select a resource to inspect its replica count and connections.</p><p>Authentik shows Yes when every visible route to the app names the platform’s Authentik middleware. No means at least one route lacks that reference. Other access controls may still apply.</p><p>Routes follow Ingress rules through Services. Policy arrows show individual NetworkPolicy grants. Neither confirms live traffic or end-to-end access.</p><p>Green indicates ready replicas, amber indicates a shortfall and gray indicates a scaled-down workload.</p>',
   );
 function search() {
   panel(
@@ -431,6 +446,8 @@ async function refresh() {
     if ($('panel').open && inspected) {
       if (nodes.some((n) => n.ID === inspected)) details(inspected);
       else $('panel').close();
+    } else if ($('panel').open && $('query')) {
+      $('query').oninput();
     }
     if (changed || !nodes.length) fit();
     else transform();
