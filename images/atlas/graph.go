@@ -79,6 +79,42 @@ func peerMatches(d apps.Deployment, local string, p netv1.NetworkPolicyPeer) boo
 	return d.Namespace == local && matches(d, *p.PodSelector)
 }
 
+// Pair only the base URL and its subtree within one Ingress host rule.
+// The Service name and port must both agree, even for a shared Deployment.
+func visitPaths(paths []netv1.HTTPIngressPath, visit func(netv1.IngressBackend, string, string)) {
+	type key struct {
+		path string
+		svc  netv1.IngressServiceBackend
+	}
+	prefixes := map[key]bool{}
+	for _, p := range paths {
+		if p.Backend.Service != nil && p.PathType != nil && *p.PathType == netv1.PathTypePrefix {
+			prefixes[key{p.Path, *p.Backend.Service}] = true
+		}
+	}
+	for _, p := range paths {
+		if p.Backend.Service == nil {
+			continue
+		}
+		detail := ""
+		if p.PathType != nil {
+			detail = string(*p.PathType) + " " + p.Path
+			if *p.PathType == netv1.PathTypePrefix {
+				continue
+			}
+			subtree := key{p.Path + "/", *p.Backend.Service}
+			if *p.PathType == netv1.PathTypeExact && !strings.HasSuffix(p.Path, "/") && prefixes[subtree] {
+				detail += " · Prefix " + subtree.path
+				delete(prefixes, subtree)
+			}
+		}
+		visit(p.Backend, p.Path, detail)
+	}
+	for k := range prefixes {
+		visit(netv1.IngressBackend{Service: &k.svc}, k.path, "Prefix "+k.path)
+	}
+}
+
 func (i inventory) build() graph {
 	nodes := map[string]node{}
 	edges := map[edge]bool{}
@@ -118,7 +154,9 @@ func (i inventory) build() graph {
 				source = candidates[0]
 			}
 		}
-		route := func(b netv1.IngressBackend, path string) {
+		ingress := ing.Namespace + "/" + ing.Name
+		ruleName := ingress
+		route := func(b netv1.IngressBackend, path, detail string) {
 			if b.Service == nil {
 				return
 			}
@@ -130,20 +168,31 @@ func (i inventory) build() graph {
 			if _, ok := nodes[source]; !ok {
 				nodes[source] = node{ID: source, Name: class, Kind: "Ingress class"}
 			}
+			evidence := ruleName + " via " + svc
+			if port := b.Service.Port; port.Name != "" {
+				evidence += ":" + port.Name
+			} else if port.Number != 0 {
+				evidence += ":" + strconv.Itoa(int(port.Number))
+			}
+			if detail != "" {
+				evidence += " · " + detail
+			}
 			for _, to := range targets {
-				add(source, to, "Route", path, ing.Namespace+"/"+ing.Name+" via "+svc)
+				add(source, to, "Route", path, evidence)
 			}
 		}
 		if ing.Spec.DefaultBackend != nil {
-			route(*ing.Spec.DefaultBackend, "Default")
+			route(*ing.Spec.DefaultBackend, "Default", "")
 		}
-		for _, rule := range ing.Spec.Rules {
+		for index, rule := range ing.Spec.Rules {
 			if rule.HTTP == nil {
 				continue
 			}
-			for _, p := range rule.HTTP.Paths {
-				route(p.Backend, p.Path)
+			// Distinguish hosts without publishing their DNS names.
+			if len(ing.Spec.Rules) > 1 {
+				ruleName = ingress + " rule " + strconv.Itoa(index+1)
 			}
+			visitPaths(rule.HTTP.Paths, route)
 		}
 	}
 	for _, policy := range i.policies {

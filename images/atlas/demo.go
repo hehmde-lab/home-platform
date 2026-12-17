@@ -22,7 +22,9 @@ func example() graph {
 	g.Edges = []edge{
 		{"entry", "proxy", "Route", "/", "Private ingress"},
 		{"proxy", "auth", "Route", "/", "Identity portal"},
-		{"proxy", "app/web", "Route", "/gallery", "Web ingress"},
+		{"proxy", "store", "Route", "/signed-media/gallery", "Signed media ingress"},
+		{"proxy", "store", "Policy", "TCP 9000", "Object storage ingress"},
+		{"proxy", "app/web", "Route", "/gallery", "Web ingress · Exact /gallery · Prefix /gallery/"},
 		{"proxy", "app/api", "Route", "/gallery/api", "API ingress"},
 		{"app/api", "db", "Policy", "TCP 5432", "Database ingress"},
 		{"auth", "db", "Policy", "TCP 5432", "Identity egress"},

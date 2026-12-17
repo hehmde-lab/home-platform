@@ -22,6 +22,8 @@ const marks = {
   api: '<rect x="1" y="1" width="38" height="38" rx="11" fill="#527eef"/><path d="m13 14-6 6 6 6m14-12 6 6-6 6M23 10l-6 20" stroke="white" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
 };
 const mobile = matchMedia('(max-width:760px)');
+const laneWidth = 341;
+const laneHeight = 230;
 const colors = { Route: '#497de2', Policy: '#138775' };
 const escapeText = (value) =>
   String(value)
@@ -101,15 +103,15 @@ function layout() {
     ),
   );
   const extent = Math.max(1, ...sizes);
-  width = vertical ? extent + 24 : lanes.length * 341;
-  height = vertical ? lanes.length * 230 : extent + 30;
+  width = vertical ? extent + 24 : lanes.length * laneWidth;
+  height = vertical ? lanes.length * laneHeight : extent + 54;
   lanes.forEach((lane, i) => {
     let cursor = (extent - sizes[i]) / 2 + 13;
     for (const g of lane) {
       if (g.app && !vertical) cursor += 62;
       for (const n of g.members) {
-        n.x = vertical ? cursor + 139 : i * 341 + 170;
-        n.y = vertical ? i * 230 + 135 : cursor + 77;
+        n.x = vertical ? cursor + 139 : i * laneWidth + 170;
+        n.y = vertical ? i * laneHeight + 135 : cursor + 77;
         cursor += vertical ? 254 : 124;
       }
       cursor += 26;
@@ -120,7 +122,7 @@ function position(el, x, y, w, h) {
   Object.assign(el.style, { left: x + 'px', top: y + 'px' });
   if (w) Object.assign(el.style, { width: w + 'px', height: h + 'px' });
 }
-// Keep each rule in the resource inspector, even when links share a path.
+// Share the geometry, but keep both route and policy visible on a mixed link.
 function links() {
   const pairs = new Map();
   for (const edge of edges) {
@@ -128,10 +130,19 @@ function links() {
     if (!pairs.has(key)) pairs.set(key, []);
     pairs.get(key).push(edge);
   }
-  return [...pairs.values()].map((pair) => {
+  return [...pairs.values()].flatMap((pair) => {
     const selected = pair.filter((edge) => !filter || edge.Kind === filter);
     const rules = selected.length ? selected : pair;
-    return rules.length === 1 ? rules[0] : { ...rules[0], Label: rules.length + ' rules' };
+    const kinds = [...new Set(rules.map((edge) => edge.Kind))];
+    return kinds.map((kind, index) => {
+      const matches = rules.filter((edge) => edge.Kind === kind);
+      const labels = new Set(matches.map((edge) => edge.Label));
+      const label =
+        labels.size === 1
+          ? matches[0].Label
+          : labels.size + (kind === 'Route' ? ' paths' : ' port rules');
+      return { ...matches[0], Label: label, offset: kinds.length === 1 ? 0 : index ? 1 : -1 };
+    });
   });
 }
 function drawEdge(e) {
@@ -145,7 +156,28 @@ function drawEdge(e) {
     Y = b.y;
   const direction = Math.sign(vertical ? Y - y : X - x);
   let d, lx, ly;
-  if (!direction) {
+  // A direct gateway-to-storage connection skips the application lane.
+  // Keep it outside the cards, including when both endpoints are centered.
+  const skipsLane = vertical ? Math.abs(Y - y) > laneHeight : Math.abs(X - x) > laneWidth;
+  if (skipsLane && vertical) {
+    const gutter = width - 18;
+    const out = y + 72 * direction;
+    const into = Y - 112 * direction;
+    x += 66;
+    X += 66;
+    d = `M${x} ${y + 43 * direction}V${out}H${gutter}V${into}H${X}V${Y - 49 * direction}`;
+    lx = (gutter + X) / 2;
+    ly = into - 10;
+  } else if (skipsLane) {
+    const gutter = height - 24;
+    const out = x + 165 * direction;
+    const into = X - 165 * direction;
+    y += 23;
+    Y += 23;
+    d = `M${x + 106 * direction} ${y}H${out}V${gutter}H${into}V${Y}H${X - 112 * direction}`;
+    lx = (out + into) / 2;
+    ly = gutter - 11;
+  } else if (!direction) {
     if (vertical) {
       y += 43;
       Y += 43;
@@ -174,8 +206,12 @@ function drawEdge(e) {
     lx = mid;
     ly = (y + Y) / 2 - 11;
   }
-  const label = e.Label.length > 16 ? e.Label.slice(0, 15) + '…' : e.Label;
-  return `<g class="edge ${filter && e.Kind !== filter ? 'dim' : ''}"><path d="${d}" fill="none" stroke="${colors[e.Kind]}" stroke-width="2" marker-end="url(#${e.Kind})"/><text text-anchor="middle" x="${lx}" y="${ly}" fill="${colors[e.Kind]}">${escapeText(label)}</text></g>`;
+  const limit = skipsLane && !vertical ? 36 : 16;
+  const label = e.Label.length > limit ? e.Label.slice(0, limit - 1) + '…' : e.Label;
+  const delta = e.offset * 3;
+  const shift = skipsLane ? `${delta} ${delta}` : vertical ? `${delta} 0` : `0 ${delta}`;
+  if (e.offset > 0) ly += 23;
+  return `<g class="edge ${filter && e.Kind !== filter ? 'dim' : ''}"><path transform="translate(${shift})" d="${d}" fill="none" stroke="${colors[e.Kind]}" stroke-width="2" marker-end="url(#${e.Kind})"/><text text-anchor="middle" x="${lx}" y="${ly}" fill="${colors[e.Kind]}">${escapeText(label)}</text></g>`;
 }
 function render() {
   layout();

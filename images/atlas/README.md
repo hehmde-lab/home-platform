@@ -25,11 +25,15 @@ In production the service uses the in-cluster service account through client-go.
 | Ingress and Service | Follow the backend Service in the same namespace and match its selector against Deployment pod template labels. A class can represent a gateway without a visible Deployment. |
 | NetworkPolicy | Show explicit ingress or egress grants between selected pod templates. Match local peers and peers with an exact Kubernetes namespace name. |
 
-Each resource inspector shows the underlying rules, including multiple rules sharing one arrow. A route or grant cannot prove traffic, effective reachability or application health. Replica counts come from Deployment status. The graph omits standalone Pods, StatefulSets, selectorless Services, wildcard peers, IP blocks and unresolved targets. A Tailscale ingress appears when the corresponding Ingress and its Traefik backend are visible. The identity portal and its policies can appear separately from the application's routes. Atlas does not inspect middleware definitions.
+Atlas combines an exact base path and its trailing-slash prefix into one route when the same Ingress host rule sends both to the same Service and port. Select a resource to see both matches. A route and a NetworkPolicy between the same workloads have separate lines. Policies appear only when both selected Deployments are visible.
+
+A route or grant cannot prove traffic, effective reachability or application health. Replica counts come from Deployment status. The graph omits standalone Pods, StatefulSets, selectorless Services, wildcard peers, IP blocks and unresolved targets. A Tailscale ingress appears when the corresponding Ingress and its Traefik backend are visible. The identity portal and its policies can appear separately from the application's routes. Atlas does not inspect middleware definitions.
 
 ## Deploy
 
-Use the [platform chart instructions](../../docs/platform-chart.md#atlas). A pinned image activates Atlas by default. On a prepared gateway the same Helm upgrade can install Atlas and its protected route. Use `atlas.routing: disabled` for an internal deployment. Choose existing namespaces or explicitly grant cluster-wide discovery for future namespaces. The Helm chart sets `ATLAS_NAMESPACES` and supplies `ATLAS_ADMIN_UID` from the retained bootstrap identity. The service listens on port 8080. Only the non-sensitive `GET /healthz` endpoint skips the UID check.
+Use the [platform chart instructions](../../docs/platform-chart.md#atlas) to select the image and discovery scope. A list of existing namespaces restricts discovery. Cluster-wide discovery includes future namespaces. The chart sets `ATLAS_NAMESPACES` and supplies `ATLAS_ADMIN_UID` from the retained bootstrap identity.
+
+On a prepared gateway the same Helm upgrade can install Atlas and its protected route. Use `atlas.routing: disabled` for an internal deployment. The service listens on port 8080. Only the non-sensitive `GET /healthz` endpoint skips the UID check.
 
 Traefik must remove caller-supplied identity and copy the Authentik response UID on the isolated route. The UID header alone is not a credential. Never expose the Service directly. All applications sharing the hostname must be trusted because they share a browser origin. Atlas relies on a working outpost and the administrator being admitted by its provider. It does not provision another provider or occupy another application registration slot.
 
