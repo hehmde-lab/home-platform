@@ -11,7 +11,7 @@ http {
   # Match whole, case-sensitive names in Authentik's pipe-delimited groups.
   map $http_x_authentik_groups $app_member {
     default 0;
-    "~(^|[|]){{ . }}-users([|]|$)" 1;
+    "~(^|[|]){{ .app }}-users([|]|$)" 1;
   }
   # A separate listener prevents an error page from authorizing a request.
   server {
@@ -27,18 +27,34 @@ http {
     listen 8080;
     default_type application/json;
     add_header Cache-Control no-store always;
+    {{- with .iconPath }}
+    location = {{ . }} {
+      limit_except GET { deny all; }
+      alias /etc/nginx/app-icon.png;
+      default_type image/png;
+      add_header Cache-Control no-store always;
+      add_header X-Content-Type-Options nosniff always;
+      add_header Content-Security-Policy "default-src 'none'; sandbox" always;
+    }
+    {{- end }}
     location / { return 200 '{"error":"unauthorized"}'; }
   }
 }
 {{- end -}}
 {{- if .Values.gateway.routesEnabled }}
 {{- $app := default .Release.Name .Values.nameOverride }}
-{{- $config := include "application.accessConfig" $app }}
+{{- $iconPath := "" }}
+{{- if .Values.gateway.iconPng }}{{ $iconPath = include "application.iconPath" . }}{{ end }}
+{{- $config := include "application.accessConfig" (dict "app" $app "iconPath" $iconPath) }}
 apiVersion: v1
 kind: ConfigMap
 metadata: { name: platform-api-errors, namespace: {{ .Release.Namespace }} }
 data:
   nginx.conf: |-{{ $config | nindent 4 }}
+{{- with .Values.gateway.iconPng }}
+binaryData:
+  app-icon.png: {{ . | quote }}
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -49,7 +65,11 @@ spec:
   template:
     metadata:
       labels: { app: platform-api-errors }
-      annotations: { home-platform.hehmde.dev/access-sha256: {{ sha256sum $config | quote }} }
+      annotations:
+        home-platform.hehmde.dev/access-sha256: {{ sha256sum $config | quote }}
+        {{- with .Values.gateway.iconPng }}
+        home-platform.hehmde.dev/icon-sha256: {{ sha256sum . | quote }}
+        {{- end }}
     spec:
       automountServiceAccountToken: false
       containers:
@@ -57,7 +77,11 @@ spec:
           image: {{ .Values.gateway.apiErrorsImage | quote }}
           ports: [{ name: http, containerPort: 8080 }, { name: access, containerPort: 8081 }]
           readinessProbe: { tcpSocket: { port: access } }
-          volumeMounts: [{ name: config, mountPath: /etc/nginx/nginx.conf, subPath: nginx.conf, readOnly: true }]
+          volumeMounts:
+            - { name: config, mountPath: /etc/nginx/nginx.conf, subPath: nginx.conf, readOnly: true }
+            {{- if $iconPath }}
+            - { name: config, mountPath: /etc/nginx/app-icon.png, subPath: app-icon.png, readOnly: true }
+            {{- end }}
           securityContext:
             runAsNonRoot: true
             allowPrivilegeEscalation: false

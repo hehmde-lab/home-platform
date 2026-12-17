@@ -16,6 +16,8 @@ The [platform chart](platform-chart.md) defaults to storage and data services wi
 
 ### Request paths
 
+Applications can supply [one icon](../helm/application/README.md#shared-application-icon) for the Authentik dashboard and Atlas. An exact Traefik route serves the PNG from the application's gateway Nginx service without a login. The icon is visible to anyone with gateway access. This route only serves the static file and never proxies requests to a component or the authorization listener.
+
 When the shared gateway is enabled, Tailscale terminates HTTPS and sends requests to an isolated Traefik entrypoint. Traefik removes caller-supplied identity headers and checks the session with the shared Authentik provider. A second Traefik forward-auth check calls the application namespace’s existing Nginx service. Its access listener requires a valid UID and exact membership in the app’s users group before Traefik replaces the public route prefix with the component target path. Each release owns a unique base path that defaults to its slug. A change of address keeps the existing Authentik identity and requires a new registration with routes closed. The release can expose multiple UI and API prefixes while keeping other components internal. The application enforces access to its own data.
 
 For signed media, the app checks permissions and issues a short-lived URL. Traefik strips the external media prefix and forwards the request to Silo, preserving the host, method, body and query. Silo verifies the signature. Keep the bucket private.

@@ -18,6 +18,10 @@ kind: Deployment
 metadata:
   name: {{ printf "%s-%s" $root.Release.Name $name | quote }}
   namespace: {{ $root.Release.Namespace }}
+  {{- if and $root.Values.gateway.routesEnabled $root.Values.gateway.iconPng }}
+  annotations:
+    home-platform.hehmde.dev/app-icon-path: {{ include "application.iconPath" $root | quote }}
+  {{- end }}
   labels:
     app.kubernetes.io/name: {{ $app | quote }}
     app.kubernetes.io/instance: {{ $root.Release.Name | quote }}

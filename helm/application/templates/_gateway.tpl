@@ -56,6 +56,9 @@
 {{- if and (eq $launch.type "ui") (eq $launch.path "/") }}{{ $destination = print $destination "/" }}{{ end -}}
 version: 1
 # routes-sha256: {{ include "application.gatewayPaths" . | sha256sum }}
+{{- with .Values.gateway.iconPng }}
+# app-icon-sha256: {{ sha256sum . }}
+{{- end }}
 metadata:
   name: {{ printf "%s access" ($app | title) | quote }}
 entries:
@@ -69,6 +72,11 @@ entries:
     identifiers: { slug: {{ $app | quote }} }
     attrs:
       name: {{ $app | title | quote }}
+      {{- if .Values.gateway.iconPng }}
+      icon: {{ print $origin (include "application.iconPath" .) | quote }}
+      {{- else if kindIs "string" .Values.gateway.iconPng }}
+      meta_icon: ""
+      {{- end }}
       {{- if eq $launch.type "api" }}
       # Establish the outpost session before entering a non-redirecting API.
       meta_launch_url: {{ printf "%s/outpost.goauthentik.io/start?rd=%s" $origin ($destination | urlquery) | quote }}

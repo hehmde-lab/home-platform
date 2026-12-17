@@ -1,4 +1,5 @@
 {{- $gateway := .Values.gateway }}
+{{- include "application.validateIcon" . }}
 {{- if not (kindIs "bool" $gateway.routesEnabled) }}{{ fail "gateway.routesEnabled must be a boolean" }}{{ end }}
 {{- if not (kindIs "slice" $gateway.routes) }}{{ fail "gateway.routes must be a list" }}{{ end }}
 {{- if hasKey $gateway "media" }}{{ fail "use config.uses instead of gateway.media" }}{{ end }}
@@ -150,6 +151,37 @@ spec:
             pathType: {{ $match }}
             backend: { service: { name: {{ printf "%s-%s" $root.Release.Name $route.component | quote }}, port: { number: {{ $route.port }} } } }
           {{- end }}
+{{- end }}
+{{- if $gateway.iconPng }}
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata: { name: platform-app-icon, namespace: {{ .Release.Namespace }} }
+spec:
+  headers:
+    customRequestHeaders:
+      Cookie: ""
+      Authorization: ""
+      Proxy-Authorization: ""
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: platform-app-icon
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: web
+    traefik.ingress.kubernetes.io/router.priority: "9000"
+    traefik.ingress.kubernetes.io/router.middlewares: {{ printf "%s-platform-app-icon@kubernetescrd" .Release.Namespace | quote }}
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: {{ $domain | quote }}
+      http:
+        paths:
+          - path: {{ include "application.iconPath" . | quote }}
+            pathType: Exact
+            backend: { service: { name: platform-api-errors, port: { number: 8080 } } }
 {{- end }}
 {{- if $mediaPath }}
 ---

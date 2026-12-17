@@ -181,34 +181,146 @@ h1 {
   touch-action: none;
 }
 #world {
-  width: 1200px;
-  height: 548px;
+  width: 0;
+  height: 0;
   position: absolute;
   transform-origin: 0 0;
   left: 50%;
   top: 50%;
 }
+#world > h3 {
+  position: absolute;
+  margin: 5px 0 0 34px;
+  background: #f8f9fb;
+  padding: 0 3px;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 1.3px;
+  font-weight: 650;
+  color: #536687;
+}
 .node {
   position: absolute;
-  width: 204px;
-  height: 86px;
-  justify-content: flex-start;
-  text-align: left;
-  padding: 18px;
-  gap: 15px;
-  border-radius: 15px;
+  border-radius: 16px;
   box-shadow:
-    0 4px 10px #22395e08,
-    0 2px 3px #22395e08,
-    0 1px 1px #22395e05;
-  transition:
-    opacity 0.18s,
-    box-shadow 0.18s;
+    0 4px 12px #22395e0a,
+    0 2px 3px #22395e0a;
 }
-.node:hover {
+.tile,
+.member {
+  width: 100%;
+  border: 0;
+  justify-content: start;
+  text-align: left;
+}
+.tile {
+  padding: 16px;
+  gap: 13px;
+  border-radius: 16px;
+  height: 84px;
+}
+.tile > span,
+.member span,
+.item span:first-of-type {
+  min-width: 0;
+}
+.tile b,
+.tile small,
+.member span,
+.item b,
+.item small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tile > svg:not(.logo),
+.appitems h3 > svg {
+  color: #3866c0;
+  background: #eaf1ff;
+  padding: 8px;
+  border-radius: 11px;
+  width: 39px;
+  height: 39px;
+}
+.tile .toggle {
+  margin-left: auto;
+  color: #5f7091;
+}
+[aria-expanded='true'] .toggle,
+#infra[open] summary span:last-child {
+  transform: rotate(90deg);
+}
+.member {
+  height: 44px;
+  padding: 0 15px;
+  border-radius: 9px;
+  font-size: 13px;
+}
+.member svg {
+  margin-left: auto;
+  color: #697b98;
+}
+.member:hover {
+  background: #edf3ff;
+}
+.node:has([aria-expanded='true']) {
+  border-color: #acc5ed;
+}
+.node:has([aria-expanded='true']) .tile {
+  background: #edf3ff;
+  border-radius: 15px 15px 0 0;
+}
+#infra {
+  z-index: 1;
+  position: absolute;
+  bottom: 88px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(640px, 93%);
   background: white;
-  box-shadow: 0 5px 16px #23324918;
-  border-color: #aab8cf;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  box-shadow: 0 2px 6px #22395e0a;
+}
+#infra[open] {
+  box-shadow: 0 4px 32px #22395e1a;
+}
+#infra summary {
+  display: flex;
+  gap: 10px;
+  font-weight: 600;
+  align-items: center;
+  cursor: pointer;
+  padding: 12px 16px;
+  color: #3b4b68;
+}
+#infraCount {
+  margin-left: auto;
+  color: #627085;
+  font-size: 13px;
+}
+#infraItems {
+  overflow: auto;
+  max-height: 42dvh;
+  padding: 4px 12px;
+}
+#viewport:has(~ #infra:not([hidden])),
+#list:has(~ #infra:not([hidden])) {
+  bottom: 146px;
+}
+#list > h3 {
+  font-size: 15px;
+  margin: 14px 0 10px;
+}
+.appitems h3 .logo,
+.appitems h3 > svg {
+  width: 25px;
+  height: 25px;
+}
+.appitems h3 > svg {
+  padding: 4px;
+  border-radius: 6px;
+  background: white;
 }
 .logo {
   width: 39px;
@@ -406,26 +518,9 @@ input {
   }
 }
 
-.appbox {
-  position: absolute;
-  border: 1.5px solid #b7c9eb;
-  border-radius: 21px;
-  background: #eaf0fbe6;
-  color: #233a65;
-  padding: 16px 20px;
-  font-size: 15px;
-  font-weight: 650;
-  letter-spacing: -0.3px;
-  display: flex;
-  gap: 9px;
-  align-items: flex-start;
-}
-.appbox > svg {
-  margin-top: 1px;
-  color: #4974c4;
-}
 #world > svg {
-  position: relative;
+  position: absolute;
+  overflow: visible;
   pointer-events: none;
 }
 .appitems {
@@ -452,27 +547,6 @@ input {
   position: absolute;
   inset: 40% 10% auto;
   text-align: center;
-}
-.node {
-  width: 212px;
-  padding: 16px;
-  gap: 12px;
-}
-.node span,
-.item span:first-of-type {
-  min-width: 0;
-}
-.node b,
-.node small,
-.item b,
-.item small,
-.appbox > span:first-of-type {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.appbox {
-  white-space: nowrap;
 }
 .protection {
   display: inline-flex;
@@ -509,7 +583,7 @@ button .protection {
   height: 7px;
   flex: none;
 }
-.node i {
+.tile i {
   position: absolute;
   top: 12px;
   right: 12px;
@@ -530,14 +604,6 @@ p {
 .link {
   display: block;
 }
-#world {
-  width: 0;
-  height: 0;
-}
-#world > svg {
-  position: absolute;
-  overflow: visible;
-}
 .edge text {
   font-size: 12px;
 }
@@ -556,5 +622,64 @@ dialog {
   }
   header svg:first-child {
     max-width: 28px;
+  }
+}
+@media (max-width: 760px) {
+  #infra {
+    bottom: 120px;
+  }
+  #infraItems {
+    max-height: 38dvh;
+  }
+  #list:has(~ #infra:not([hidden])) {
+    bottom: 123px;
+  }
+  #list:not([hidden]) ~ #infra {
+    bottom: 70px;
+  }
+  #viewport:has(~ #infra:not([hidden])) {
+    bottom: 174px;
+  }
+  .tile {
+    height: 112px;
+    flex-direction: column;
+    justify-content: center;
+    text-align: center;
+    padding: 6px;
+    gap: 7px;
+  }
+  .tile > span:first-of-type {
+    max-width: 100%;
+  }
+  .tile > svg:not(.logo),
+  .tile .logo {
+    width: 34px;
+    height: 34px;
+  }
+  .tile .toggle {
+    position: absolute;
+    top: 9px;
+    left: 6px;
+  }
+  .tile b {
+    font-size: 15px;
+  }
+  .tile small {
+    font-size: 12px;
+  }
+  .member {
+    padding: 0 7px;
+    gap: 4px;
+  }
+  .member span {
+    font-size: 12px;
+  }
+  #world > h3 {
+    margin-left: 25px;
+    font-size: 11px;
+    letter-spacing: 0.55px;
+    background: #f8f9fb;
+    padding: 0 2px;
+    border-radius: 3px;
   }
 }

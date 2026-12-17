@@ -1,3 +1,5 @@
+import { capitalize, name, isApp, groupNodes, layout, connections } from './topology.js';
+
 const $ = (id) => document.getElementById(id);
 const icons = {
   server: 'M3 3h18v7H3zM3 14h18v7H3zM7 6.5h1M7 17.5h1',
@@ -24,8 +26,6 @@ const marks = {
   api: '<rect x="1" y="1" width="38" height="38" rx="11" fill="#527eef"/><path d="m13 14-6 6 6 6m14-12 6 6-6 6M23 10l-6 20" stroke="white" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
 };
 const mobile = matchMedia('(max-width:760px)');
-const laneWidth = 341;
-const laneHeight = 230;
 const colors = { Route: '#497de2', Policy: '#138775' };
 const escapeText = (value) =>
   String(value)
@@ -33,7 +33,6 @@ const escapeText = (value) =>
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;');
-const capitalize = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 let nodes = [],
   edges = [],
   groups = [],
@@ -44,13 +43,12 @@ let nodes = [],
   base = 1,
   width = 0,
   height = 0;
-const name = (n) =>
-  ['Deployment', 'Component', 'Ingress class'].includes(n.Kind) ? capitalize(n.Name) : n.Kind;
 const fullName = (n) => [capitalize(n.App), name(n)].filter(Boolean).join(' · ');
 const related = (n) => edges.filter((e) => e.From === n.ID || e.To === n.ID);
 function logo(n) {
   const key = n.Kind === 'Ingress class' ? n.Name : n.Kind;
   const file = new Map([
+    ['Atlas', 'mark'],
     ['Traefik', 'traefik'],
     ['Authentik', 'authentik'],
     ['Authentik worker', 'authentik'],
@@ -61,7 +59,6 @@ function logo(n) {
   const mark = n.Kind === 'Silo' ? marks.silo : n.Name === 'frontend' ? marks.web : marks.api;
   return `<svg class="logo" viewBox="0 0 40 40">${mark}</svg>`;
 }
-const isApp = (n) => ['Component', 'Deployment', 'Atlas'].includes(n.Kind);
 function protection(routes) {
   if (!routes.length) return '';
   const covered = routes.every((e) => e.Authentik);
@@ -70,165 +67,113 @@ function protection(routes) {
     : 'At least one shown route lacks Authentik';
   return `<span class="protection ${covered ? 'locked' : 'unlocked'}" title="${description}">${icon(covered ? 'locked' : 'unlocked')}Authentik · ${covered ? 'Yes' : 'No'}</span>`;
 }
-function card(n, list = false, qualified = false) {
-  const ready =
-    n.Desired === null
+const expanded = new Set();
+function groupLogo(g) {
+  const app = g.members.find((n) => n.IconPath);
+  if (app) return `<img class="logo" alt="" src="${escapeText(app.IconPath)}">`;
+  return g.app ? icon('map') : logo(g.members[0]);
+}
+function readiness(members) {
+  const workloads = members.filter((n) => n.Desired !== null);
+  if (!workloads.length) return '';
+  const status = workloads.some((n) => n.Ready < n.Desired)
+    ? 'warning'
+    : workloads.some((n) => n.Desired)
       ? ''
-      : `<i class="${!n.Desired ? 'idle' : n.Ready < n.Desired ? 'warning' : ''}" title="${n.Ready}/${n.Desired} ready"></i>`;
-  const role = n.Kind === 'Ingress class' ? 'Ingress class' : n.Namespace;
-  const badge = !n.App || qualified ? protection(n.routes) : '';
-  return `<button class="${list ? 'item' : 'node'}" data-id="${escapeText(n.ID)}" title="${escapeText(n.ID)}">${logo(n)}<span><b>${escapeText(qualified ? fullName(n) : name(n))}</b><small>${escapeText(role)}</small>${badge}</span>${ready}${list ? '<span class="push muted">' + related(n).length + '</span>' + icon('next') : ''}</button>`;
+      : 'idle';
+  const total = (key) => workloads.reduce((count, n) => count + n[key], 0);
+  return `<i class="${status}" title="${total('Ready')}/${total('Desired')} ready"></i>`;
 }
-function groupNodes() {
-  const byKey = new Map();
-  for (const n of nodes) {
-    n.routes = isApp(n) ? edges.filter((e) => e.Kind === 'Route' && e.To === n.ID) : [];
-    const key = n.App ? [n.Namespace, n.Instance, n.App].join('/') : '@' + n.ID;
-    if (!byKey.has(key))
-      byKey.set(key, { app: n.App, instance: n.Instance, ns: n.Namespace, members: [] });
-    byKey.get(key).members.push(n);
+function card(n, qualified = false) {
+  return `<button class="item" data-id="${escapeText(n.ID)}" title="${escapeText(n.ID)}">${logo(n)}<span><b>${escapeText(qualified ? fullName(n) : name(n))}</b><small>${escapeText(n.Namespace || n.Kind)}</small>${!n.App || qualified ? protection(n.routes) : ''}</span>${readiness([n])}<span class="push muted">${related(n).length}</span>${icon('next')}</button>`;
+}
+function mapCard(g, active) {
+  const n = g.members[0];
+  const open = expanded.has(g.key);
+  const role = {
+    'Ingress class': 'Ingress class',
+    Traefik: 'Gateway',
+    Authentik: 'Sign-in',
+    PostgreSQL: 'Database',
+    Silo: 'Object storage',
+  };
+  const label = escapeText(g.label);
+  const action = g.app
+    ? `data-expand="${escapeText(g.key)}" aria-expanded="${open}"`
+    : `data-id="${escapeText(n.ID)}"`;
+  const badge = protection(g.routes);
+  const tile = document.createElement('div');
+  tile.className = 'node' + (g.members.some(active) ? '' : ' dim');
+  Object.assign(tile.style, {
+    left: g.x - g.w / 2 + 'px',
+    top: g.y + 'px',
+    width: g.w + 'px',
+    height: g.h + 'px',
+  });
+  tile.innerHTML = `<button class="tile" ${action} title="${label}">${groupLogo(g)}<span><b>${label}</b>${badge || '<small>' + escapeText(role[g.kind] || n.Namespace) + '</small>'}</span>${readiness(g.members)}${g.app ? '<span class="toggle">' + icon('next') + '</span>' : ''}</button>`;
+  if (g.app && open) {
+    for (const m of g.members) {
+      tile.insertAdjacentHTML(
+        'beforeend',
+        `<button class="member" data-id="${escapeText(m.ID)}" title="${escapeText(m.ID)}">${readiness([m])}<span>${escapeText(name(m))}</span>${icon('next')}</button>`,
+      );
+    }
   }
-  return [...byKey.values()];
-}
-function heading(g) {
-  const duplicate = groups.some((other) => other !== g && other.app === g.app);
-  const label = capitalize(g.app) + (duplicate ? ' · ' + g.ns + '/' + g.instance : '');
-  return `<span title="${escapeText(label)}">${escapeText(label)}</span>${protection(g.members.flatMap((n) => n.routes))}`;
-}
-function column(g) {
-  const kind = g.members[0].Kind;
-  if (kind === 'Ingress class') return 0;
-  if (kind === 'Traefik') return 1;
-  if (['Silo', 'PostgreSQL'].includes(kind)) return 3;
-  return 2;
+  $('world').append(tile);
 }
 
-// Lay out entire releases together. On phones, use rows instead of columns.
-function layout() {
-  const vertical = mobile.matches;
-  const lanes = [0, 1, 2, 3]
-    .map((i) => groups.filter((g) => column(g) === i))
-    .filter((l) => l.length);
-  const sizes = lanes.map((l) =>
-    l.reduce(
-      (sum, g) =>
-        sum + g.members.length * (vertical ? 254 : 124) + (g.app && !vertical ? 62 : 0) + 26,
-      0,
-    ),
-  );
-  const extent = Math.max(1, ...sizes);
-  width = vertical ? extent + 24 : lanes.length * laneWidth;
-  height = vertical ? lanes.length * laneHeight : extent + 54;
-  lanes.forEach((lane, i) => {
-    let cursor = (extent - sizes[i]) / 2 + 13;
-    for (const g of lane) {
-      if (g.app && !vertical) cursor += 62;
-      for (const n of g.members) {
-        n.x = vertical ? cursor + 139 : i * laneWidth + 170;
-        n.y = vertical ? i * laneHeight + 135 : cursor + 77;
-        cursor += vertical ? 254 : 124;
-      }
-      cursor += 26;
-    }
-  });
-}
-function position(el, x, y, w, h) {
-  Object.assign(el.style, { left: x + 'px', top: y + 'px' });
-  if (w) Object.assign(el.style, { width: w + 'px', height: h + 'px' });
-}
-// Share the geometry, but keep both route and policy visible on a mixed link.
-function links() {
-  const pairs = new Map();
-  for (const edge of edges) {
-    const key = edge.From + '>' + edge.To;
-    if (!pairs.has(key)) pairs.set(key, []);
-    pairs.get(key).push(edge);
-  }
-  return [...pairs.values()].flatMap((pair) => {
-    const selected = pair.filter((edge) => !filter || edge.Kind === filter);
-    const rules = selected.length ? selected : pair;
-    const kinds = [...new Set(rules.map((edge) => edge.Kind))];
-    return kinds.map((kind, index) => {
-      const matches = rules.filter((edge) => edge.Kind === kind);
-      const labels = new Set(matches.map((edge) => edge.Label));
-      const label =
-        labels.size === 1
-          ? matches[0].Label
-          : labels.size + (kind === 'Route' ? ' paths' : ' port rules');
-      return { ...matches[0], Label: label, offset: kinds.length === 1 ? 0 : index ? 1 : -1 };
-    });
-  });
-}
-function drawEdge(e) {
-  const a = nodes.find((n) => n.ID === e.From),
-    b = nodes.find((n) => n.ID === e.To);
-  if (!a || !b) return '';
-  const vertical = mobile.matches;
-  let x = a.x,
-    y = a.y,
-    X = b.x,
-    Y = b.y;
-  const direction = Math.sign(vertical ? Y - y : X - x);
-  let d, lx, ly;
-  // A direct gateway-to-storage connection skips the application lane.
-  // Keep it outside the cards, including when both endpoints are centered.
-  const skipsLane = vertical ? Math.abs(Y - y) > laneHeight : Math.abs(X - x) > laneWidth;
-  if (skipsLane && vertical) {
-    const gutter = width - 18;
-    const out = y + 72 * direction;
-    const into = Y - 112 * direction;
-    x += 66;
-    X += 66;
-    d = `M${x} ${y + 43 * direction}V${out}H${gutter}V${into}H${X}V${Y - 49 * direction}`;
-    lx = (gutter + X) / 2;
-    ly = into - 10;
-  } else if (skipsLane) {
-    const gutter = height - 24;
-    const out = x + 165 * direction;
-    const into = X - 165 * direction;
-    y += 23;
-    Y += 23;
-    d = `M${x + 106 * direction} ${y}H${out}V${gutter}H${into}V${Y}H${X - 112 * direction}`;
-    lx = (out + into) / 2;
-    ly = gutter - 11;
-  } else if (!direction) {
-    if (vertical) {
-      y += 43;
-      Y += 43;
-      d = `M${x} ${y}v30H${X}V${Y + 6}`;
-      lx = (x + X) / 2;
-      ly = y + 24;
+function drawEdge({ from: a, to: b, kind, label, offset }) {
+  const compact = mobile.matches;
+  const gap = compact ? 13 : 22;
+  let path, x, y;
+  if (a.y === b.y) {
+    const dir = Math.sign(b.x - a.x);
+    const start = a.x + (dir * a.w) / 2,
+      end = b.x - dir * (b.w / 2 + 6);
+    y = a.y + (compact ? 56 : 43) + offset;
+    x = (start + end) / 2;
+    if (Math.abs(end - start) < a.w) {
+      path = `M${start} ${y}H${end}`;
     } else {
-      x += 106;
-      X += 106;
-      d = `M${x} ${y}h38V${Y}H${X + 6}`;
-      lx = x + 50;
-      ly = (y + Y) / 2;
+      y = a.y - 15 + offset;
+      path = `M${a.x} ${a.y}V${y}H${b.x}V${b.y - 6}`;
     }
-  } else if (vertical) {
-    y += 43 * direction;
-    Y -= 49 * direction;
-    const mid = (y + Y) / 2;
-    d = `M${x} ${y}C${x} ${mid},${X} ${mid},${X} ${Y}`;
-    lx = (x + X) / 2 + 28;
-    ly = mid - 12;
+    y -= 10;
+  } else if (a.section === 'Access' && b.section === 'Storage') {
+    // The media route and identity database grants bypass the app row.
+    const dir = b.x < width / 2 ? -1 : 1;
+    const rail = (dir < 0 ? 12 : width - 12) + offset;
+    const start = a.x + (dir * a.w) / 3 + offset;
+    const end = b.x + dir * (b.w / 2 + 6);
+    y = b.y + b.h / 2 + offset;
+    const top = a.y + a.h + gap + offset;
+    path = `M${start} ${a.y + a.h}V${top}H${rail}V${y}H${end}`;
+    x = (end + rail) / 2;
+    y -= 11;
   } else {
-    x += 106 * direction;
-    X -= 112 * direction;
-    const mid = (x + X) / 2;
-    d = `M${x} ${y}C${mid} ${y},${mid} ${Y},${X} ${Y}`;
-    lx = mid;
-    ly = (y + Y) / 2 - 11;
+    const down = b.y > a.y;
+    const start = a.y + (down ? a.h : 0);
+    const end = b.y + (down ? -6 : b.h + 6);
+    const mid = (start + end) / 2;
+    const sx = a.x + offset + (Math.sign(b.x - a.x) * a.w) / 6;
+    const tx = b.x + offset + (Math.sign(a.x - b.x) * b.w) / 6;
+    path = `M${sx} ${start}C${sx} ${mid},${tx} ${mid},${tx} ${end}`;
+    x = tx;
+    y = down ? end - 13 : end + 21;
   }
-  const limit = skipsLane && !vertical ? 36 : 16;
-  const label = e.Label.length > limit ? e.Label.slice(0, limit - 1) + '…' : e.Label;
-  const delta = e.offset * 3;
-  const shift = skipsLane ? `${delta} ${delta}` : vertical ? `${delta} 0` : `0 ${delta}`;
-  if (e.offset > 0) ly += 23;
-  return `<g class="edge ${filter && e.Kind !== filter ? 'dim' : ''}"><path transform="translate(${shift})" d="${d}" fill="none" stroke="${colors[e.Kind]}" stroke-width="2" marker-end="url(#${e.Kind})"/><text text-anchor="middle" x="${lx}" y="${ly}" fill="${colors[e.Kind]}">${escapeText(label)}</text></g>`;
+  const title = escapeText(label);
+  const caption = label.startsWith('/signed-media/') && b.kind === 'Silo' ? 'Signed media' : title;
+  const visible = !filter || filter === kind;
+  const showLabel =
+    visible &&
+    !compact &&
+    (!offset || kind === 'Route' || filter === 'Policy') &&
+    caption.length <= 15 &&
+    label !== '/';
+  return `<g class="edge ${visible ? '' : 'dim'}"><title>${title}</title><path d="${path}" fill="none" stroke="${colors[kind]}" stroke-width="2" marker-end="url(#${kind})"/>${showLabel ? '<text text-anchor="middle" x="' + x + '" y="' + y + '" fill="' + colors[kind] + '">' + caption + '</text>' : ''}</g>`;
 }
+
 function render() {
-  layout();
   const visible = edges.filter((e) => !filter || e.Kind === filter);
   const active = (n) => !filter || visible.some((e) => e.From === n.ID || e.To === n.ID);
   $('meta').textContent =
@@ -238,48 +183,56 @@ function render() {
     (visible.length === 1 ? ' connection' : ' connections');
   const world = $('world');
   world.replaceChildren();
-  $('list').replaceChildren();
-  for (const g of groups) {
-    const members = g.members.filter(active);
-    const rows = members.map((n) => card(n, true)).join('');
-    if (rows)
-      $('list').insertAdjacentHTML(
-        'beforeend',
-        g.app ? `<section class="appitems"><h3>${heading(g)}</h3>${rows}</section>` : rows,
-      );
-    if (!g.app) continue;
-    const first = g.members[0],
-      last = g.members.at(-1);
-    const box = document.createElement('div');
-    box.className = 'appbox' + (members.length ? '' : ' dim');
-    box.innerHTML = icon('map') + heading(g);
-    position(box, first.x - 125, first.y - 96, last.x - first.x + 250, last.y - first.y + 158);
-    world.append(box);
-  }
+  const map = layout(groups, expanded, mobile.matches);
+  width = map.width;
+  height = map.height;
   const defs = Object.entries(colors)
     .map(
       ([type, color]) =>
         `<marker id="${type}" viewBox="0 0 8 10" markerWidth="8" markerHeight="10" refX="2" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L8 5L0 10Z" fill="${color}"/></marker>`,
     )
     .join('');
-  world.insertAdjacentHTML(
-    'beforeend',
-    `<svg width="${width}" height="${height}"><defs>${defs}</defs>${links().map(drawEdge).join('')}</svg>`,
-  );
-  for (const n of nodes) {
-    world.insertAdjacentHTML('beforeend', card(n));
-    const button = world.lastElementChild;
-    position(button, n.x - 106, n.y - 43);
-    button.classList.toggle('dim', !active(n));
+  world.innerHTML = `<svg aria-hidden="true"><defs>${defs}</defs>${connections(groups, edges).map(drawEdge).join('')}</svg>`;
+  $('list').replaceChildren();
+  for (const lane of map.lanes) {
+    const heading = document.createElement('h3');
+    heading.textContent = lane.title;
+    heading.style.top = lane.y + 'px';
+    world.append(heading);
+    const entries = [];
+    for (const g of lane.items) {
+      mapCard(g, active);
+      const rows = g.members
+        .filter(active)
+        .map((n) => card(n))
+        .join('');
+      if (rows)
+        entries.push(
+          g.app
+            ? `<section class="appitems"><h3>${groupLogo(g)}<span>${escapeText(g.label)}</span>${protection(g.routes)}</h3>${rows}</section>`
+            : rows,
+        );
+    }
+    if (entries.length)
+      $('list').insertAdjacentHTML('beforeend', `<h3>${lane.title}</h3>${entries.join('')}`);
   }
+  const infra = groups
+    .filter((g) => g.section === 'Infrastructure')
+    .flatMap((g) => g.members.filter(active));
+  $('infra').hidden = !infra.length;
+  $('infraCount').textContent = infra.length;
+  $('infraItems').innerHTML = infra.map((n) => card(n, true)).join('');
   $('legend').innerHTML = ['', 'Route', 'Policy']
     .map(
       (k) =>
         `<button data-filter="${k}" aria-pressed="${k === filter}" class="${k === filter ? 'active' : ''}">${k ? '<i class="swatch"></i>' + k : 'All flows'}</button>`,
     )
     .join('');
-  $('notice').hidden = nodes.length > 0;
-  $('notice').textContent = 'No deployments discovered in scope.';
+  $('notice').hidden = map.lanes.length > 0;
+  if (nodes.length && !map.lanes.length) $('infra').open = true;
+  $('notice').textContent = nodes.length
+    ? 'Only infrastructure workloads discovered.'
+    : 'No deployments discovered in scope.';
   if (!visible.length && filter) $('list').textContent = 'No matching connections.';
 }
 function transform() {
@@ -327,6 +280,15 @@ v.onwheel = (e) => {
   e.preventDefault();
   zoom(e.deltaY > 0 ? -0.08 : 0.08);
 };
+document.addEventListener(
+  'error',
+  (event) => {
+    const image = event.target;
+    if (image instanceof HTMLImageElement && image.classList.contains('logo'))
+      image.outerHTML = icon('map');
+  },
+  true,
+);
 function view(list) {
   $('list').hidden = !list;
   v.hidden = $('zoom').hidden = list;
@@ -376,6 +338,16 @@ document.addEventListener('click', (e) => {
   const button = e.target.closest('button');
   if (!button) return;
   if (button.dataset.id) details(button.dataset.id);
+  if (button.dataset.expand) {
+    const key = button.dataset.expand;
+    if (expanded.has(key)) expanded.delete(key);
+    else expanded.add(key);
+    render();
+    fit();
+    document
+      .querySelector('[data-expand="' + CSS.escape(key) + '"]')
+      ?.focus({ preventScroll: true });
+  }
   if ('filter' in button.dataset) {
     filter = button.dataset.filter;
     render();
@@ -384,7 +356,7 @@ document.addEventListener('click', (e) => {
 $('about').onclick = () =>
   panel(
     'About Atlas',
-    '<p>Each shaded area groups workloads from one application release. Select a resource to inspect its replica count and connections.</p><p>Authentik shows Yes when every visible route to the app names the platform’s Authentik middleware. No means at least one route lacks that reference. Other access controls may still apply.</p><p>Routes follow Ingress rules through Services. Policy arrows show individual NetworkPolicy grants. Neither confirms live traffic or end-to-end access.</p><p>Green indicates ready replicas, amber indicates a shortfall and gray indicates a scaled-down workload.</p>',
+    '<p>Expand an application to see its components. Select a resource to inspect its replica count and connections. Infrastructure lists supporting workloads.</p><p>Authentik shows Yes when every visible route to the app names the platform’s Authentik middleware. No means at least one route lacks that reference. Other access controls may still apply.</p><p>Routes follow Ingress rules through Services. Policy arrows show individual NetworkPolicy grants. Neither confirms live traffic or end-to-end access.</p><p>Green indicates ready replicas, amber indicates a shortfall and gray indicates a scaled-down workload.</p>',
   );
 function search() {
   panel(
@@ -400,7 +372,7 @@ function search() {
         .includes(q.value.trim().toLowerCase()),
     );
     $('results').innerHTML =
-      matches.map((n) => card(n, true, true)).join('') || '<p>No matching resources</p>';
+      matches.map((n) => card(n, true)).join('') || '<p>No matching resources</p>';
   };
   q.onkeydown = (e) => {
     if (e.key === 'Escape') {
@@ -427,6 +399,8 @@ mobile.onchange = () => {
 };
 window.onresize = fit;
 
+const layoutKey = () =>
+  groups.map((g) => g.key + ':' + g.section + ':' + g.members.length).join('|');
 let loading = false;
 async function refresh() {
   if (loading) return;
@@ -435,10 +409,10 @@ async function refresh() {
     const response = await fetch('/atlas/api/graph', { signal: AbortSignal.timeout(12000) });
     if (!response.ok) throw Error();
     const { Graph, Updated } = await response.json();
-    const changed = nodes.map((n) => n.ID).join('|') !== Graph.Nodes.map((n) => n.ID).join('|');
+    const previous = layoutKey();
     nodes = Graph.Nodes;
     edges = Graph.Edges;
-    groups = groupNodes();
+    groups = groupNodes(nodes, edges);
     $('status').textContent = Graph.Demo
       ? 'Demo data'
       : 'Updated ' + new Date(Updated).toLocaleTimeString();
@@ -449,7 +423,7 @@ async function refresh() {
     } else if ($('panel').open && $('query')) {
       $('query').oninput();
     }
-    if (changed || !nodes.length) fit();
+    if (previous !== layoutKey() || !nodes.length) fit();
     else transform();
   } catch {
     nodes = [];

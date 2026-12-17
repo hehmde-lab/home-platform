@@ -90,7 +90,7 @@ func (s *store) handler(uid string, demo bool) http.Handler {
 		json.NewEncoder(w).Encode(snap)
 	})
 	mux.HandleFunc("GET /atlas/api/events", s.events)
-	for _, name := range []string{"index.html", "style.css", "app.js", "mark.svg", "traefik.svg", "tailscale.svg", "postgres.svg", "authentik.svg"} {
+	for _, name := range []string{"index.html", "style.css", "topology.js", "app.js", "mark.svg", "traefik.svg", "tailscale.svg", "postgres.svg", "authentik.svg"} {
 		path := "/atlas/" + name
 		if name == "index.html" {
 			path = "/atlas/{$}"

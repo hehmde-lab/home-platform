@@ -1,9 +1,11 @@
+import base64
 import copy
 import re
 import json
 import http.client
 import urllib.parse
 import socket
+import struct
 import time
 import hashlib
 import pathlib
@@ -11,12 +13,32 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import zlib
 
 import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 CHART = ROOT / "helm/application"
 PLATFORM = ROOT / "helm/home-platform"
+
+
+def png_icon(width=96, height=96):
+    def chunk(kind, payload):
+        return (
+            struct.pack(">I", len(payload))
+            + kind
+            + payload
+            + struct.pack(">I", zlib.crc32(kind + payload))
+        )
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)
+    pixels = zlib.compress((b"\0" + b"\x80" * width) * height)
+    return base64.b64encode(
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", pixels)
+        + chunk(b"IEND", b"")
+    ).decode()
 
 
 class RegistrationTest(unittest.TestCase):
@@ -96,6 +118,169 @@ class RegistrationTest(unittest.TestCase):
             for d in yaml.safe_load_all(result.stdout)
             if d
         }
+
+    def test_application_icon_is_shared_without_exposing_a_workload(self):
+        icon = png_icon()
+        path = "/custom/.well-known/app-icon.png"
+        args = (
+            {"api": {}, "worker": {}},
+            [{"component": "api", "type": "api"}],
+            "--set",
+            "gateway.basePath=/custom",
+            "--set-string",
+            "gateway.iconPng=" + icon,
+        )
+        for active in (False, True):
+            docs = self.render_paths(*args, active=active)
+            slot = docs["ConfigMap", "platform-application-registration"]
+            blueprint = slot["data"]["application.yaml"]
+            self.assertIn(
+                f'icon: "https://platform-gateway.tail1234.ts.net{path}"', blueprint
+            )
+            self.assertIn("/outpost.goauthentik.io/start?rd=", blueprint)
+            self.assertNotIn(icon, blueprint)
+            for name in ("example-api", "example-worker"):
+                component = docs["Deployment", name]
+                metadata = component["metadata"]
+                self.assertEqual(
+                    metadata.get("annotations", {}).get(
+                        "home-platform.hehmde.dev/app-icon-path"
+                    ),
+                    path if active else None,
+                )
+                self.assertNotIn(icon, str(component))
+            self.assertEqual(("Ingress", "platform-app-icon") in docs, active)
+            self.assertEqual(("ConfigMap", "platform-api-errors") in docs, active)
+        route = docs["Ingress", "platform-app-icon"]
+        self.assertEqual(route["metadata"]["namespace"], "example")
+        self.assertEqual(route["spec"]["ingressClassName"], "traefik")
+        self.assertEqual(
+            route["metadata"]["annotations"][
+                "traefik.ingress.kubernetes.io/router.middlewares"
+            ],
+            "example-platform-app-icon@kubernetescrd",
+        )
+        headers = docs["Middleware", "platform-app-icon"]["spec"]["headers"]
+        self.assertEqual(
+            headers["customRequestHeaders"],
+            {"Cookie": "", "Authorization": "", "Proxy-Authorization": ""},
+        )
+        self.assertEqual(
+            route["metadata"]["annotations"][
+                "traefik.ingress.kubernetes.io/router.priority"
+            ],
+            "9000",
+        )
+        self.assertEqual(
+            route["spec"]["rules"],
+            [
+                {
+                    "host": "platform-gateway.tail1234.ts.net",
+                    "http": {
+                        "paths": [
+                            {
+                                "path": path,
+                                "pathType": "Exact",
+                                "backend": {
+                                    "service": {
+                                        "name": "platform-api-errors",
+                                        "port": {"number": 8080},
+                                    }
+                                },
+                            }
+                        ]
+                    },
+                }
+            ],
+        )
+        config = docs["ConfigMap", "platform-api-errors"]
+        self.assertEqual(config["binaryData"], {"app-icon.png": icon})
+        nginx = config["data"]["nginx.conf"]
+        self.assertIn("location = " + path, nginx)
+        self.assertIn("default_type image/png;", nginx)
+        self.assertIn("X-Content-Type-Options nosniff", nginx)
+        self.assertIn("limit_except GET", nginx)
+        pod = docs["Deployment", "platform-api-errors"]["spec"]["template"]
+        mounts = pod["spec"]["containers"][0]["volumeMounts"]
+        self.assertIn(
+            {
+                "name": "config",
+                "subPath": "app-icon.png",
+                "mountPath": "/etc/nginx/app-icon.png",
+                "readOnly": True,
+            },
+            mounts,
+        )
+        updated = self.render_paths(*args[:-1], "gateway.iconPng=" + png_icon(256, 256))
+        self.assertNotEqual(
+            blueprint,
+            updated["ConfigMap", "platform-application-registration"]["data"][
+                "application.yaml"
+            ],
+        )
+        self.assertNotEqual(
+            pod["metadata"]["annotations"],
+            updated["Deployment", "platform-api-errors"]["spec"]["template"][
+                "metadata"
+            ]["annotations"],
+        )
+
+    def test_omitted_icon_and_explicit_dashboard_removal(self):
+        for flags in ((), ("--set-string", "gateway.iconPng=")):
+            docs = self.render_paths(
+                {"web": {}}, [{"component": "web", "type": "ui"}], *flags
+            )
+            blueprint = docs["ConfigMap", "platform-application-registration"]["data"][
+                "application.yaml"
+            ]
+            self.assertEqual('meta_icon: ""' in blueprint, bool(flags))
+            self.assertNotIn("      icon:", blueprint)
+            self.assertNotIn(("Ingress", "platform-app-icon"), docs)
+            self.assertNotIn("binaryData", docs["ConfigMap", "platform-api-errors"])
+            self.assertNotIn("app-icon", str(docs))
+
+    def test_offline_app_render_validates_icon_without_publishing_it(self):
+        for icon in (png_icon(), "not-png"):
+            result = self.render(
+                "--set",
+                "gateway.registration.enabled=false",
+                "--set-string",
+                "gateway.iconPng=" + icon,
+                real=True,
+            )
+            if icon == "not-png":
+                self.assertIn("gateway.iconPng", result.stderr)
+                self.assertNotEqual(result.returncode, 0)
+            else:
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("app-icon", result.stdout)
+                self.assertNotIn(icon, result.stdout)
+
+    def test_malformed_or_oversized_icons_fail_before_registration(self):
+        for invalid in (
+            True,
+            [],
+            0,
+            "https://example.org/icon.png",
+            "abc",
+            png_icon() + "\n",
+            base64.b64encode(b"<svg/>").decode(),
+            png_icon(0),
+            png_icon(257),
+            png_icon(height=257),
+            png_icon()[:48],
+        ):
+            with self.subTest(value=str(invalid)[:24]):
+                result = self.render(
+                    "--set-json", "gateway.iconPng=" + json.dumps(invalid)
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("gateway.iconPng", result.stderr)
+        oversized = pathlib.Path(self.temp.name) / "oversized.txt"
+        oversized.write_bytes(base64.b64encode(b"x" * 32769))
+        result = self.render("--set-file", f"gateway.iconPng={oversized.as_posix()}")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("32 KiB", result.stderr)
 
     def test_multiple_paths_limit_ingress_to_selected_ports_and_components(self):
         components = {
@@ -461,7 +646,11 @@ class RegistrationTest(unittest.TestCase):
         chart = root / "listener"
         (chart / "templates").mkdir(parents=True)
         shutil.copy(CHART / "Chart.yaml", chart)
-        shutil.copy(CHART / "templates/gateway-api-errors.yaml", chart / "templates")
+        for name in ("gateway-api-errors.yaml", "_icon.tpl", "_routes.tpl"):
+            shutil.copy(CHART / "templates" / name, chart / "templates")
+        icon = png_icon()
+        image = root / "app-icon.png"
+        image.write_bytes(base64.b64decode(icon))
         for app, other in (("example", "second"), ("second", "example")):
             rendered = subprocess.check_output(
                 [
@@ -473,6 +662,8 @@ class RegistrationTest(unittest.TestCase):
                     app,
                     "--set",
                     "gateway.routesEnabled=true,gateway.apiErrorsImage=nginx",
+                    "--set-string",
+                    f"gateway.basePath=,gateway.iconPng={icon}",
                 ],
                 text=True,
             )
@@ -482,6 +673,7 @@ class RegistrationTest(unittest.TestCase):
                 config.replace("listen 8081;", f"listen unix:{endpoint};")
                 .replace("listen 8080;", f"listen unix:{root}/{app}-errors.sock;")
                 .replace("/tmp/nginx.pid", str(root / "test.pid"))
+                .replace("/etc/nginx/app-icon.png", str(image))
             )
             (root / "nginx.conf").write_text(config)
             process = subprocess.Popen(
@@ -504,6 +696,41 @@ class RegistrationTest(unittest.TestCase):
                         break
                     time.sleep(0.02)
                 self.assertIsNone(process.poll())
+                path = f"/{app}/.well-known/app-icon.png"
+                for method, url, expected in (
+                    ("GET", path, 200),
+                    ("HEAD", path, 200),
+                    ("POST", path, 403),
+                    ("GET", path + "/", 200),
+                    ("GET", "/error", 200),
+                ):
+                    with socket.socket(socket.AF_UNIX) as sock:
+                        sock.connect(str(root / f"{app}-errors.sock"))
+                        sock.sendall(
+                            f"{method} {url} HTTP/1.0\r\nHost: localhost\r\n\r\n".encode()
+                        )
+                        response = http.client.HTTPResponse(sock, method=method)
+                        response.begin()
+                        self.assertEqual(response.status, expected)
+                        if url != path:
+                            self.assertEqual(
+                                response.read(), b'{"error":"unauthorized"}'
+                            )
+                        elif expected == 200:
+                            self.assertEqual(
+                                response.getheader("Content-Type"), "image/png"
+                            )
+                            self.assertEqual(
+                                response.getheader("X-Content-Type-Options"), "nosniff"
+                            )
+                            self.assertEqual(
+                                response.getheader("Cache-Control"), "no-store"
+                            )
+                            self.assertEqual(
+                                response.read(),
+                                image.read_bytes() if method == "GET" else b"",
+                            )
+                        response.close()
                 member = f"{app}-users"
                 for groups, uid, expected in (
                     (member, "a" * 64, 204),
@@ -1024,6 +1251,9 @@ class RegistrationTest(unittest.TestCase):
         okay = activate(values)
         self.assertEqual(okay.returncode, 0, okay.stderr)
         self.assertIn("name: application-ui", okay.stdout)
+        altered = copy.deepcopy(values)
+        altered["gateway"]["iconPng"] = png_icon()
+        self.assertIn("blueprint has changed", activate(altered).stderr)
         altered = copy.deepcopy(values)
         altered["testPolicies"]["example-protect-network"]["spec"]["validations"][0][
             "expression"

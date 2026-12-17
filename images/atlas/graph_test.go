@@ -4,7 +4,30 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	apps "k8s.io/api/apps/v1"
 )
+
+func TestAppIconPath(t *testing.T) {
+	var d apps.Deployment
+	d.Labels = map[string]string{prefix + "name": "photos", prefix + "instance": "gallery", prefix + "component": "api"}
+	const path = "/family-photos/.well-known/app-icon.png"
+	for _, tc := range []struct{ input, want string }{
+		{path, path}, {"", ""}, {"https://external.invalid" + path, ""}, {"/" + path, ""},
+		{"/../" + path, ""}, {path + "?redirect=1", ""}, {"/" + strings.Repeat("a", 49) + "/.well-known/app-icon.png", ""},
+		{"/other%2fbase/.well-known/app-icon.png", ""}, {"data:image/png;base64,AAAA", ""},
+	} {
+		d.Annotations = map[string]string{"home-platform.hehmde.dev/app-icon-path": tc.input}
+		if got := workload(d).IconPath; got != tc.want {
+			t.Errorf("%q returned %q", tc.input, got)
+		}
+	}
+	d.Labels = nil
+	d.Spec.Template.Labels = map[string]string{"app": "platform-api-errors"}
+	if workload(d).Kind != "Gateway helper" {
+		t.Fatal("icon service must remain infrastructure")
+	}
+}
 
 func TestRoutePairs(t *testing.T) {
 	var inv inventory

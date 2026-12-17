@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 type node struct {
 	ID, Name, Namespace, App, Instance, Kind string
+	IconPath                                 string `json:",omitempty"`
 	Ready, Desired                           *int32
 }
 type edge struct {
@@ -28,6 +30,9 @@ type graph struct {
 
 const prefix = "app.kubernetes.io/"
 
+// Never use an arbitrary Deployment annotation as a browser URL.
+var iconPath = regexp.MustCompile(`^/[a-z0-9]+(-[a-z0-9]+)*/\.well-known/app-icon\.png$`)
+
 func id(d apps.Deployment) string { return d.Namespace + "/" + d.Name }
 
 func workload(d apps.Deployment) node {
@@ -35,6 +40,10 @@ func workload(d apps.Deployment) node {
 	name, instance, part := d.Labels[prefix+"name"], d.Labels[prefix+"instance"], d.Labels[prefix+"component"]
 	if !(name == "traefik" && d.Namespace == "kube-system") && name != "" && instance != "" && part != "" {
 		n.Name, n.App, n.Instance, n.Kind = part, name, instance, "Component"
+		path := d.Annotations["home-platform.hehmde.dev/app-icon-path"]
+		if len(path) <= 48+len("//.well-known/app-icon.png") && iconPath.MatchString(path) {
+			n.IconPath = path
+		}
 		return n
 	}
 	if name == "" {
@@ -51,6 +60,8 @@ func workload(d apps.Deployment) node {
 		n.Kind = "Atlas"
 	default:
 		switch d.Spec.Template.Labels["app"] {
+		case "platform-api-errors":
+			n.Kind = "Gateway helper"
 		case "platform-atlas":
 			n.Kind = "Atlas"
 		case "platform-authentik-worker":

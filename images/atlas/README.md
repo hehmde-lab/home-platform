@@ -16,6 +16,10 @@ Open [the demo](http://127.0.0.1:3000/atlas/). This mode binds only to IPv4 loop
 
 ## Discovery
 
+The map places ingress classes, Traefik and the Authentik server together under **Access**. **Applications** shows releases, Atlas and routed standalone workloads. Expand a release to inspect its components. **Storage** shows PostgreSQL and Silo. Open **Infrastructure** for supporting workloads such as the Authentik worker, gateway helpers and cluster services. Search includes all four sections.
+
+An application can supply its own [project icon](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/platform-contract.md#application-icons). Atlas reads the `home-platform.hehmde.dev/app-icon-path` annotation on component Deployments and accepts only a same-origin `/<base>/.well-known/app-icon.png` path. Missing and failed icons use a generic mark. The icon route belongs to the gateway helper and does not determine application protection.
+
 In production the service uses the in-cluster service account through client-go. Every 30 seconds after the previous read finishes it lists the following resources in the authorized namespaces. A failed read invalidates the inventory and returns HTTP 503 until a complete refresh succeeds.
 
 | Source | Interpretation |

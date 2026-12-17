@@ -49,6 +49,8 @@ platformBootstrap: { enabled: false }
 # Gateway registration and routing are separate operator-controlled stages.
 gateway:
   origin: ""
+  # Canonical base64 PNG, up to 32 KiB and 256x256. "" clears a dashboard icon.
+  iconPng: null
   # Optional applicationConfig keys populated from the shared portal.
   originConfigKey: ""
   logoutUrlConfigKey: ""

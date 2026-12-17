@@ -33,6 +33,16 @@ These names are reserved in `config.env`. The chart references individual keys i
 
 List each public-facing component path under `gateway.routes`, for example `{ path: /reports, component: analytics, type: ui }`. Use `type: ui` for interactive sign-in or `type: api` for API errors. Both require authentication and app group membership. A component can serve several paths or stay internal. Set `gateway.basePath` once to override the default `/<slug>`. A single route defaults to `/`. Each optional `targetPath` replaces the route prefix at the component and defaults to `path`. See [routing, portal launch and migration](https://github.com/hehmde-lab/home-platform/blob/main/docs/application-chart.md#protected-component-paths).
 
+### Shared application icon
+
+Set `gateway.iconPng` in the application's `platform-values.yaml` to the standard base64 encoding of a PNG, on one line without a data URL prefix. Use a small square image such as 96 × 96 pixels. The maximum size is 256 × 256 pixels and 32 KiB after decoding. Remove private metadata before encoding. Anyone who can reach the gateway can retrieve the image without signing in.
+
+The chart registers the icon URL with Authentik and places its same-origin path in the `home-platform.hehmde.dev/app-icon-path` annotation on component Deployments for Atlas. With routes active, the gateway serves the image at the exact path `<base>/.well-known/app-icon.png`. For a base path of `/reports`, the URL path is `/reports/.well-known/app-icon.png`. The chart handles the icon for API-only applications too.
+
+To add or replace an icon, [register the application and activate its routes](https://github.com/hehmde-lab/home-platform/blob/main/docs/application-chart.md#deploy-a-protected-application) with the updated values. Schedule downtime for active routes. Keep `gateway.iconPng: ""` in the values to clear an existing dashboard icon and remove its route and annotation. Omitting the setting leaves the Authentik icon field unmanaged.
+
+Verify the image on both the dashboard and Atlas. Check that an anonymous GET returns the expected PNG with `Content-Type: image/png` and `X-Content-Type-Options: nosniff`. Confirm that a POST cannot retrieve the image and that adjacent paths still require the normal application permissions.
+
 ## Names and defaults
 
 `<app>` means `nameOverride` or the release name. Workload names always use `<release>-<component>`. Explicit component settings override `componentDefaults`, including zero replicas. Component `securityContext` fields override matching `containerSecurityContext` fields and inherit the rest.
