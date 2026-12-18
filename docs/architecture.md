@@ -16,7 +16,7 @@ The [platform chart](platform-chart.md) defaults to storage and data services wi
 
 ### Request paths
 
-Automated identity bootstrap manages the [Atlas dashboard entry](platform-chart.md#atlas) alongside the protected route. Authentik restricts the tile to the retained administrator, and Atlas checks that same UID after shared sign-in.
+Automated identity bootstrap manages the [Atlas dashboard entry](platform-chart.md#atlas) alongside the protected route. Authentik restricts the tile to the retained administrator, and Atlas checks that same UID after shared sign-in. A separate exact route lets gateway users fetch the embedded Atlas PNG without signing in. Traefik strips credentials and the incoming UID on this route.
 
 Applications can supply [one icon](../helm/application/README.md#shared-application-icon) for the Authentik dashboard and Atlas. An exact Traefik route serves the PNG from the application's gateway Nginx service without a login. The icon is visible to anyone with gateway access. This route only serves the static file and never proxies requests to a component or the authorization listener.
 

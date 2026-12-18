@@ -15,11 +15,14 @@ POLICY_ID = UUID("f33ae2ff-044c-43cb-95e8-62c00ff98754")
 POLICY_NAME = "platform-atlas-administrator"
 
 
-def configure_atlas(uid, launch_url):
+def configure_atlas(uid, launch_url, icon_enabled=False):
     if not re.fullmatch("[0-9a-f]{64}", uid):
         raise ValueError("Invalid administrator subject")
     if launch_url and not re.fullmatch(r"https://[a-z0-9.-]+/atlas/", launch_url):
         raise ValueError("Invalid Atlas launch URL")
+    icon_url = (
+        launch_url + ".well-known/app-icon.png" if launch_url and icon_enabled else ""
+    )
 
     # A direct user binding disappears on account deletion. Keep the restriction
     # even when the original administrator no longer exists.
@@ -54,6 +57,7 @@ def configure_atlas(uid, launch_url):
                 name="Atlas",
                 policy_engine_mode="all",
                 meta_launch_url=launch_url,
+                meta_icon=icon_url,
             )
             if app.pk != ATLAS_ID or policy.pk != POLICY_ID:
                 raise RuntimeError("Unexpected Atlas application or policy identifier")
@@ -92,11 +96,20 @@ def configure_atlas(uid, launch_url):
             raise RuntimeError("Unexpected Atlas administrator binding")
 
         hidden = not launch_url
-        if app.meta_launch_url != launch_url or app.meta_hide != hidden:
+        if (
+            app.meta_launch_url != launch_url
+            or app.meta_icon != icon_url
+            or app.meta_hide != hidden
+        ):
             app.meta_launch_url = launch_url
+            app.meta_icon = icon_url
             app.meta_hide = hidden
-            app.save(update_fields=["meta_launch_url", "meta_hide"])
+            app.save(update_fields=["meta_launch_url", "meta_icon", "meta_hide"])
 
 
-configure_atlas(os.environ["ATLAS_ADMIN_UID"], os.environ["ATLAS_LAUNCH_URL"])
+configure_atlas(
+    os.environ["ATLAS_ADMIN_UID"],
+    os.environ["ATLAS_LAUNCH_URL"],
+    os.environ.get("ATLAS_ICON_ENABLED") == "true",
+)
 print("ATLAS_LAUNCHER_READY")

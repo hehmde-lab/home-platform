@@ -1,0 +1,42 @@
+{{/* A custom image may predate the public, static-only handler. */}}
+{{- define "home-platform.atlasIconPath" -}}
+{{- $atlas := .Values.atlas -}}
+{{- $verified := index .Chart.Annotations "home-platform.hehmde.dev/atlas-icon-image" -}}
+{{- if and (include "home-platform.atlasLaunchURL" .)
+    (or $atlas.customImageIconEnabled (eq (default $atlas.managedImage $atlas.image) $verified)) -}}
+/atlas/.well-known/app-icon.png
+{{- end -}}
+{{- end -}}
+
+{{- $iconPath := include "home-platform.atlasIconPath" . }}
+{{- if $iconPath }}
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata: { name: platform-app-icon, namespace: platform }
+spec:
+  headers:
+    customRequestHeaders:
+      Cookie: ""
+      Authorization: ""
+      Proxy-Authorization: ""
+      X-Authentik-Uid: ""
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: platform-app-icon
+  namespace: platform
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: web
+    traefik.ingress.kubernetes.io/router.priority: "11000"
+    traefik.ingress.kubernetes.io/router.middlewares: platform-platform-app-icon@kubernetescrd
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: {{ .Values.authorization.domain | quote }}
+      http:
+        paths:
+          - path: {{ $iconPath | quote }}
+            pathType: Exact
+            backend: { service: { name: platform-atlas, port: { number: 8080 } } }
+{{- end }}

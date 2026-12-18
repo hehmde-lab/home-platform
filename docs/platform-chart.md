@@ -47,7 +47,9 @@ Verify that Authentik's embedded outpost has the `platform-shared-forward-auth` 
 
 With automated Authentik bootstrap, installing or upgrading the protected route also registers **Atlas** on the administrator's dashboard. The providerless application uses slug `atlas` and opens `https://<gateway-host>/atlas/`. Its `platform-atlas-administrator` policy checks the active user's UID against the retained administrator identity. Atlas independently checks the UID on requests. Verify that the administrator can launch Atlas and that a second user sees no tile and cannot open the direct URL.
 
-Disabling the route or Atlas with automated bootstrap hides the managed tile and clears its launch URL. Enabling the route again restores the tile. Keep the application slug and policy name reserved for this installation. If they conflict with existing Authentik objects, review ownership and bindings before retrying. Manual identity installations manage the dashboard entry separately.
+The managed image supplies its [dashboard icon](../images/atlas/web/platform-icon.png) at `/atlas/.well-known/app-icon.png`. Anyone on the gateway can fetch this PNG with GET or HEAD. Traefik strips the UID, cookies and authorization headers on this exact path. Check that an anonymous GET returns `image/png` and that the map and APIs still require the administrator. A different image digest needs `atlas.customImageIconEnabled=true` after verifying it implements the same static endpoint.
+
+Disabling the route or Atlas with automated bootstrap hides the managed tile and clears its launch and icon URLs. Enabling the route again restores the tile. Keep the application slug and policy name reserved for this installation. If they conflict with existing Authentik objects, review ownership and bindings before retrying. Manual identity installations manage the dashboard entry separately.
 
 For direct Helm installs, the defaults leave `atlas.useManagedImage` off and `atlas.image` empty. No Atlas resources are created until you select the managed image or provide an explicit digest. An explicit digest takes precedence over the managed pin.
 

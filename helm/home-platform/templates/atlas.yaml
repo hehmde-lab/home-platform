@@ -5,6 +5,7 @@
 {{- if not (has $atlas.routing (list "auto" "enabled" "disabled")) }}{{ fail "atlas.routing must be auto, enabled or disabled" }}{{ end }}
 {{- if not (kindIs "string" $atlas.image) }}{{ fail "atlas.image must be a string" }}{{ end }}
 {{- if not (kindIs "bool" $atlas.manualRunsEnabled) }}{{ fail "atlas.manualRunsEnabled must be a boolean" }}{{ end }}
+{{- if not (kindIs "bool" $atlas.customImageIconEnabled) }}{{ fail "atlas.customImageIconEnabled must be a boolean" }}{{ end }}
 {{- $install := include "home-platform.atlasInstalled" . }}
 {{- if and (eq $atlas.routing "enabled") (not $install) }}
 {{- fail "atlas.routing=enabled requires atlas.enabled=true and either atlas.image or atlas.useManagedImage=true" }}
@@ -116,7 +117,13 @@ automountServiceAccountToken: false
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: platform-atlas, namespace: platform }
+metadata:
+  name: platform-atlas
+  namespace: platform
+  {{- with include "home-platform.atlasIconPath" . }}
+  annotations:
+    home-platform.hehmde.dev/app-icon-path: {{ . | quote }}
+  {{- end }}
 spec:
   replicas: 1
   selector: { matchLabels: { app: platform-atlas } }

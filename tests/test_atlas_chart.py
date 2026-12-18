@@ -169,10 +169,90 @@ class AtlasChartTest(unittest.TestCase):
                     routed,
                 )
 
+    def test_icon_route_matches_the_bootstrap_and_verified_image(self):
+        pin = yaml.safe_load((CHART / "values.yaml").read_text())["atlas"][
+            "managedImage"
+        ]
+        chart = yaml.safe_load((CHART / "Chart.yaml").read_text())
+        path = "/atlas/.well-known/app-icon.png"
+        self.assertEqual(
+            chart["annotations"]["home-platform.hehmde.dev/atlas-icon-image"], pin
+        )
+        managed = "atlas.image=,atlas.useManagedImage=true"
+        for setting, enabled in [
+            (managed, True),
+            ("atlas.image=" + pin, True),
+            ("atlas.image=" + IMAGE, False),
+            (managed + ",atlas.managedImage=" + IMAGE, False),
+            ("atlas.customImageIconEnabled=true", True),
+            (managed + ",atlas.routing=disabled", False),
+            (managed + ",authorization.enabled=false", False),
+            (managed + ",atlas.enabled=false", False),
+        ]:
+            with self.subTest(setting=setting):
+                docs = self.render(VALUES, "--set", setting, all_resources=True)
+                icons = {
+                    d["kind"]: d
+                    for d in docs
+                    if d["metadata"]["name"] == "platform-app-icon"
+                }
+                job = next(
+                    d["spec"]["template"]["spec"]["containers"][0]
+                    for d in docs
+                    if d["kind"] == "Job"
+                    and d["metadata"]["name"].startswith(
+                        "platform-authentik-bootstrap-"
+                    )
+                )
+                env = {e["name"]: e.get("value") for e in job["env"]}
+                self.assertEqual(env["ATLAS_ICON_ENABLED"], str(enabled).lower())
+                if not enabled:
+                    self.assertEqual(icons, {})
+                    continue
+                self.assertEqual(set(icons), {"Ingress", "Middleware"})
+                self.assertEqual(
+                    icons["Middleware"]["spec"]["headers"]["customRequestHeaders"],
+                    {
+                        "X-Authentik-Uid": "",
+                        "Cookie": "",
+                        "Authorization": "",
+                        "Proxy-Authorization": "",
+                    },
+                )
+                ingress = icons["Ingress"]["spec"]
+                self.assertEqual(ingress["ingressClassName"], "traefik")
+                (rule,) = ingress["rules"]
+                self.assertEqual(rule["host"], HOST)
+                (route,) = rule["http"]["paths"]
+                self.assertEqual(route["path"], path)
+                self.assertEqual(route["pathType"], "Exact")
+                self.assertEqual(
+                    route["backend"]["service"],
+                    {"name": "platform-atlas", "port": {"number": 8080}},
+                )
+                deployment = next(
+                    d["metadata"]
+                    for d in docs
+                    if d["kind"] == "Deployment"
+                    and d["metadata"]["name"] == "platform-atlas"
+                )
+                self.assertEqual(
+                    deployment["annotations"]["home-platform.hehmde.dev/app-icon-path"],
+                    path,
+                )
+                router = "traefik.ingress.kubernetes.io/router."
+                annotations = icons["Ingress"]["metadata"]["annotations"]
+                self.assertEqual(annotations[router + "priority"], "11000")
+                self.assertEqual(
+                    annotations[router + "middlewares"],
+                    "platform-platform-app-icon@kubernetescrd",
+                )
+
     def test_strict_boolean_values(self):
         for key in [
             "atlas.enabled",
             "atlas.manualRunsEnabled",
+            "atlas.customImageIconEnabled",
             "atlas.useManagedImage",
             "atlas.discoverAllByDefault",
             "authorization.enabled",

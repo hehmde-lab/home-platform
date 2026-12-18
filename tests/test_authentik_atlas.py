@@ -12,6 +12,7 @@ FILES = Path(__file__).resolve().parents[1] / "helm/home-platform/files"
 UID = "a" * 64
 ORIGIN = "https://platform-gateway.example.ts.net"
 URL = ORIGIN + "/atlas/"
+ICON = URL + ".well-known/app-icon.png"
 
 
 class AtlasLauncherTests(unittest.TestCase):
@@ -53,8 +54,8 @@ class AtlasLauncherTests(unittest.TestCase):
         self.apps.objects.create.assert_not_called()
         self.policies.objects.create.assert_not_called()
 
-    def register(self):
-        self.configure(UID, URL)
+    def register(self, icon_enabled=False):
+        self.configure(UID, URL, icon_enabled)
         app = self.apps.objects.create
         policy = self.policies.objects.create
         self.app = SimpleNamespace(
@@ -102,15 +103,21 @@ class AtlasLauncherTests(unittest.TestCase):
             self.assertIs(scope["check"](SimpleNamespace(user=user)), allowed)
 
     def test_repeat_hide_and_restore_keep_the_same_policy(self):
-        self.register()
-        self.configure(UID, URL)
+        self.register(icon_enabled=True)
+        self.assertEqual(self.app.meta_icon, ICON)
+        self.configure(UID, URL, True)
         self.app.save.assert_not_called()
-        self.configure(UID, "")
+        self.configure(UID, "", True)
         self.assertTrue(self.app.meta_hide)
         self.assertEqual(self.app.meta_launch_url, "")
+        self.assertEqual(self.app.meta_icon, "")
         self.configure(UID, URL)
         self.assertFalse(self.app.meta_hide)
         self.assertEqual(self.app.meta_launch_url, URL)
+        self.assertEqual(self.app.meta_icon, "")
+        self.configure(UID, URL, True)
+        self.assertEqual(self.app.meta_icon, ICON)
+        self.assertIn("meta_icon", self.app.save.call_args.kwargs["update_fields"])
         for model in (self.apps, self.policies, self.bindings):
             model.objects.create.assert_called_once()
 
