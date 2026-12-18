@@ -4,27 +4,25 @@ import json
 import re
 import sys
 
+ATLAS_IMAGE = r"ghcr\.io/hehmde-lab/home-platform/atlas@sha256:[a-f0-9]{64}"
+ATLAS_CONFLICT = (
+    'Upgrade "home-platform" failed: conflict occurred while applying object '
+    "platform/platform-atlas apps/v1, Kind=Deployment: Apply failed with 1 conflict: "
+    'conflict with "helm" using apps/v1: .spec.template.spec.containers[name="atlas"].image'
+)
+IMAGE_PATH = (
+    "f:spec",
+    "f:template",
+    "f:spec",
+    "f:containers",
+    'k:{"name":"atlas"}',
+    "f:image",
+)
 
-def verify_release(releases, target, managed):
-    if not isinstance(releases, list):
-        raise ValueError("Invalid Helm release listing.")
-    if not managed:
-        if releases:
-            raise ValueError(
-                "Existing unmanaged Home Platform release; follow recovery guidance."
-            )
-        return
-    if len(releases) != 1 or releases[0].get("name") != "home-platform":
-        raise ValueError(
-            "Cannot find the managed Home Platform release; follow recovery guidance."
-        )
-    release = releases[0]
-    if release.get("status") != "deployed":
-        raise ValueError(
-            "Home Platform is not deployed; inspect the failed or pending release."
-        )
+
+def check_version(chart, target):
     installed = re.fullmatch(
-        r"home-platform-0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", release["chart"]
+        r"home-platform-0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", chart
     )
     if not installed:
         raise ValueError("Unrecognized installed chart version.")
@@ -34,6 +32,162 @@ def verify_release(releases, target, managed):
         raise ValueError(
             "Published chart is older than the installed release; refusing downgrade."
         )
+
+
+def verify_release(releases, target, managed, source="", architecture=""):
+    if not isinstance(releases, list):
+        raise ValueError("Invalid Helm release listing.")
+    if not managed:
+        if releases:
+            raise ValueError(
+                "Existing unmanaged Home Platform release; follow recovery guidance."
+            )
+        return ""
+    if len(releases) != 1 or releases[0].get("name") != "home-platform":
+        raise ValueError(
+            "Cannot find the managed Home Platform release; follow recovery guidance."
+        )
+    release = releases[0]
+    revision = str(release.get("revision", ""))
+    if release.get("status") == "deployed":
+        check_version(release["chart"], target)
+        return ""
+    if (
+        architecture != "aarch64"
+        or release.get("status") != "failed"
+        or release.get("chart") != "home-platform-" + target
+        or release.get("app_version") != source
+        or not re.fullmatch("[a-f0-9]{40}", source)
+        or not re.fullmatch("[1-9][0-9]*", revision)
+    ):
+        raise ValueError(
+            "Home Platform is not deployed; inspect the failed or pending release."
+        )
+    return revision
+
+
+def recovery_revision(history, target, source, failed_revision):
+    if not isinstance(history, list) or len(history) != 2:
+        raise ValueError("Expected the two latest Home Platform revisions.")
+    previous, failed = history
+    if (
+        failed_revision < 2
+        or failed.get("revision") != failed_revision
+        or failed.get("status") != "failed"
+        or failed.get("description") != ATLAS_CONFLICT
+        or failed.get("chart") != "home-platform-" + target
+        or failed.get("app_version") != source
+        or not re.fullmatch("[a-f0-9]{40}", source)
+        or previous.get("status") != "deployed"
+        or previous.get("revision") != failed_revision - 1
+        or not re.fullmatch("[a-f0-9]{40}", previous.get("app_version", ""))
+    ):
+        raise ValueError("Home Platform is not deployed; inspect the failed release.")
+    check_version(previous["chart"], target)
+    return previous["revision"]
+
+
+def managed_image(values, overrides):
+    atlas = values.get("atlas", {})
+    saved = overrides.get("atlas", {})
+    if (
+        not flag(atlas, "enabled", True)
+        or not flag(atlas, "useManagedImage")
+        or atlas.get("image", "") != ""
+        or saved.get("image", "") != ""
+        or "managedImage" in saved
+    ):
+        return ""
+    image = atlas.get("managedImage", "")
+    if not re.fullmatch(ATLAS_IMAGE, image):
+        raise ValueError("Invalid managed Atlas image.")
+    return image
+
+
+def image_claims(meta):
+    for index, entry in enumerate(meta.get("managedFields", [])):
+        fields = entry.get("fieldsV1", {})
+        for key in IMAGE_PATH:
+            if key not in fields:
+                break
+            fields = fields[key]
+        else:
+            if fields != {}:
+                raise ValueError("Malformed Atlas image field claim.")
+            yield index, entry
+
+
+def atlas_patch(deployment, expected_image, *, required=True):
+    """Relinquish only the duplicate Helm Update claim. Helm applies the new image."""
+    meta = deployment.get("metadata", {})
+    claims = list(image_claims(meta))
+    # A healthy release without duplicate Helm ownership follows normal Helm
+    # upgrade rules. Recovery and post-patch verification require Apply.
+    if not required:
+        operations = {
+            e.get("operation") for _, e in claims if e.get("manager") == "helm"
+        }
+        if not {"Apply", "Update"} <= operations:
+            return []
+
+    annotations = meta.get("annotations", {})
+    if (
+        deployment.get("apiVersion") != "apps/v1"
+        or deployment.get("kind") != "Deployment"
+        or meta.get("name") != "platform-atlas"
+        or meta.get("namespace") != "platform"
+        or meta.get("deletionTimestamp")
+        or meta.get("labels", {}).get("app.kubernetes.io/managed-by") != "Helm"
+        or annotations.get("meta.helm.sh/release-name") != "home-platform"
+        or annotations.get("meta.helm.sh/release-namespace") != "platform"
+        or not all(
+            isinstance(meta.get(k), str) and meta[k] for k in ("uid", "resourceVersion")
+        )
+    ):
+        raise ValueError("Unexpected Atlas Deployment ownership or identity.")
+    containers = deployment["spec"]["template"]["spec"]["containers"]
+    indices = [i for i, c in enumerate(containers) if c.get("name") == "atlas"]
+    if (
+        len(indices) != 1
+        or not re.fullmatch(ATLAS_IMAGE, expected_image)
+        or containers[indices[0]].get("image") != expected_image
+    ):
+        raise ValueError("Live Atlas image differs from the deployed managed image.")
+
+    owners = {}
+    for i, entry in claims:
+        operation = entry.get("operation")
+        if (
+            entry.get("manager") != "helm"
+            or entry.get("apiVersion") != "apps/v1"
+            or entry.get("fieldsType") != "FieldsV1"
+            or entry.get("subresource")
+            or operation not in ("Apply", "Update")
+            or operation in owners
+        ):
+            raise ValueError("Unexpected Atlas image field manager.")
+        owners[operation] = i
+    if "Apply" not in owners:
+        raise ValueError("No Helm Apply owner for the Atlas image.")
+    if "Update" not in owners:
+        return []
+    field = f"/metadata/managedFields/{owners['Update']}/fieldsV1/" + "/".join(
+        IMAGE_PATH
+    )
+    return [
+        {"op": "test", "path": "/metadata/uid", "value": meta["uid"]},
+        {
+            "op": "test",
+            "path": "/metadata/resourceVersion",
+            "value": meta["resourceVersion"],
+        },
+        {
+            "op": "test",
+            "path": f"/spec/template/spec/containers/{indices[0]}/image",
+            "value": expected_image,
+        },
+        {"op": "remove", "path": field},
+    ]
 
 
 def flag(section, key, default=False):
@@ -104,15 +258,32 @@ def identity_state(values, gateway_name):
 
 def main():
     data = json.load(sys.stdin)
+    sys.stdout.reconfigure(newline="\n")
     if sys.argv[1] == "release":
-        verify_release(data, sys.argv[2], sys.argv[3] == "true")
-    elif sys.argv[1] == "atlas":
-        sys.stdout.reconfigure(newline="\n")
-        print(str(default_manual_runs(data, sys.argv[2])).lower())
-    elif sys.argv[1] == "identity":
+        print(
+            verify_release(
+                data, sys.argv[2], sys.argv[3] == "true", sys.argv[4], sys.argv[5]
+            )
+        )
+    elif sys.argv[1] == "history":
+        print(recovery_revision(data, sys.argv[2], sys.argv[3], int(sys.argv[4])))
+    elif sys.argv[1] == "patch":
+        patch = atlas_patch(data, sys.argv[2], required=sys.argv[3] != "optional")
+        if patch:
+            print(json.dumps(patch, separators=(",", ":")))
+    elif sys.argv[1] == "failed-image":
+        if managed_image(*data) != sys.argv[2]:
+            raise ValueError(
+                "Failed release does not target the published managed Atlas image."
+            )
+    elif sys.argv[1] == "state":
+        values, overrides = data
+        state = identity_state(values, sys.argv[2])
+        if sys.argv[3]:
+            state["manual"] = default_manual_runs(overrides, sys.argv[3])
+            state["image"] = managed_image(values, overrides)
         # Bash reads fixed names and validated values as data, never as shell code.
-        sys.stdout.reconfigure(newline="\n")
-        for key, value in identity_state(data, sys.argv[2]).items():
+        for key, value in state.items():
             print(f"{key}={str(value).lower()}")
     else:
         raise ValueError("Unknown release check.")

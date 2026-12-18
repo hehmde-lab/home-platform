@@ -232,6 +232,19 @@ Apps opt in via `platformBootstrap.enabled` and receive immutable local copies t
 
 ## Common failures
 
-- **Setup refuses an upgrade.** Check `helm history home-platform -n platform`, release status and resource ownership. Unmanaged or failed releases, downgrades, legacy database resources and missing Silo state require separate recovery. Preserve the existing data and credentials.
+- **Helm reports one conflict with `helm` on the Atlas container image.** Follow [Atlas image recovery](#atlas-image-recovery) through normal platform setup.
+- **Setup refuses an upgrade.** Check `helm history home-platform -n platform`, release status and resource ownership. Unmanaged releases, other failed or pending upgrades, downgrades, legacy database resources and missing Silo state require separate recovery. Preserve the existing data and credentials.
 - **Claims remain pending.** Check the node label, prepared paths and claim names. The storage creation flags are independent of server enablement. A path or size change cannot migrate data.
 - **An upgrade partially applied.** Compare the failed revision and last working manifest with live resources. Check controller ownership before retrying. Avoid forced replacement, chart-wide adoption or automatic rollback. Rehearse any ownership transfer before removing resources from an old release.
+
+### Atlas image recovery
+
+For a failed full setup, rerun `sudo bash scripts/setup-home-platform.sh` from the updated checkout. Full setup continues through gateway publication. If the failed run was a staged maintenance upgrade, repeat its original setup command to preserve the intended gateway stage.
+
+On managed ARM64 installations, when the chart changes the managed Atlas digest, setup checks whether Helm's `Apply` and `Update` entries both claim the Atlas container's image. Kubernetes treats these as distinct owners even though both entries say `helm`.
+
+Setup can retry a failed upgrade only when the latest revision reports this exact single conflict, its chart version and source commit match the selected chart, and the preceding revision is deployed. Setup reads that deployed revision's values and verifies the failed revision targeted the published image. A custom image pin, a different live digest or unexpected ownership stops automatic recovery.
+
+Setup checks the Deployment's release metadata, UID, resource version and image before removing only the duplicate `Update` claim on that field. It verifies that `Apply` still owns the image and lets the normal Helm upgrade change the digest. If interrupted after the repair, setup can resume with `Apply` as the sole owner. No rollback or force flag is needed.
+
+After setup, check that the latest revision is deployed and `kubectl -n platform rollout status deployment/platform-atlas` succeeds. If the checks fail, inspect Helm history and the Deployment's managed fields before making further changes.

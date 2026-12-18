@@ -94,7 +94,8 @@ initialize_host() {
 }
 
 resolve_platform_chart() {
-  local path chart_metadata chart_source chart_values
+  local path chart_metadata chart_values
+  atlas_image=
   for path in /root/.config /root/.config/helm /root/.config/helm/registry "$HELM_REGISTRY_CONFIG"; do
     [[ ! -L $path ]] || fail "Refusing symlinked Helm config path: $path"
   done
@@ -235,27 +236,82 @@ check_provider_migration() {
   fi
 }
 
+platform_listing() {
+  helm list --namespace platform --filter '^home-platform$' -o json
+}
+
+platform_values() {
+  local values overrides='{}'
+  local revision_args=()
+  if [[ -n $1 ]]; then revision_args=(--revision "$1"); fi
+  values=$(helm get values home-platform --namespace platform --all -o json "${revision_args[@]}") || return 1
+  if [[ $architecture == aarch64 ]]; then
+    # Only stored overrides survive --reset-then-reuse-values. Distinguish
+    # explicit pins from inherited chart defaults without exposing either set.
+    overrides=$(helm get values home-platform --namespace platform -o json "${revision_args[@]}") || return 1
+  fi
+  printf '[%s,%s]' "$values" "$overrides"
+}
+
+atlas_image_patch() {
+  kubectl -n platform get deployment platform-atlas -o json --show-managed-fields |
+    python3 "$SCRIPT_DIR/release/platform-release.py" patch "$previous_image" "$1"
+}
+
+check_release_unchanged() {
+  local marker current
+  marker=$(kubectl -n platform get configmap home-platform-fresh-install --ignore-not-found -o name)
+  current=$(platform_listing)
+  [[ $marker == configmap/home-platform-fresh-install && $current == "$release_listing" ]] ||
+    fail 'Home Platform release changed during Atlas inspection. Restart setup.'
+}
+
+prepare_atlas_upgrade() {
+  local patch
+  patch=$(atlas_image_patch "$repair_mode")
+  check_release_unchanged
+  if [[ -n $patch ]]; then
+    echo 'Removing the duplicate Helm Update claim on the Atlas image before upgrade.'
+    kubectl -n platform patch deployment platform-atlas --type=json -p "$patch" -o name
+    patch=$(atlas_image_patch required)
+    [[ -z $patch ]] || fail 'Duplicate Atlas image ownership remains. Inspect the Deployment before retrying.'
+    check_release_unchanged
+  fi
+  # Only the first upgrade in this stage changes the managed image.
+  previous_image=
+}
+
 inspect_installation() {
-  local requested=$1 marker snapshot key value condition
+  local requested=$1 marker snapshot key value condition failed revision=''
   marker=$(kubectl -n platform get configmap home-platform-fresh-install --ignore-not-found -o name)
   upgrading=false
   if [[ -n $marker ]]; then upgrading=true; fi
   # Helm 4 lists all statuses. Inspection errors must never imply a fresh host.
-  helm list --namespace platform --filter '^home-platform$' -o json |
-    python3 "$SCRIPT_DIR/release/platform-release.py" release "$chart_version" "$upgrading"
+  release_listing=$(platform_listing)
+  failed=$(python3 "$SCRIPT_DIR/release/platform-release.py" release "$chart_version" "$upgrading" "$chart_source" "$architecture" <<<"$release_listing")
+  repair_mode=optional
+  if [[ -n $failed ]]; then
+    repair_mode=required
+    revision=$(helm history home-platform --namespace platform --max 2 -o json |
+      python3 "$SCRIPT_DIR/release/platform-release.py" history "$chart_version" "$chart_source" "$failed")
+    platform_values "$failed" | python3 "$SCRIPT_DIR/release/platform-release.py" failed-image "$atlas_image"
+  fi
   check_storage
   state=()
   upgrade_guard=false
   default_manual_runs=true
+  previous_image=
   if $upgrading; then
-    snapshot=$(helm get values home-platform --namespace platform --all -o json |
-      python3 "$SCRIPT_DIR/release/platform-release.py" identity "$gateway_name")
+    snapshot=$(platform_values "$revision" |
+      python3 "$SCRIPT_DIR/release/platform-release.py" state "$gateway_name" "$atlas_image")
     while IFS='=' read -r key value; do state[$key]=$value; done <<<"$snapshot"
     if [[ $architecture == aarch64 ]]; then
-      # --all includes inherited chart defaults. Only stored overrides survive
-      # --reset-then-reuse-values and should take precedence over this default.
-      default_manual_runs=$(helm get values home-platform --namespace platform -o json |
-        python3 "$SCRIPT_DIR/release/platform-release.py" atlas "$atlas_image")
+      default_manual_runs=${state[manual]}
+      if [[ -n ${state[image]} && ${state[image]} != "$atlas_image" ]]; then
+        previous_image=${state[image]}
+      elif [[ -n $failed ]]; then
+        fail 'Failed release is not a managed Atlas image upgrade. Inspect Helm history.'
+      fi
     fi
     if ! enabled shared; then check_provider_migration; fi
     if enabled slots; then
@@ -322,6 +378,7 @@ prepare_installation() {
 upgrade_platform() {
   local args=(upgrade --install home-platform "$PLATFORM_CHART" --version "$chart_version" --namespace platform)
   if $upgrading; then args+=(--reset-then-reuse-values); fi
+  if [[ -n $previous_image ]]; then prepare_atlas_upgrade; fi
   helm "${args[@]}" --set tailscaleOperator.enabled=true "$@"
   upgrading=true
 }

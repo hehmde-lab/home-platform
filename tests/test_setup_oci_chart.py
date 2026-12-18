@@ -10,6 +10,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from test_atlas_image_recovery import CONFLICT, IMAGE, claim, deployment
+
 ROOT = Path(__file__).resolve().parents[1]
 BASH = r"C:\Program Files\Git\bin\bash.exe" if os.name == "nt" else shutil.which("bash")
 SHA = "a" * 40
@@ -61,18 +63,26 @@ class SetupOciTests(unittest.TestCase):
             touch "$AUTH_FILE" ;;
           'list --namespace')
             [[ -z ${TEST_LIST_FAIL:-} ]] || exit 1
+            if [[ ${TEST_RELEASE:-} ]]; then
+              if [[ -f $AUTH_FILE.installed ]]; then echo "$TEST_UPGRADED"
+              elif [[ -f $AUTH_FILE.inspected && ${TEST_CONCURRENT:-} ]]; then echo '[]'
+              else echo "$TEST_RELEASE"; fi
+              exit 0
+            fi
             if [[ ${TEST_EXISTING:-} || ${TEST_UNMANAGED:-} || -f $AUTH_FILE.installed ]]; then
               status=deployed
               if [[ ${TEST_FAILED_RELEASE:-} ]]; then status=failed; fi
               echo '[{"name":"home-platform","status":"'"$status"'","chart":"home-platform-'"${TEST_INSTALLED_VERSION:-0.1.1}"'"}]'
             else echo '[]'; fi ;;
+          'history home-platform') echo "${TEST_HISTORY:-[]}" ;;
           'get values')
             if [[ $* != *' --all '* ]]; then
               [[ -z ${TEST_OVERRIDE_FAILURE:-} ]] || exit 1
               echo "$TEST_OVERRIDES"
               exit 0
             fi
-            if [[ -f $AUTH_FILE.gateway ]]; then echo "$TEST_ACTIVE"
+            if [[ $* == *'--revision 22'* || ( ${TEST_UPGRADED:-} && -f $AUTH_FILE.installed ) ]]; then echo "$TEST_NEW_VALUES"
+            elif [[ -f $AUTH_FILE.gateway ]]; then echo "$TEST_ACTIVE"
             elif [[ -f $AUTH_FILE.isolated ]]; then echo "$TEST_ISOLATED"
             else echo "$TEST_VALUES"; fi ;;
           'upgrade --install')
@@ -86,6 +96,17 @@ class SetupOciTests(unittest.TestCase):
             "kubectl",
             """echo "kubectl $*" >> "$TRACE"
         if env | grep -Eq 'fixture-registry-token|fixture-auth-token'; then exit 97; fi
+        if [[ $* == *'get deployment platform-atlas '*'--show-managed-fields'* ]]; then
+          touch "$AUTH_FILE.inspected"
+          if [[ -f $AUTH_FILE.patched ]]; then echo "$TEST_PATCHED"; else echo "$TEST_LIVE"; fi
+          exit 0
+        fi
+        if [[ $* == *'patch deployment platform-atlas '* ]]; then
+          [[ -z ${TEST_PATCH_FAIL:-} ]] || exit 1
+          touch "$AUTH_FILE.patched"
+          echo deployment.apps/platform-atlas
+          exit 0
+        fi
         if [[ $* == '-n platform get deployment platform-atlas --ignore-not-found '* ]]; then
           [[ -z ${TEST_ATLAS_READ_ERROR:-} ]] || exit 1
           echo "${TEST_ATLAS_DEPLOYED:-}"
@@ -1250,6 +1271,102 @@ class SetupOciTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("identity changed", result.stderr)
         self.assertNotIn("authorization.enabled=true", trace)
+
+    def atlas_transition(self, failed=True, **options):
+        self.auth.touch()
+        previous = {
+            "revision": 21,
+            "chart": "home-platform-0.43.1",
+            "app_version": "d" * 40,
+            "status": "deployed",
+        }
+        conflict = {
+            "revision": 22,
+            "chart": "home-platform-0.45.1",
+            "app_version": SHA,
+            "status": "failed",
+            "description": CONFLICT,
+        }
+
+        def listing(entry):
+            release = dict(entry, name="home-platform", namespace="platform")
+            release["revision"] = str(entry["revision"])
+            release.pop("description", None)
+            return json.dumps([release])
+
+        def values(image):
+            data = self.gateway_values(enabled=True, published=True)
+            data["atlas"] = {
+                "enabled": True,
+                "useManagedImage": True,
+                "managedImage": image,
+                "image": "",
+            }
+            return json.dumps(data)
+
+        defaults = {
+            "TEST_EXISTING": "1",
+            "TEST_TARGET_VERSION": "0.45.1",
+            "TEST_RELEASE": listing(conflict if failed else previous),
+            "TEST_HISTORY": json.dumps([previous, conflict]),
+            "TEST_UPGRADED": listing(dict(conflict, status="deployed", revision=23)),
+            "TEST_VALUES": values(IMAGE),
+            "TEST_NEW_VALUES": values(ATLAS_IMAGE),
+            "TEST_OVERRIDES": '{"atlas":{"useManagedImage":true}}',
+            "TEST_LIVE": json.dumps(deployment(claim("Apply"), claim("Update"))),
+            "TEST_PATCHED": json.dumps(deployment(claim("Apply"))),
+        }
+        return self.run_setup(full_setup=True, **(defaults | options))
+
+    def test_full_setup_recovers_atlas_then_reruns_without_patching(self):
+        shutil.copytree(ROOT / "scripts/metrics", self.root / "scripts/metrics")
+        result, trace = self.atlas_transition(
+            TEST_ATLAS_DEPLOYED="home-platform:platform:true"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        patch = "patch deployment platform-atlas"
+        self.assertEqual(trace.count(patch), 1)
+        self.assertLess(trace.index("--revision 21"), trace.index(patch))
+        self.assertLess(trace.index("--revision 22"), trace.index(patch))
+        self.assertLess(trace.index(patch), trace.index("helm upgrade"))
+        self.assertIn("systemctl enable --now atlas-host-metrics.timer", trace)
+        self.assertNotIn("--force", trace)
+        self.assertNotIn("helm rollback", trace)
+        self.trace.unlink()
+        result, trace = self.atlas_transition(
+            TEST_ATLAS_DEPLOYED="home-platform:platform:true"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn(patch, trace)
+
+    def test_deployed_atlas_transition_repairs_before_upgrade(self):
+        result, trace = self.atlas_transition(failed=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLess(trace.index("patch deployment"), trace.index("helm upgrade"))
+        self.assertNotIn("helm history", trace)
+
+    def test_unsafe_atlas_recovery_cannot_reach_upgrade(self):
+        for options in (
+            {"TEST_CONCURRENT": "1"},
+            {
+                "TEST_LIVE": json.dumps(
+                    deployment(claim("Apply"), claim("Update", "other"))
+                )
+            },
+            {"TEST_OVERRIDES": json.dumps({"atlas": {"image": IMAGE}})},
+            {"TEST_NEW_VALUES": "{}"},
+            {"TEST_PATCH_FAIL": "1"},
+            {"TEST_PATCHED": json.dumps(deployment(claim("Apply"), claim("Update")))},
+        ):
+            with self.subTest(options=options):
+                self.trace.unlink(missing_ok=True)
+                self.root.joinpath("auth.inspected").unlink(missing_ok=True)
+                self.root.joinpath("auth.patched").unlink(missing_ok=True)
+                result, trace = self.atlas_transition(**options)
+                self.assertNotEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("helm upgrade", trace)
+                if not {"TEST_PATCH_FAIL", "TEST_PATCHED"}.intersection(options):
+                    self.assertNotIn("patch deployment", trace)
 
     def test_existing_release_refuses_failed_status(self):
         self.auth.touch()

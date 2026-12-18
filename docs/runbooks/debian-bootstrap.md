@@ -183,10 +183,16 @@ If host metrics setup fails after Helm succeeds, check
 [publisher permissions](../platform-chart.md#atlas-metrics). Fix the cause
 and rerun setup with `--platform-only` to preserve the gateway stage.
 
+If Helm reports a single conflict with `helm` on the `platform-atlas` container
+image, repeat the original setup command from the updated checkout. Full
+setup continues through gateway publication. Keep the original stage for
+maintenance runs. Setup checks the [Atlas recovery conditions](../platform-chart.md#atlas-image-recovery)
+before retrying the upgrade.
+
 If DNS discovery failed after the base release deployed, check the operator
 and its API permissions before retrying. For other failures, inspect Helm
 history, resource ownership, volumes and namespace events. Setup stops for
-unmanaged, failed or pending releases, downgrades, legacy database resources
+unmanaged releases, other failed or pending upgrades, downgrades, legacy database resources
 or missing Silo state. A partial installation can leave the management marker
 without a usable release. Preserve that state while planning recovery. Avoid
 forced adoption, blind rollback or deleting volumes to get past a check.
