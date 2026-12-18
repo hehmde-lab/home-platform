@@ -223,7 +223,7 @@ atlas:
   customImageIconEnabled: false
   # Managed setup selects this image after administrator bootstrap.
   useManagedImage: false
-  managedImage: ghcr.io/hehmde-lab/home-platform/atlas@sha256:dbeff46d80ee6fe6b20d66a77dfeb6f758e9e80c611978ac057cd2476dd90bb7
+  managedImage: ghcr.io/hehmde-lab/home-platform/atlas@sha256:ed32da853244f56f2777c9614aefc1c731b84a62105a08cb53f81127dbf19e00
   # auto uses [platform] for standalone installs and ["*"] for managed discovery.
   # An explicit nonempty list always takes precedence, including [platform].
   namespaces: auto
