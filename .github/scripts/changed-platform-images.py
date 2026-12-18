@@ -12,6 +12,11 @@ IMAGES = [
         "upstream": "https://github.com/hehmde-lab/home-platform",
     },
     {
+        "image": "backup",
+        "context": "./images/backup",
+        "upstream": "https://github.com/hehmde-lab/home-platform",
+    },
+    {
         "image": "mc",
         "context": "./images/mc",
         "upstream": "https://github.com/minio/mc",

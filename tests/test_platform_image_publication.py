@@ -16,6 +16,7 @@ SELECTOR = ROOT / ".github/scripts/changed-platform-images.py"
 ZERO = "0" * 40
 CONTEXTS = {
     "atlas": "./images/atlas",
+    "backup": "./images/backup",
     "mc": "./images/mc",
     "kubectl": "./images/kubectl",
 }
@@ -76,6 +77,7 @@ class ImageSelectionTests(unittest.TestCase):
             self.select(first, second), {"mc": "./images/mc", "atlas": "./images/atlas"}
         )
         self.write("images/kubectl/extra")
+        self.write("images/backup/export.py")
         self.assertEqual(self.select(first, self.commit()), CONTEXTS)
 
     def test_unrelated_changes_and_reverts(self):
@@ -131,6 +133,16 @@ class PlatformImagePublicationTests(unittest.TestCase):
         self.assertIn("matrix.image", publish["concurrency"]["group"])
         build = next(step for step in publish["steps"] if step.get("id") == "build")
         self.assertEqual(build["with"]["context"], "${{ matrix.context }}")
+        self.assertEqual(build["with"]["platforms"], "linux/arm64")
+        self.assertIn(
+            "run-${{ github.run_id }}-${{ github.run_attempt }}", build["with"]["tags"]
+        )
+        scan = next(step for step in publish["steps"] if step.get("id") == "scan")
+        self.assertEqual(
+            scan["env"]["IMAGE_DIGEST"], "${{ steps.build.outputs.digest }}"
+        )
+        self.assertIn("scan-reports/image.txt", scan["run"])
+        self.assertIn("trivy-${{ matrix.image }}", str(publish["steps"]))
         for context in CONTEXTS.values():
             self.assertTrue((ROOT / context / "Dockerfile").is_file())
         self.assertFalse((ROOT / "images/silo/Dockerfile").exists())

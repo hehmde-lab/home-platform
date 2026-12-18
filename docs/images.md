@@ -1,6 +1,6 @@
 # Images and runtime dependencies
 
-The managed server uses upstream PostgreSQL, Silo and Authentik images. Home Platform builds Atlas and two short-lived provisioning tools. App teams choose their workload images. See [CI/CD](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/ci-cd.md) for publication, permissions and scan reports.
+The managed server uses upstream PostgreSQL, Silo and Authentik images. Home Platform builds Atlas, the backup exporter and two short-lived provisioning tools. App teams choose their workload images. See [CI/CD](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/ci-cd.md) for publication, permissions and scan reports.
 
 ## Implemented
 
@@ -14,6 +14,7 @@ The managed server uses upstream PostgreSQL, Silo and Authentik images. Home Pla
 | `ghcr.io/goauthentik/server:2026.8.5` pinned by digest | Authentik server, worker, bootstrap and reconciliation use this image. The application reconciliation hook pins it separately. Verify the two charts together. |
 | `ghcr.io/nginx/nginx-unprivileged:1.30.9-alpine` | The gateway's API error service handles authentication errors without sending an interactive login page to an API client. |
 | [Atlas](../images/atlas/Dockerfile) | The optional platform map runs as UID and GID 65532. Its Go 1.27.5 builder tests the module before cross-compiling a static server with embedded web assets. The runtime contains only that binary and uses the mounted Kubernetes CA for API requests. |
+| [Backup exporter](../images/backup/Dockerfile) | The host creates a short-lived Pod from the chart's `home-platform-backup-export` PodTemplate. The Pod runs as UID and GID 65532. The host invokes `/usr/bin/python3 /app/export.py` over `kubectl exec -i` and handles disk access and K3s recovery material. Debian 13 supplies PostgreSQL 17 clients and the S3 SDK for Python. Keep the client major version compatible with the database server. |
 | [mc](../images/mc/Dockerfile) | Silo provisioning uses `silo.clientImage` in the application chart. The Dockerfile builds the pinned S3 administration client from source and includes its AGPL license in the Debian slim runtime. |
 | [kubectl](../images/kubectl/Dockerfile) | `tooling.kubectlImage` combines kubectl 1.36.8 with BusyBox shell tools. It creates or checks the app Secret and reads credentials into the provisioning Jobs. |
 
@@ -38,6 +39,7 @@ The [platform image workflow](../.github/workflows/publish-platform-images.yml) 
 | Directory | Image |
 | --- | --- |
 | `images/atlas/` | `atlas` |
+| `images/backup/` | `backup` |
 | `images/mc/` | `mc` |
 | `images/kubectl/` | `kubectl` |
 
@@ -46,6 +48,8 @@ Adding, editing or deleting a file in a directory counts. Moving a file between 
 There is no weekly or manual full rebuild. Retry a failed image job from its original GitHub Actions run only if no newer build has superseded it. Rerunning an older job can move `latest` backwards. Review upstream security updates and change the affected Dockerfile or dependency pin to publish a new build.
 
 Review the `trivy-atlas` artifact and copy the full reference from its `image.txt` into `atlas.managedImage` in the [platform chart](../helm/home-platform/values.yaml). Verify the exact dashboard icon endpoint and set the [chart annotation](../helm/home-platform/Chart.yaml) `home-platform.hehmde.dev/atlas-icon-image` to the same reference. This identifies the verified build even when a release overrides the image in its values. Publish that chart after the image is available. [Managed ARM64 setup](platform-chart.md#atlas) uses the new digest on the next run unless the operator pinned `atlas.image`. Keep the previous digest for rollback. Publication leaves the running cluster unchanged.
+
+For the backup exporter, build locally with `docker build --platform linux/arm64 ./images/backup`. Review the `trivy-backup` artifact and set `backup.image` to the full `ghcr.io/hehmde-lab/home-platform/backup@sha256:…` reference from `image.txt` in the [backup PodTemplate](runbooks/backup-restore.md). Publish the image before the chart update. A PodTemplate image update applies to future exports. Keep the matching host scripts and prior image digest for rollback.
 
 ## Select and update a build
 
