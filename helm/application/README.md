@@ -29,6 +29,32 @@ Each component opts into its own groups through `config.uses`. Here only the API
 
 These names are reserved in `config.env`. The chart references individual keys in the app's restricted Secret and renders non-secret settings directly in the Pod template. Changes to these settings roll the affected Deployments. For signed media, request both `gateway` and `media` on the component issuing signed URLs. Registration and route activation remain separate operator actions.
 
+## Scheduled components
+
+A component with `cronJob` creates one [Kubernetes CronJob](https://kubernetes.io/docs/concepts/workloads/controllers/cron-jobs/). Its image runs a batch once and exits. The chart gives it the same image, registry, Pod security, resource and `config.uses` conventions as an ordinary component. It has no Service, HTTP port or gateway route.
+
+```yaml
+components:
+  summary:
+    cronJob:
+      schedule: "0 3 * * *"
+      timeZone: Etc/UTC
+      startingDeadlineSeconds: 900
+      activeDeadlineSeconds: 3600
+      backoffLimit: 0
+    config:
+      uses: [database]
+    resources:
+      requests: { cpu: 100m, memory: 128Mi }
+      limits: { cpu: "1", memory: 512Mi }
+infrastructure:
+  database: { enabled: true, username: example_user }
+```
+
+Supply a five-field numeric cron expression and an IANA time zone. Keep `<release>-<component>` within 52 characters. Omit replicas, Services, probes and routes for this component. Each run uses `restartPolicy: Never`. The chart defaults `concurrencyPolicy` to `Forbid` and also supports `Allow` and `Replace`. The two deadlines and retry limit are optional. Here Kubernetes can start a missed 03:00 UTC run up to 15 minutes late, limits each Job to one hour and allows no retries. Make work idempotent because the scheduler can miss or duplicate a start.
+
+The presence of `cronJob` selects the workload type. Omit `config` if the job needs no platform services or settings. Before rollout, render the selected chart version and verify the CronJob and image digest. Older charts may ignore `cronJob` and create a continuously restarting Deployment. Configuration changes apply to future Jobs. Check for running Jobs before changing the schedule or rolling back.
+
 ## Protected paths
 
 List each public-facing component path under `gateway.routes`, for example `{ path: /reports, component: analytics, type: ui }`. Use `type: ui` for interactive sign-in or `type: api` for API errors. Both require authentication and app group membership. A component can serve several paths or stay internal. Set `gateway.basePath` once to override the default `/<slug>`. A single route defaults to `/`. Each optional `targetPath` replaces the route prefix at the component and defaults to `path`. See [routing, portal launch and migration](https://github.com/hehmde-lab/home-platform/blob/main/docs/application-chart.md#protected-component-paths).

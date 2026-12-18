@@ -213,3 +213,130 @@ class ComponentConfigTest(unittest.TestCase):
         del media["clientComponents"]
         self.values["componentDefaults"] = {"config": {"uses": ["media"]}}
         self.render("config must be declared per component")
+
+    def test_cron_job_alone_selects_a_scheduled_component(self):
+        self.values["components"]["worker"] = {
+            "cronJob": {"schedule": "0 3 * * *", "timeZone": "Etc/UTC"}
+        }
+        resources = self.render()
+        self.assertNotIn(("Deployment", "demo-worker"), resources)
+        self.assertNotIn(("Service", "demo-worker"), resources)
+        spec = resources["CronJob", "demo-worker"]["spec"]["jobTemplate"]["spec"]
+        pod = spec["template"]["spec"]
+        self.assertEqual(pod["restartPolicy"], "Never")
+        self.assertNotIn("env", pod["containers"][0])
+        self.assertNotIn("ports", pod["containers"][0])
+
+    def test_scheduled_component_preserves_private_pod_contract(self):
+        self.values["registryPullSecret"] = {"enabled": True}
+        digest = "sha256:" + "a" * 64
+        job = {
+            "schedule": "0 3 * * *",
+            "timeZone": "Etc/UTC",
+            "startingDeadlineSeconds": 900,
+            "activeDeadlineSeconds": 3600,
+            "backoffLimit": 0,
+        }
+        self.values["components"]["summary"] = {
+            "cronJob": job,
+            "config": {
+                "uses": ["database", "media"],
+                "env": {"LIMIT": 50},
+            },
+            "image": {"digest": digest},
+            "resources": {"limits": {"memory": "512Mi"}},
+            "nodeSelector": {"kubernetes.io/arch": "arm64"},
+            "podAnnotations": {"example.org/owner": "reports"},
+        }
+        resources = self.render()
+        self.assertNotIn(("Deployment", "demo-summary"), resources)
+        self.assertNotIn(("Service", "demo-summary"), resources)
+        self.assertIn(("Deployment", "demo-api"), resources)
+        self.assertIn(("Service", "demo-api"), resources)
+        cron = resources["CronJob", "demo-summary"]
+        self.assertEqual(cron["apiVersion"], "batch/v1")
+        self.assertEqual(cron["spec"]["concurrencyPolicy"], "Forbid")
+        spec = cron["spec"]["jobTemplate"]["spec"]
+        for key, expected in job.items():
+            source = (
+                spec
+                if key in ("activeDeadlineSeconds", "backoffLimit")
+                else cron["spec"]
+            )
+            self.assertEqual(source[key], expected)
+        template = spec["template"]
+        self.assertEqual(template["metadata"]["labels"], cron["metadata"]["labels"])
+        self.assertEqual(
+            template["metadata"]["annotations"]["example.org/owner"], "reports"
+        )
+        pod = template["spec"]
+        self.assertFalse(pod["automountServiceAccountToken"])
+        self.assertEqual(pod["restartPolicy"], "Never")
+        self.assertEqual(pod["imagePullSecrets"], [{"name": "ghcr-pull"}])
+        self.assertEqual(pod["nodeSelector"]["kubernetes.io/arch"], "arm64")
+        worker = pod["containers"][0]
+        api = resources["Deployment", "demo-api"]["spec"]["template"]["spec"][
+            "containers"
+        ][0]
+        self.assertEqual(worker["securityContext"], api["securityContext"])
+        self.assertEqual(worker["image"], f"ghcr.io/hehmde-lab/demo/summary@{digest}")
+        self.assertEqual(worker["resources"]["limits"]["memory"], "512Mi")
+        for field in ("ports", "readinessProbe", "livenessProbe", "envFrom"):
+            self.assertNotIn(field, worker)
+        env = {entry["name"]: entry for entry in worker["env"]}
+        self.assertEqual(env.pop("LIMIT")["value"], "50")
+        self.assertEqual(
+            env,
+            {
+                entry["name"]: entry
+                for entry in api["env"]
+                if entry["name"].startswith(("POSTGRES_", "SILO_"))
+            },
+        )
+        for service in ("postgres", "silo"):
+            policy = resources["NetworkPolicy", f"demo-{service}-access"]
+            peers = policy["spec"]["ingress"][0]["from"]
+            self.assertEqual(
+                {
+                    p["podSelector"]["matchLabels"]["app.kubernetes.io/component"]
+                    for p in peers
+                },
+                {"api", "summary"},
+            )
+
+    def test_invalid_scheduled_components_fail_closed(self):
+        job = {"schedule": "0 3 * * *", "timeZone": "Etc/UTC"}
+        worker = {"cronJob": job}
+        for malformed in (None, False, "", [], {}, {"timeZone": "Etc/UTC"}):
+            with self.subTest(cronJob=malformed):
+                self.values["components"]["worker"] = {"cronJob": malformed}
+                self.render("components.worker.cronJob")
+        for key, value in (
+            ("schedule", "0 0 3 * * *"),
+            ("schedule", "@daily"),
+            ("timeZone", ""),
+            ("concurrencyPolicy", "Never"),
+            ("backoffLimit", -1),
+            ("activeDeadlineSeconds", 0),
+            ("startingDeadlineSeconds", "900"),
+            ("suspend", True),
+        ):
+            with self.subTest(key=key, value=value):
+                self.values["components"]["worker"] = {
+                    **worker,
+                    "cronJob": {**job, key: value},
+                }
+                self.render(key)
+        for override, error in (
+            ({"config": {"unknown": True}}, "unknown components.worker.config key"),
+            ({"replicas": 1}, "replicas"),
+            ({"probes": "spring"}, "probes"),
+            ({"service": {}}, "service"),
+            ({"podLabels": {"app.kubernetes.io/component": "api"}}, "selectors"),
+        ):
+            with self.subTest(override=override):
+                self.values["components"]["worker"] = {**worker, **override}
+                self.render(error)
+        self.values["components"]["worker"] = worker
+        self.values["gateway"]["routes"][0]["component"] = "worker"
+        self.render("cannot target CronJob")

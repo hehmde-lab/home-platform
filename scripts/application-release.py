@@ -8,10 +8,30 @@ from pathlib import Path
 import re
 import stat
 import sys
+from urllib.parse import quote
 
 DNS_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 CHART_VERSION = r"0\.[1-9][0-9]*\.[1-9][0-9]*"
 COMMIT = r"[a-f0-9]{40}"
+
+
+def encoded_values_ref(ref):
+    # Validate Git ref syntax before encoding the entire name as one URL segment.
+    if (
+        ref == "@"
+        or ref.startswith("-")
+        or ref.endswith(".")
+        or ".." in ref
+        or "@{" in ref
+        or not ref.isprintable()
+        or any(char in " ~^:?*[\\" for char in ref)
+        or any(
+            not part or part.startswith(".") or part.endswith(".lock")
+            for part in ref.split("/")
+        )
+    ):
+        raise ValueError("Expected --values-ref with a branch, tag or commit SHA")
+    return quote(ref, safe="")
 
 
 def chart_identity(metadata, filename, requested):
@@ -343,6 +363,9 @@ def github_icon(path, output):
 def main():
     command, *args = sys.argv[1:]
     sys.stdout.reconfigure(newline="\n")
+    if command == "values-ref":
+        print(encoded_values_ref(*args))
+        return
     if command == "chart":
         print(chart_identity(sys.stdin.read(), *args))
         return

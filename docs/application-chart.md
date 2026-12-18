@@ -28,7 +28,8 @@ Expect an `example-app-web` Deployment using `ghcr.io/hehmde-lab/example-app/web
 
 | Values | Effect |
 | --- | --- |
-| `components.<name>` | Each lowercase DNS label creates a Deployment and Service named `<release>-<name>`. The container port is named `http`. Select `probes: web` or `probes: spring` for standard HTTP checks, or specify Kubernetes probes. Set resources and scheduling as needed. |
+| `components.<name>` | Each lowercase DNS label creates a Deployment and Service named `<release>-<name>` by default. The container port is named `http`. Select `probes: web` or `probes: spring` for standard HTTP checks, or specify Kubernetes probes. Set resources and scheduling as needed. |
+| `components.<name>.cronJob` | This block selects a [scheduled component](../helm/application/README.md#scheduled-components) with a CronJob and no Service or routes. Supply `schedule` and `timeZone`. |
 | `components.<name>.config` | Choose [platform variable groups](../helm/application/README.md#component-configuration) with `uses` and add non-secret scalars under `env`. Omit the block for a component that needs neither. Use component-level Kubernetes `env[].valueFrom` for additional Secret references. |
 | `componentDefaults` and `containerSecurityContext` | Defaults include one replica, ports 80 and 8080, `runAsNonRoot: true`, all capabilities dropped, runtime-default seccomp and no privilege escalation. Component fields override matching defaults. Workloads disable automatic ServiceAccount token mounting. |
 | `imageRepositoryRoot` | Defaults to `ghcr.io/hehmde-lab`. Repositories default to `<root>/<app>/<component>`. `image.digest` takes precedence over `image.tag`. Pull policy defaults to `IfNotPresent`. Use [published digests](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/ci-cd.md) for deployment. |
@@ -123,7 +124,7 @@ By default, `register` and `deploy` select the latest published chart. Use `--ch
 
 ### Choose release inputs
 
-Use `--app NAME` for the release and namespace, or enter the name when prompted. For `register` and `deploy`, choose one source of inputs.
+Use `--app NAME` for the release and namespace, or enter the name when prompted. For `register` and `deploy`, choose how to supply image digests and application values.
 
 - **Local files.** Setup looks for `../../NAME/platform-values.yaml` relative to the scripts directory. Use `--values FILE` for another location and `--overrides FILE` for reviewed settings such as image digests. Repeat overrides on each deploy or registration because setup resets release inputs. Command-line inputs take precedence over `APP_NAME`, `APP_VALUES_FILE` and `APP_OVERRIDES_FILE`.
 - **Published images.** By default, `--latest-release OWNER/REPOSITORY` selects the current commit on `main` for both image digests and `platform-values.yaml`. Every component must be published by the application's `publish-images.yml` workflow. To review scans before installation, publish separately first. A successful publication can include HIGH or CRITICAL findings.
@@ -145,6 +146,19 @@ sudo bash ./setup-application.sh register --app example-app --latest-release own
 Setup reuses a successful publication for the selected commit. If there is none or its `release-manifest` is missing or expired, setup waits for a matching run already underway or starts `publish-images.yml` on `main`. It waits up to one hour for success and checks the run ID, attempt, source commit, component set, image repositories and digests before installation.
 
 If publication fails, times out or builds a different commit because `main` moved, setup stops. Inspect the run before retrying. A timeout leaves the workflow running. If dispatch is denied, publish on `main` separately and retry.
+
+**Configuration-only changes.** With an explicit `--values-ref` or `--values` option, setup can reuse the latest successful publication on `main` even if it is older. If its manifest is unavailable or no publication exists, setup looks for an active run or starts one at the current commit on `main`. Use `--values-ref` to read `platform-values.yaml` from a branch, tag or commit in the same repository. For example, after converting `gateway.routes` to a list on `main`, register with routes closed.
+
+```bash
+sudo bash ./setup-application.sh register --app example-app \
+  --latest-release owner/example-app --values-ref main
+```
+
+Setup resolves a name such as `release/next` or `v1.2.3` once per invocation, downloads the file at that commit and prints the commit ID. Use [GitHub's explicit forms](https://docs.github.com/en/rest/commits/commits#get-a-commit) such as `heads/release/next` or `tags/v1.2.3` for ambiguous names. To reuse the same values even if the branch or tag moves, pass the full 40-character lowercase commit ID.
+
+Alternatively, use `--values ./platform-values.yaml` in place of `--values-ref main` to read a local file. With `--latest-release`, unset `APP_VALUES_FILE` and `APP_OVERRIDES_FILE` and omit `--overrides`.
+
+Check that the images support the configuration. The component names must match the manifest exactly. Setup applies the published image repositories and digests last. Repeat the values option on subsequent updates until a publication includes the configuration. Activation reuses the registered revision without new inputs.
 
 With either source, `registryPullSecret.enabled` tells setup to reuse a valid application Secret or prompt for separate GHCR read credentials. The platform pull Secret stays in its own namespace.
 

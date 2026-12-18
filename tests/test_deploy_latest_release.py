@@ -7,9 +7,40 @@ HELPER = Path(__file__).resolve().parents[1] / "scripts/application-release.py"
 checks = runpy.run_path(str(HELPER))
 image_overrides = checks["image_overrides"]
 selected_run = checks["selected_run"]
+encoded_values_ref = checks["encoded_values_ref"]
 
 
 class ReleaseValidationTest(unittest.TestCase):
+    def test_values_ref_is_a_single_url_segment(self):
+        self.assertEqual(encoded_values_ref("release/v1.0+rc"), "release%2Fv1.0%2Brc")
+        self.assertEqual(encoded_values_ref("fix/#42%2F"), "fix%2F%2342%252F")
+        for name in (
+            "",
+            "-",
+            "@",
+            "/foo",
+            "foo/",
+            "foo//bar",
+            ".hidden",
+            "foo/.bar",
+            "foo.lock/bar",
+            "trailing.",
+            "a..b",
+            "a@{1}",
+            "a b",
+            "a\nb",
+            "a\x7fb",
+            "a~",
+            "a^1",
+            "a:b",
+            "a?b",
+            "a*",
+            "a[b",
+            "a\\b",
+        ):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                encoded_values_ref(name)
+
     def test_only_a_matching_successful_workflow_run_is_accepted(self):
         sha = "a" * 40
         run = {

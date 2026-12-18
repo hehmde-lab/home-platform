@@ -23,7 +23,8 @@ release_check() {
 
 parse_arguments() {
   app=${APP_NAME:-}
-  values=${APP_VALUES_FILE:-}
+  values=
+  values_ref=
   overrides=${APP_OVERRIDES_FILE:-}
   downtime=${ALLOW_ROUTE_DOWNTIME:-false}
   kubeconfig=${KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}
@@ -36,12 +37,19 @@ parse_arguments() {
       [[ -z $mode ]] || fail "Specify only one mode"
       mode=$1
       ;;
-    --app | --values | --overrides | --kubeconfig | --latest-release | --chart-version)
+    --app | --values | --values-ref | --overrides | --kubeconfig | --latest-release | --chart-version)
       (($# >= 2)) || fail "Missing value for $1"
       case "$1" in
       --app) app=$2 ;;
-      --values) values=$2 ;;
-      --overrides) overrides=$2 ;;
+      --values)
+        [[ -n $2 ]] || fail "Expected --values FILE"
+        values=$2
+        ;;
+      --values-ref) values_ref=$(release_check values-ref "$2") ;;
+      --overrides)
+        [[ -n $2 ]] || fail "Expected --overrides FILE"
+        overrides=$2
+        ;;
       --kubeconfig) kubeconfig=$2 ;;
       --latest-release)
         [[ -n $2 ]] || fail "Expected --latest-release OWNER/REPOSITORY"
@@ -56,7 +64,7 @@ parse_arguments() {
       ;;
     --verify-access) ;; # Legacy option. Activation always requires evidence.
     --allow-route-downtime) downtime=true ;;
-    *) fail "Usage: $0 [deploy|register|activate] [--app NAME] [--chart-version VERSION] [--values FILE] [--overrides FILE] [--kubeconfig FILE] [--latest-release OWNER/REPOSITORY] [--verify-access] [--allow-route-downtime]" ;;
+    *) fail "Usage: $0 [deploy|register|activate] [--app NAME] [--chart-version VERSION] [--values FILE | --values-ref REF] [--overrides FILE] [--kubeconfig FILE] [--latest-release OWNER/REPOSITORY] [--verify-access] [--allow-route-downtime]" ;;
     esac
     shift
   done
@@ -71,8 +79,13 @@ parse_arguments() {
   esac
   [[ $downtime == true || $downtime == false ]] || fail "Expected true or false for ALLOW_ROUTE_DOWNTIME"
   if [[ -n $release_repo ]]; then
-    [[ $mode != activate && -z $values && -z $overrides ]] || fail "--latest-release cannot be combined with activate, --values or --overrides"
+    [[ $mode != activate && -z $overrides ]] || fail "--latest-release cannot be combined with activate or --overrides"
+    [[ -z $values || -z $values_ref ]] || fail "Choose either --values or --values-ref"
+    [[ -n $values || -z ${APP_VALUES_FILE:-} ]] || fail "Unset APP_VALUES_FILE or pass --values explicitly with --latest-release"
     [[ $release_repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail "Invalid repository"
+  else
+    [[ -z $values_ref ]] || fail "--values-ref requires --latest-release"
+    values=${values:-${APP_VALUES_FILE:-}}
   fi
   export KUBECONFIG=$kubeconfig
 }
@@ -131,14 +144,24 @@ release_gh() {
   GH_HOST=github.com GH_PROMPT_DISABLED=1 GH_TOKEN=$release_token gh "$@"
 }
 
-lookup_publication() {
+resolve_main() {
   image_sha=$(release_gh api "repos/$release_repo/git/ref/heads/main" --jq '.object.sha') || return 1
   [[ $image_sha =~ ^[0-9a-f]{40}$ ]] || fail "Invalid main commit returned for $release_repo"
-  release_gh api "$workflow/runs?branch=main&event=workflow_dispatch&head_sha=$image_sha&status=success&per_page=1" >"$tmp/runs.json"
+}
+
+lookup_publication() {
+  local filter=
+  # Explicit configuration overrides can reuse an earlier image publication.
+  if [[ -z $values && -z ${values_ref:-} ]]; then
+    resolve_main || return 1
+    filter="&head_sha=$image_sha"
+  fi
+  release_gh api "$workflow/runs?branch=main&event=workflow_dispatch$filter&status=success&per_page=1" >"$tmp/runs.json"
 }
 
 publish_images() {
   local run deadline
+  if [[ -z $image_sha ]]; then resolve_main; fi
   run=$(release_gh api "$workflow/runs?branch=main&event=workflow_dispatch&head_sha=$image_sha&per_page=100" |
     release_check run "$image_sha" "$1")
   if [[ -z $run ]]; then
@@ -189,13 +212,28 @@ select_publication() {
 }
 
 download_release() {
-  local run sha attempt url
+  local run sha attempt url values_sha
   read -r run sha attempt url <<<"$publication"
   icon_commit=$sha
   release_gh run download "$run" --repo "$release_repo" --name release-manifest --dir "$tmp/manifest"
   release_check manifest "$release_repo" "$sha" "$run" "$attempt" "$tmp/overrides.json" <"$tmp/manifest/release.json"
+  # Use one snapshot for the component check and upgrade, even with a local file.
+  if [[ -n $values ]]; then
+    [[ -f $values && -r $values && -s $values ]] || fail "Missing or empty application values file: $values"
+    cat <"$values" >"$tmp/values.yaml"
+    echo "Using local application values from $values."
+  else
+    values_sha=${values_ref:-$sha}
+    if [[ ! $values_sha =~ ^[0-9a-f]{40}$ ]]; then
+      values_sha=$(release_gh api "repos/$release_repo/commits/$values_ref" --jq '.sha') ||
+        fail "Cannot resolve --values-ref in $release_repo"
+      [[ $values_sha =~ ^[0-9a-f]{40}$ ]] || fail "Invalid commit returned for --values-ref"
+    fi
+    icon_commit=$values_sha
+    release_gh api "repos/$release_repo/contents/platform-values.yaml?ref=$values_sha" -H 'Accept: application/vnd.github.raw+json' >"$tmp/values.yaml"
+    echo "Using application values from $release_repo at $values_sha."
+  fi
   values=$tmp/values.yaml
-  release_gh api "repos/$release_repo/contents/platform-values.yaml?ref=$sha" -H 'Accept: application/vnd.github.raw+json' >"$values"
   [[ -s $values ]] || fail "Missing application values"
   echo "Selected successful release: $url"
 }

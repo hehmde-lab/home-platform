@@ -146,6 +146,7 @@ elif args[0] == "upgrade":
         assert not icons
     if os.getenv("CHECK_DIGEST") and "--install" in args:
         values, overrides = files[0], files[-1]
+        assert Path(values).read_text().strip() == os.environ["DECLARATION"]
         with open(overrides) as source:
             image = json.load(source)["components"]["web"]["image"]
         assert image == {"digest": os.environ["CHECK_DIGEST"], "repository": "ghcr.io/lab/app/web"}
@@ -186,6 +187,7 @@ else:
             capture_output=True,
             text=True,
         )
+        self.output = result.stdout
         self.error = result.stderr
         self.assertEqual(result.returncode == 0, success, result.stderr)
         if not self.log.exists():
@@ -232,7 +234,7 @@ else:
         icon = self.values.with_name("platform-icon.png")
         icon.write_bytes(base64.b64decode(ICON))
         closed, opened = self.invoke(CHECK_ICON=ICON)
-        self.assertNotIn(ICON, self.trace.read_text() + self.error)
+        self.assertNotIn(ICON, self.trace.read_text() + self.output + self.error)
         self.assertNotIn("-f", opened)
         self.assertFalse(
             Path(next(v for v in closed if v.endswith("icon.json"))).exists()
@@ -721,7 +723,7 @@ prior = os.getenv("PRIOR", "success")
 if args == ["api", "repos/lab/app/git/ref/heads/main", "--jq", ".object.sha"]:
     log("main")
     print(sha)
-elif args == ["api", query + target + "&status=success&per_page=1"]:
+elif args == ["api", query + ("" if "VALUES_SHA" in os.environ or os.getenv("LOCAL_VALUES") else target) + "&status=success&per_page=1"]:
     log("lookup")
     if prior == "denied":
         sys.exit(1)
@@ -752,7 +754,7 @@ elif args == ["api", "repos/lab/app/actions/runs/12"]:
         run.update(conclusion=os.getenv("CONCLUSION", "success"), head_sha=os.getenv("PUBLISHED_SHA", sha))
     log("poll")
     print(json.dumps(run))
-elif args[:2] == ["api", "repos/lab/app/contents/" + os.getenv("ICON_PATH", "platform-icon.png") + "?ref=" + sha]:
+elif args[:2] == ["api", "repos/lab/app/contents/" + os.getenv("ICON_PATH", "platform-icon.png") + "?ref=" + os.getenv("VALUES_SHA", sha)]:
     import base64
     assert "--include" in args
     status = os.getenv("ICON_STATUS", "404")
@@ -775,7 +777,13 @@ elif args[:3] == ["run", "download", "12"]:
         "schemaVersion":1, "release":"run-12-1", "source":{"repository":"lab/app","sha":sha},
         "components":{"web":image},
     }))
-elif args[:2] == ["api", "repos/lab/app/contents/platform-values.yaml?ref=" + sha]:
+elif args[:2] == ["api", "repos/lab/app/commits/" + os.getenv("ENCODED_REF", "")]:
+    assert args[2:] == ["--jq", ".sha"]
+    Path(os.environ["LOG"] + ".resolved").touch(exist_ok=False)
+    print(os.environ["VALUES_SHA"])
+    sys.exit(int(os.getenv("FAIL_LOOKUP", "0")))
+elif args[:2] == ["api", "repos/lab/app/contents/platform-values.yaml?ref=" + os.getenv("VALUES_SHA", sha)]:
+    Path(os.environ["LOG"] + ".fetched").touch()
     print(os.environ["DECLARATION"])
 else:
     sys.exit(2)
@@ -909,6 +917,109 @@ else:
         )
         self.assertTrue(self.log.with_suffix(".active").exists())
         self.assertFalse(self.log.with_suffix(".applied").exists())
+
+    def test_latest_release_uses_reviewed_local_values_without_fetching_them(self):
+        self.mock_release()
+        self.env["LOCAL_VALUES"] = "1"
+        local = self.values.with_name("reviewed values.yaml")
+        declaration = "components: {web: {image: {repository: ignored}}}"
+        local.write_text(declaration)
+        args = ("--latest-release", "lab/app", "--values", str(local))
+        (closed,) = self.invoke("register", *args, DECLARATION=declaration)
+        self.assertIn("gateway.routesEnabled=false", closed)
+        self.assertFalse(self.log.with_suffix(".fetched").exists())
+        local.write_text("registryPullSecret: {enabled: true}\ncomponents: {api: {}}")
+        self.assertFalse(self.invoke(*args, success=False))
+        self.assertIn("Release components do not match", self.error)
+        self.assertFalse(self.log.with_suffix(".applied").exists())
+        local.write_text("")
+        self.assertFalse(self.invoke(*args, success=False))
+        local.unlink()
+        self.assertFalse(self.invoke(*args, success=False))
+        self.assertFalse(self.log.with_suffix(".fetched").exists())
+
+    def test_latest_release_can_pin_values_to_a_different_commit(self):
+        self.mock_release()
+        sha = "c" * 40
+        args = ("--values-ref", sha, "--latest-release", "lab/app")
+        closed, opened = self.invoke("deploy", *args, VALUES_SHA=sha)
+        self.assertTrue(self.log.with_suffix(".fetched").exists())
+        self.assertIn("gateway.routesEnabled=false", closed)
+        self.assertIn("--reset-then-reuse-values", opened)
+        self.assertNotIn("-f", opened)
+        self.assertFalse(
+            self.invoke(*args, success=False, VALUES_SHA=sha, DECLARATION="")
+        )
+        self.assertFalse(self.invoke(*args, success=False, VALUES_SHA="d" * 40))
+
+    def test_latest_release_resolves_each_named_ref_once_before_fetching(self):
+        self.mock_release()
+        sha = "d" * 40
+        for name, encoded in (
+            ("main", "main"),
+            ("feature/foo", "feature%2Ffoo"),
+            ("v1.2.3", "v1.2.3"),
+            ("heads/release/foo", "heads%2Frelease%2Ffoo"),
+            ("tags/v1.2.3", "tags%2Fv1.2.3"),
+        ):
+            with self.subTest(name=name):
+                (closed,) = self.invoke(
+                    "register",
+                    "--latest-release",
+                    "lab/app",
+                    "--values-ref",
+                    name,
+                    ENCODED_REF=encoded,
+                    VALUES_SHA=sha,
+                )
+                self.log.with_suffix(".resolved").unlink()
+                self.log.with_suffix(".fetched").unlink()
+                self.assertIn(sha, self.output)
+                self.assertIn("gateway.routesEnabled=false", closed)
+
+    def test_latest_release_never_falls_back_after_a_bad_ref_lookup(self):
+        self.mock_release()
+        args = ("--latest-release", "lab/app", "--values-ref", "main")
+        for sha, status in (("", "0"), ("main", "0"), ("A" * 40, "0"), ("d" * 40, "1")):
+            with self.subTest(sha=sha):
+                self.assertFalse(
+                    self.invoke(
+                        *args,
+                        success=False,
+                        ENCODED_REF="main",
+                        VALUES_SHA=sha,
+                        FAIL_LOOKUP=status,
+                    )
+                )
+                self.log.with_suffix(".resolved").unlink()
+                self.assertFalse(self.log.with_suffix(".fetched").exists())
+                self.assertFalse(self.helm_calls("list"))
+
+    def test_latest_release_rejects_conflicting_or_invalid_values(self):
+        self.mock_release()
+        release = ("--latest-release", "lab/app")
+        local = ("--values", str(self.values))
+        ref = ("--values-ref", "c" * 40)
+        for args in (
+            ref,
+            (*release, *ref, *local),
+            (*release, "--values", ""),
+            (*release, "--overrides", str(self.values)),
+            (*release, *local, "--overrides", str(self.values)),
+            ("activate", *release, *local),
+            ("activate", *release, *ref),
+            (*release, "--values-ref", ""),
+            (*release, "--values-ref", "../main"),
+            (*release, "--values-ref", "main?ref=other"),
+        ):
+            with self.subTest(args=args):
+                self.assertFalse(self.invoke(*args, success=False))
+                self.assertFalse(self.trace.exists())
+        for args in (release, (*release, *ref)):
+            self.assertFalse(
+                self.invoke(*args, success=False, APP_VALUES_FILE=str(self.values))
+            )
+            self.assertFalse(self.trace.exists())
 
     def test_failed_registration_stops_deployment(self):
         (closed,) = self.invoke(success=False, FAIL_UPGRADE="1")
