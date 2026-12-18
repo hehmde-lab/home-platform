@@ -285,84 +285,123 @@ class AtlasChartTest(unittest.TestCase):
                 )
             )
 
-    def test_manual_runs_require_a_runner_capable_pin(self):
+    def test_manual_runs_reject_viewer_only_and_split_runner_pins(self):
         values = deepcopy(VALUES)
         values["atlas"].update(useManagedImage=True, manualRunsEnabled=True, image="")
-        workloads = {
-            item["metadata"]["name"]: item["spec"]["template"]["spec"]["containers"][0]
-            for item in self.render(values)
-            if item["kind"] == "Deployment"
-        }
-        runner = workloads["platform-atlas-runner"]
-        self.assertEqual(runner["args"], ["-runner"])
-        self.assertEqual(runner["image"], workloads["platform-atlas"]["image"])
-        values["atlas"]["image"] = (
-            "ghcr.io/hehmde-lab/home-platform/atlas@sha256:a114ed6db6544477e2be13ece33c612261d6ef6fd6c41984737ea3db73d4f007"
-        )
-        self.assertIn("runner-capable atlas.image", self.render(values, valid=False))
+        for digest in (
+            "a114ed6db6544477e2be13ece33c612261d6ef6fd6c41984737ea3db73d4f007",
+            "bd85e7cb048a92fd10ecb9f7ba0647b843829262dc98a00fff4e85c8f3d6a830",
+        ):
+            with self.subTest(digest=digest):
+                values["atlas"]["image"] = (
+                    "ghcr.io/hehmde-lab/home-platform/atlas@sha256:" + digest
+                )
+                self.assertIn(
+                    "single-service Atlas image", self.render(values, valid=False)
+                )
+                self.render(values, "--set", "atlas.manualRunsEnabled=false")
+                self.render(values, "--set", "atlas.routing=disabled")
 
-    def test_runner_is_isolated_and_requires_explicit_gateway_activation(self):
-        name = "platform-atlas-runner"
+    def test_manual_runs_use_one_protected_atlas_service_on_upgrade(self):
+        managed = yaml.safe_load((CHART / "values.yaml").read_text())["atlas"]
+        for scope, binding_kind in [
+            ("example", "RoleBinding"),
+            ("*", "ClusterRoleBinding"),
+        ]:
+            with self.subTest(scope=scope):
+                values = deepcopy(VALUES)
+                values["atlas"].update(
+                    useManagedImage=True,
+                    image="",
+                    manualRunsEnabled=True,
+                    namespaces=[scope],
+                )
+                docs = self.render(values, "--is-upgrade")
+                items = {d["kind"]: d for d in docs}
+                for kind in ["Deployment", "Service", "NetworkPolicy", "Ingress"]:
+                    self.assertEqual(
+                        [d["metadata"]["name"] for d in docs if d["kind"] == kind],
+                        ["platform-atlas"],
+                    )
+                account = "platform-atlas-runner"
+                self.assertEqual(
+                    [
+                        d["metadata"]["name"]
+                        for d in docs
+                        if d["kind"] == "ServiceAccount"
+                    ],
+                    [account],
+                )
+                self.assertEqual(
+                    items[binding_kind]["subjects"],
+                    [
+                        {
+                            "kind": "ServiceAccount",
+                            "namespace": "platform",
+                            "name": account,
+                        }
+                    ],
+                )
+                self.assertTrue(
+                    all(
+                        rule["verbs"] == ["list"]
+                        for rule in items[binding_kind.removesuffix("Binding")]["rules"]
+                    )
+                )
+                pod = items["Deployment"]["spec"]["template"]["spec"]
+                self.assertEqual(pod["serviceAccountName"], account)
+                (container,) = pod["containers"]
+                self.assertNotIn("args", container)
+                self.assertEqual(container["image"], managed["managedImage"])
+                env = {e["name"]: e for e in container["env"]}
+                self.assertEqual(env["ATLAS_ORIGIN"]["value"], f"https://{HOST}")
+                self.assertEqual(env["ATLAS_NAMESPACES"]["value"], scope)
+                self.assertEqual(env["ATLAS_MANUAL_RUNS"]["value"], "true")
+                self.assertEqual(
+                    env["ATLAS_ADMIN_UID"]["valueFrom"]["configMapKeyRef"],
+                    {"name": "platform-bootstrap", "key": "administratorSubject"},
+                )
+                self.assertEqual(
+                    items["NetworkPolicy"]["spec"]["podSelector"]["matchLabels"],
+                    {"app": "platform-atlas"},
+                )
+                self.assertEqual(
+                    items["Service"]["spec"]["selector"], {"app": "platform-atlas"}
+                )
+                route = items["Ingress"]
+                self.assertIn(
+                    "platform-atlas-auth@kubernetescrd",
+                    route["metadata"]["annotations"][
+                        "traefik.ingress.kubernetes.io/router.middlewares"
+                    ],
+                )
+                paths = route["spec"]["rules"][0]["http"]["paths"]
+                self.assertEqual(
+                    [(path["path"], path["pathType"]) for path in paths],
+                    [("/atlas", "Exact"), ("/atlas/", "Prefix")],
+                )
+                for path in paths:
+                    self.assertEqual(
+                        path["backend"]["service"]["name"], "platform-atlas"
+                    )
+
+    def test_disabled_manual_runs_withdraw_the_execution_identity(self):
         for settings in [
             "atlas.manualRunsEnabled=false",
             "atlas.manualRunsEnabled=true,atlas.routing=disabled",
+            "atlas.manualRunsEnabled=true,authorization.enabled=false",
         ]:
-            docs = self.render(VALUES, "--set", settings)
-            self.assertFalse(any(d["metadata"]["name"] == name for d in docs))
-        docs = self.render(
-            VALUES, "--set", "atlas.manualRunsEnabled=true,atlas.namespaces={example}"
-        )
-        runner = {d["kind"]: d for d in docs if d["metadata"]["name"] == name}
-        self.assertEqual(
-            set(runner),
-            {"Deployment", "Service", "ServiceAccount", "Ingress", "NetworkPolicy"},
-        )
-        viewer = {
-            d["kind"]: d for d in docs if d["metadata"]["name"] == "platform-atlas"
-        }
-        pod = runner["Deployment"]["spec"]["template"]["spec"]
-        self.assertEqual(pod["serviceAccountName"], name)
-        container = pod["containers"][0]
-        self.assertEqual(container["args"], ["-runner"])
-        self.assertEqual(container["image"], IMAGE)
-        env = {e["name"]: e for e in container["env"]}
-        self.assertEqual(env["ATLAS_ORIGIN"]["value"], f"https://{HOST}")
-        self.assertEqual(env["ATLAS_NAMESPACES"]["value"], "example")
-        viewer_env = {
-            e["name"]: e
-            for e in viewer["Deployment"]["spec"]["template"]["spec"]["containers"][0][
-                "env"
-            ]
-        }
-        self.assertEqual(env["ATLAS_ADMIN_UID"], viewer_env["ATLAS_ADMIN_UID"])
-        self.assertEqual(viewer_env["ATLAS_MANUAL_RUNS"]["value"], "true")
-        for direction in ["ingress", "egress"]:
-            self.assertEqual(
-                runner["NetworkPolicy"]["spec"][direction],
-                viewer["NetworkPolicy"]["spec"][direction],
-            )
-        self.assertEqual(
-            runner["NetworkPolicy"]["spec"]["podSelector"]["matchLabels"], {"app": name}
-        )
-        route = runner["Ingress"]
-        key = "traefik.ingress.kubernetes.io/router."
-        self.assertEqual(
-            route["metadata"]["annotations"][key + "middlewares"],
-            viewer["Ingress"]["metadata"]["annotations"][key + "middlewares"],
-        )
-        self.assertGreater(
-            int(route["metadata"]["annotations"][key + "priority"]), 10000
-        )
-        self.assertEqual(
-            route["spec"]["rules"][0]["http"]["paths"],
-            [
-                {
-                    "path": "/atlas/api/runs",
-                    "pathType": "Exact",
-                    "backend": {"service": {"name": name, "port": {"number": 8080}}},
-                }
-            ],
-        )
+            with self.subTest(settings=settings):
+                docs = self.render(VALUES, "--is-upgrade", "--set", settings)
+                self.assertNotIn("platform-atlas-runner", str(docs))
+                items = {d["kind"]: d for d in docs}
+                pod = items["Deployment"]["spec"]["template"]["spec"]
+                self.assertEqual(pod["serviceAccountName"], "platform-atlas")
+                self.assertEqual(
+                    items["RoleBinding"]["subjects"][0]["name"], "platform-atlas"
+                )
+                names = {e["name"] for e in pod["containers"][0]["env"]}
+                self.assertFalse({"ATLAS_MANUAL_RUNS", "ATLAS_ORIGIN"} & names)
 
     def test_authenticated_route_and_pinned_administrator(self):
         objects = {

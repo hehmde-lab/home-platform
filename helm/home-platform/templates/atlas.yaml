@@ -40,9 +40,16 @@
 {{- if not (and (kindIs "string" $image) (regexMatch "^ghcr[.]io/hehmde-lab/home-platform/atlas@sha256:[a-f0-9]{64}$" $image)) }}
 {{- fail "Atlas requires the published image pinned by digest" }}
 {{- end }}
-{{- if and $atlas.manualRunsEnabled (eq $image "ghcr.io/hehmde-lab/home-platform/atlas@sha256:a114ed6db6544477e2be13ece33c612261d6ef6fd6c41984737ea3db73d4f007") }}
-{{- fail "Atlas manual runs require a runner-capable atlas.image digest" }}
+{{- $manual := and $route $atlas.manualRunsEnabled }}
+{{- $legacy := list
+    "ghcr.io/hehmde-lab/home-platform/atlas@sha256:a114ed6db6544477e2be13ece33c612261d6ef6fd6c41984737ea3db73d4f007"
+    "ghcr.io/hehmde-lab/home-platform/atlas@sha256:bd85e7cb048a92fd10ecb9f7ba0647b843829262dc98a00fff4e85c8f3d6a830" }}
+{{- if and $manual (has $image $legacy) }}
+{{- fail "Manual runs require a single-service Atlas image. Update the pin or disable atlas.manualRunsEnabled." }}
 {{- end }}
+{{/* Applications already grant scoped access to this identity. Withdraw it
+     when manual execution is disabled or the protected route is absent. */}}
+{{- $account := ternary "platform-atlas-runner" "platform-atlas" $manual }}
 {{- $namespaces := $atlas.namespaces }}
 {{- if and (kindIs "string" $namespaces) (eq $namespaces "auto") }}
 {{- $namespaces = ternary (list "*") (list "platform") $atlas.discoverAllByDefault }}
@@ -80,7 +87,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: {{ $prefix }}RoleBinding
 metadata: {{ toJson $metadata }}
 roleRef: { apiGroup: rbac.authorization.k8s.io, kind: {{ $prefix }}Role, name: platform-atlas }
-subjects: [{ kind: ServiceAccount, name: platform-atlas, namespace: platform }]
+subjects: [{ kind: ServiceAccount, name: {{ $account }}, namespace: platform }]
 {{- end }}
 {{- if $route }}
 ---
@@ -102,30 +109,25 @@ spec:
     maxResponseBodySize: 8192
     authResponseHeaders: [X-Authentik-Uid]
 {{- end }}
-{{- $manual := and $route $atlas.manualRunsEnabled }}
-{{- $workloads := list "platform-atlas" }}
-{{- if $manual }}{{ $workloads = append $workloads "platform-atlas-runner" }}{{ end }}
-{{- range $name := $workloads }}
-{{- $runner := eq $name "platform-atlas-runner" }}
 ---
 apiVersion: v1
 kind: ServiceAccount
-metadata: { name: {{ $name }}, namespace: platform }
+metadata: { name: {{ $account }}, namespace: platform }
 automountServiceAccountToken: false
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: {{ $name }}, namespace: platform }
+metadata: { name: platform-atlas, namespace: platform }
 spec:
   replicas: 1
-  selector: { matchLabels: { app: {{ $name }} } }
+  selector: { matchLabels: { app: platform-atlas } }
   template:
-    metadata: { labels: { app: {{ $name }} } }
+    metadata: { labels: { app: platform-atlas } }
     spec:
-      serviceAccountName: {{ $name }}
+      serviceAccountName: {{ $account }}
       automountServiceAccountToken: true
-      {{- if $.Values.platform.imagePullSecrets }}
-      imagePullSecrets: {{- toYaml $.Values.platform.imagePullSecrets | nindent 8 }}
+      {{- if .Values.platform.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml .Values.platform.imagePullSecrets | nindent 8 }}
       {{- else if $atlas.useManagedImage }}
       imagePullSecrets: [{ name: ghcr-pull }]
       {{- end }}
@@ -136,17 +138,13 @@ spec:
       containers:
         - name: atlas
           image: {{ $image | quote }}
-          {{- if $runner }}
-          args: ["-runner"]
-          {{- end }}
           ports: [{ name: http, containerPort: 8080 }]
           env:
             - name: ATLAS_NAMESPACES
               value: {{ join "," $namespaces | quote }}
-            {{- if $runner }}
+            {{- if $manual }}
             - name: ATLAS_ORIGIN
               value: {{ printf "https://%s" $a.domain | quote }}
-            {{- else if $manual }}
             - name: ATLAS_MANUAL_RUNS
               value: "true"
             {{- end }}
@@ -164,17 +162,17 @@ spec:
 ---
 apiVersion: v1
 kind: Service
-metadata: { name: {{ $name }}, namespace: platform }
+metadata: { name: platform-atlas, namespace: platform }
 spec:
   type: ClusterIP
-  selector: { app: {{ $name }} }
+  selector: { app: platform-atlas }
   ports: [{ name: http, port: 8080, targetPort: http }]
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
-metadata: { name: {{ $name }}, namespace: platform }
+metadata: { name: platform-atlas, namespace: platform }
 spec:
-  podSelector: { matchLabels: { app: {{ $name }} } }
+  podSelector: { matchLabels: { app: platform-atlas } }
   policyTypes: [Ingress, Egress]
   {{- if $route }}
   ingress:
@@ -197,11 +195,11 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: {{ $name }}
+  name: platform-atlas
   namespace: platform
   annotations:
     traefik.ingress.kubernetes.io/router.entrypoints: web
-    traefik.ingress.kubernetes.io/router.priority: {{ ternary "10001" "10000" $runner | quote }}
+    traefik.ingress.kubernetes.io/router.priority: "10000"
     traefik.ingress.kubernetes.io/router.middlewares: platform-platform-external-https@kubernetescrd,platform-atlas-clear-uid@kubernetescrd,platform-atlas-auth@kubernetescrd
 spec:
   ingressClassName: traefik
@@ -209,18 +207,11 @@ spec:
     - host: {{ $a.domain | quote }}
       http:
         paths:
-          {{- if $runner }}
-          - path: /atlas/api/runs
-            pathType: Exact
-            backend: { service: { name: platform-atlas-runner, port: { number: 8080 } } }
-          {{- else }}
           - path: /atlas
             pathType: Exact
             backend: { service: { name: platform-atlas, port: { number: 8080 } } }
           - path: /atlas/
             pathType: Prefix
             backend: { service: { name: platform-atlas, port: { number: 8080 } } }
-          {{- end }}
-{{- end }}
 {{- end }}
 {{- end }}

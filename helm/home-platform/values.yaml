@@ -203,10 +203,10 @@ authorization:
     traefikService: traefik
     traefikWebPort: 80
 
-# Administrator-only topology viewer. Standalone installs require an explicit pin.
+# Administrator-only topology and manual CronJob execution.
 atlas:
   enabled: true
-  # Enable only with a runner-capable image and a protected gateway.
+  # Managed ARM64 setup enables this with the combined Atlas image.
   manualRunsEnabled: false
   # auto follows the isolated gateway, enabled requires it, disabled denies ingress.
   routing: auto
@@ -214,7 +214,7 @@ atlas:
   image: ""
   # Managed setup selects this image after administrator bootstrap.
   useManagedImage: false
-  managedImage: ghcr.io/hehmde-lab/home-platform/atlas@sha256:bd85e7cb048a92fd10ecb9f7ba0647b843829262dc98a00fff4e85c8f3d6a830
+  managedImage: ghcr.io/hehmde-lab/home-platform/atlas@sha256:d3b710a4095f24a4dac28144414a92ce4bd46e829063bbf4d1da2ce0c758a27b
   # auto uses [platform] for standalone installs and ["*"] for managed discovery.
   # An explicit nonempty list always takes precedence, including [platform].
   namespaces: auto

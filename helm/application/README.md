@@ -57,7 +57,7 @@ The presence of `cronJob` selects the workload type. Omit `config` if the job ne
 
 ### Optional manual runs
 
-For a registered application, set `components.summary.cronJob.allowManualRun: true` to allow one-off runs from [Atlas](../../docs/platform-chart.md#manual-runs). The default is false. Use the [registration and activation procedure](../../docs/application-chart.md#register-and-activate) to change the approved list. During registration the chart installs admission policies. Activation verifies them, annotates the approved CronJobs and grants the separate runner access in this application namespace. Keep the worker safe to invoke at any time, including while a scheduled Job starts.
+For a registered application, set `components.summary.cronJob.allowManualRun: true` to allow one-off runs from [Atlas](../../docs/platform-chart.md#manual-runs). The default is false. Use the [registration and activation procedure](../../docs/application-chart.md#register-and-activate) to change the approved list. During registration the chart installs admission policies. Activation verifies them, annotates the approved CronJobs and grants Atlas access through the `platform-atlas-runner` ServiceAccount in the platform namespace. Keep the worker safe to invoke at any time, including while a scheduled Job starts.
 
 ## Protected paths
 

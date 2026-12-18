@@ -122,7 +122,7 @@ This command does not upgrade the platform release or publish the gateway.
    an upgrade. An explicit namespace list takes precedence. With the managed
    image, setup also enables [manual runs](../platform-chart.md#manual-runs)
    for the platform administrator unless `atlas.manualRunsEnabled` was explicitly
-   set to `false`. The runner requires the protected Atlas route and each application
+   set to `false`. Manual runs require the protected Atlas route and each application
    must approve its own CronJobs.
    Full setup advances through the [gateway stages](tailscale-access.md#managed-setup)
    automatically. Verify the resulting access, DNS and TLS before onboarding applications.
