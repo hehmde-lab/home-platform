@@ -320,6 +320,7 @@ class ComponentConfigTest(unittest.TestCase):
             ("activeDeadlineSeconds", 0),
             ("startingDeadlineSeconds", "900"),
             ("suspend", True),
+            ("allowManualRun", "true"),
         ):
             with self.subTest(key=key, value=value):
                 self.values["components"]["worker"] = {

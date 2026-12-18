@@ -5,9 +5,12 @@
 {{- if gt (len $resource) 52 }}{{ fail (printf "CronJob name %s exceeds 52 characters" $resource) }}{{ end -}}
 {{- if not (kindIs "map" $job) }}{{ fail (printf "%s must be a map" $field) }}{{ end -}}
 {{- range $key := keys $job -}}
-{{- if not (has $key (list "schedule" "timeZone" "concurrencyPolicy" "startingDeadlineSeconds" "activeDeadlineSeconds" "backoffLimit")) -}}
+{{- if not (has $key (list "allowManualRun" "schedule" "timeZone" "concurrencyPolicy" "startingDeadlineSeconds" "activeDeadlineSeconds" "backoffLimit")) -}}
 {{- fail (printf "unknown %s field %s" $field $key) -}}
 {{- end -}}
+{{- end -}}
+{{- if and (hasKey $job "allowManualRun") (not (kindIs "bool" $job.allowManualRun)) -}}
+{{- fail (printf "%s.allowManualRun must be boolean" $field) -}}
 {{- end -}}
 {{- if not (and (kindIs "string" $job.schedule) (regexMatch "^([0-9*/,-]+ +){4}[0-9*/,-]+$" $job.schedule)) -}}
 {{- fail (printf "%s.schedule requires five numeric cron fields" $field) -}}

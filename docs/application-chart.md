@@ -200,6 +200,8 @@ Keep registration enabled so a direct Helm install closes ingress during registr
 
 ### Register and activate
 
+Adding or removing a CronJob's `allowManualRun` changes the application's admission policies. Repeat registration with routes closed, verify the installed guards and activate. For an active release schedule downtime and add `--allow-route-downtime` to registration. Check the [Atlas runner requirements](platform-chart.md#manual-runs) before enabling this option.
+
 For a first deployment, register with routes closed using the published release command above or local files as shown below. Inspect the shared provider, outpost assignment and app-specific users-group binding.
 
 ```bash

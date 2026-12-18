@@ -17,17 +17,25 @@
 {{- if ne (toJson $isolation.spec) (toJson $expectedIsolation) }}{{ fail "Tailscale ingress isolation differs from the required policy" }}{{ end }}
 {{- $app := default .Release.Name .Values.nameOverride }}
 {{- $expectedPolicies := dict }}
+{{- $expectedBindings := dict }}
 {{- range $fragment := splitList "---" (include "application.gatewaySecurityResources" .) }}
 {{- $resource := fromYaml $fragment }}
 {{- if and (kindIs "map" $resource) (eq ($resource.kind | default "") "ValidatingAdmissionPolicy") }}{{- $_ := set $expectedPolicies $resource.metadata.name $resource }}{{ end }}
+{{- if and (kindIs "map" $resource) (eq ($resource.kind | default "") "ValidatingAdmissionPolicyBinding") }}{{- $_ := set $expectedBindings $resource.metadata.name $resource }}{{ end }}
 {{- end }}
+{{- $guards := list }}
 {{- range $kind := list "network" "workloads" "pod-creation" "pod-connect" "credentials" }}
-{{- $name := printf "%s-protect-%s" $app $kind }}
+{{- $guards = append $guards (printf "%s-protect-%s" $app $kind) }}
+{{- end }}
+{{- range $job := include "application.manualCronJobs" . | fromYamlArray }}
+{{- $guards = append $guards (printf "%s-manual-run" $job) }}
+{{- end }}
+{{- range $name := $guards }}
 {{- $policy := lookup "admissionregistration.k8s.io/v1" "ValidatingAdmissionPolicy" "" $name }}
 {{- $binding := lookup "admissionregistration.k8s.io/v1" "ValidatingAdmissionPolicyBinding" "" $name }}
 {{- $expected := index $expectedPolicies $name }}
 {{- if not $expected }}{{ fail (printf "cannot compute expected application guard %s" $name) }}{{ end }}
-{{- include "application.verifyGatewayPolicy" (dict "actual" $policy "expected" $expected "binding" $binding) }}
+{{- include "application.verifyGatewayPolicy" (dict "actual" $policy "expected" $expected "binding" $binding "expectedBinding" (index $expectedBindings $name)) }}
 {{- $pa := $policy.metadata.annotations | default dict }}
 {{- $ba := $binding.metadata.annotations | default dict }}
 {{- if or (ne (index $pa "meta.helm.sh/release-name" | default "") $.Release.Name) (ne (index $pa "meta.helm.sh/release-namespace" | default "") $.Release.Namespace) (ne (index $ba "meta.helm.sh/release-name" | default "") $.Release.Name) (ne (index $ba "meta.helm.sh/release-namespace" | default "") $.Release.Namespace) }}{{ fail (printf "application guard %s is not owned by this release" $name) }}{{ end }}

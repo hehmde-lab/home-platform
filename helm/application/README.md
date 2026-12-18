@@ -55,6 +55,10 @@ Supply a five-field numeric cron expression and an IANA time zone. Keep `<releas
 
 The presence of `cronJob` selects the workload type. Omit `config` if the job needs no platform services or settings. Before rollout, render the selected chart version and verify the CronJob and image digest. Older charts may ignore `cronJob` and create a continuously restarting Deployment. Configuration changes apply to future Jobs. Check for running Jobs before changing the schedule or rolling back.
 
+### Optional manual runs
+
+For a registered application, set `components.summary.cronJob.allowManualRun: true` to allow one-off runs from [Atlas](../../docs/platform-chart.md#manual-runs). The default is false. Use the [registration and activation procedure](../../docs/application-chart.md#register-and-activate) to change the approved list. During registration the chart installs admission policies. Activation verifies them, annotates the approved CronJobs and grants the separate runner access in this application namespace. Keep the worker safe to invoke at any time, including while a scheduled Job starts.
+
 ## Protected paths
 
 List each public-facing component path under `gateway.routes`, for example `{ path: /reports, component: analytics, type: ui }`. Use `type: ui` for interactive sign-in or `type: api` for API errors. Both require authentication and app group membership. A component can serve several paths or stay internal. Set `gateway.basePath` once to override the default `/<slug>`. A single route defaults to `/`. Each optional `targetPath` replaces the route prefix at the component and defaults to `path`. See [routing, portal launch and migration](https://github.com/hehmde-lab/home-platform/blob/main/docs/application-chart.md#protected-component-paths).

@@ -1,0 +1,20 @@
+{{- $jobs := include "application.manualCronJobs" . | fromYamlArray }}
+{{/* Grant only in the activation phase, after gateway-validation verifies
+     the installed application guard and every parameterized policy. */}}
+{{- if and .Values.gateway.registration.enabled .Values.gateway.routesEnabled $jobs }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: platform-atlas-runner, namespace: {{ .Release.Namespace }} }
+rules:
+  - apiGroups: [batch]
+    resources: [cronjobs]
+    resourceNames: {{ $jobs | toJson }}
+    verbs: [get]
+  - { apiGroups: [batch], resources: [jobs], verbs: [list, create] }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: platform-atlas-runner, namespace: {{ .Release.Namespace }} }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: platform-atlas-runner }
+subjects: [{ kind: ServiceAccount, name: platform-atlas-runner, namespace: platform }]
+{{- end }}

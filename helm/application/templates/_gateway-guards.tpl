@@ -2,7 +2,11 @@
 {{- $actual := .actual -}}{{- $expected := .expected -}}{{- $binding := .binding -}}{{- $name := $expected.metadata.name -}}
 {{- if or (not $actual) (not $binding) -}}{{ fail (printf "gateway requires installed guard %s" $name) }}{{- end -}}
 {{- if or (ne ($actual.spec.failurePolicy | default "") "Fail") (ne ($binding.spec.policyName | default "") $name) (ne (toJson ($binding.spec.validationActions | default list)) `["Deny"]`) -}}{{ fail (printf "gateway guard %s must fail closed" $name) }}{{- end -}}
-{{- if or $binding.spec.matchResources $binding.spec.paramRef $actual.spec.paramKind -}}{{ fail (printf "gateway guard %s has unsupported scope or parameters" $name) }}{{- end -}}
+{{- if $expected.spec.paramKind -}}
+{{- if or (not .expectedBinding) (ne (toJson $actual.spec.paramKind) (toJson $expected.spec.paramKind)) (ne (toJson $binding.spec) (toJson .expectedBinding.spec)) -}}
+{{- fail (printf "gateway guard %s has unexpected parameters or binding" $name) -}}
+{{- end -}}
+{{- else if or $binding.spec.matchResources $binding.spec.paramRef $actual.spec.paramKind -}}{{ fail (printf "gateway guard %s has unsupported scope or parameters" $name) }}{{- end -}}
 {{- $ac := $actual.spec.matchConstraints -}}{{- $ec := $expected.spec.matchConstraints -}}
 {{- $nsSelector := $ac.namespaceSelector | default dict -}}{{- $objectSelector := $ac.objectSelector | default dict -}}
 {{- if or (ne ($ac.matchPolicy | default "Equivalent") "Equivalent") $ac.excludeResourceRules $nsSelector.matchLabels $nsSelector.matchExpressions $objectSelector.matchLabels $objectSelector.matchExpressions -}}{{ fail (printf "gateway guard %s has narrowed match constraints" $name) }}{{- end -}}

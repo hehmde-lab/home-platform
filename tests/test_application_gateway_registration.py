@@ -1021,6 +1021,87 @@ class RegistrationTest(unittest.TestCase):
         self.assertNotIn("example", policy["spec"]["matchConditions"][0]["expression"])
         self.assertIn("platform", policy["spec"]["matchConditions"][0]["expression"])
 
+    def test_manual_runs_require_opt_in_and_verified_gateway_activation(self):
+        job = {"schedule": "0 3 * * *", "timeZone": "Etc/UTC"}
+        components = {
+            "web": {},
+            "summary": {"cronJob": {**job, "allowManualRun": True}},
+            "sync": {"cronJob": job},
+            "report": {"cronJob": {**job, "allowManualRun": True}},
+        }
+        routes = [{"component": "web", "type": "ui"}]
+        user = "platform-atlas-runner"
+        for enabled in [False, True]:
+            docs = self.render_paths(components, routes, active=enabled)
+            self.assertNotIn("annotations", docs["CronJob", "example-sync"]["metadata"])
+            for name in ["example-report", "example-summary"]:
+                annotations = docs["CronJob", name]["metadata"].get("annotations", {})
+                self.assertEqual(
+                    annotations,
+                    {"home-platform.hehmde.dev/manual-run": "true"} if enabled else {},
+                )
+                policy = docs["ValidatingAdmissionPolicy", name + "-manual-run"]["spec"]
+                self.assertEqual(policy["failurePolicy"], "Fail")
+                self.assertEqual(
+                    policy["paramKind"], {"apiVersion": "batch/v1", "kind": "CronJob"}
+                )
+                self.assertIn(
+                    "dyn(object.spec.template.spec) == dyn(params.spec.jobTemplate.spec.template.spec)",
+                    policy["validations"][1]["expression"],
+                )
+                binding = docs[
+                    "ValidatingAdmissionPolicyBinding", name + "-manual-run"
+                ]["spec"]
+                self.assertEqual(binding["validationActions"], ["Deny"])
+                self.assertEqual(
+                    binding["paramRef"],
+                    {
+                        "namespace": "example",
+                        "name": name,
+                        "parameterNotFoundAction": "Deny",
+                    },
+                )
+                self.assertEqual(
+                    binding["matchResources"]["objectSelector"]["matchLabels"],
+                    {"home-platform.hehmde.dev/manual-cronjob": name},
+                )
+            self.assertEqual(("Role", user) in docs, enabled)
+            self.assertEqual(("RoleBinding", user) in docs, enabled)
+        self.assertEqual(
+            docs["RoleBinding", user]["subjects"],
+            [{"name": user, "kind": "ServiceAccount", "namespace": "platform"}],
+        )
+        self.assertEqual(
+            docs["Role", user]["rules"],
+            [
+                {
+                    "apiGroups": ["batch"],
+                    "resources": ["cronjobs"],
+                    "verbs": ["get"],
+                    "resourceNames": ["example-report", "example-summary"],
+                },
+                {
+                    "apiGroups": ["batch"],
+                    "resources": ["jobs"],
+                    "verbs": ["list", "create"],
+                },
+            ],
+        )
+        guard = docs["ValidatingAdmissionPolicy", "example-protect-pod-creation"][
+            "spec"
+        ]["validations"][0]["expression"]
+        self.assertIn("system:serviceaccount:platform:platform-atlas-runner", guard)
+        self.assertIn(
+            "request.operation == 'CREATE' && request.resource.resource == 'jobs'",
+            guard,
+        )
+        self.assertNotIn("example-sync", guard)
+        docs = self.render_paths({"web": {}, "sync": {"cronJob": job}}, routes)
+        self.assertNotIn(("Role", user), docs)
+        self.assertNotIn(
+            user, str(docs["ValidatingAdmissionPolicy", "example-protect-pod-creation"])
+        )
+
     def test_full_activation_with_mocked_cluster(self):
         origin = "https://platform-gateway.tail1234.ts.net"
         values = {
@@ -1053,6 +1134,14 @@ class RegistrationTest(unittest.TestCase):
                     "config": {"uses": ["media", "gateway"]},
                 },
                 "frontend": {"image": {"repository": "example/frontend"}},
+                "summary": {
+                    "image": {"repository": "example/summary"},
+                    "cronJob": {
+                        "schedule": "0 3 * * *",
+                        "timeZone": "Etc/UTC",
+                        "allowManualRun": True,
+                    },
+                },
             },
         }
         path = pathlib.Path(self.temp.name) / "activation-values.yaml"
@@ -1282,6 +1371,25 @@ class RegistrationTest(unittest.TestCase):
         okay = activate(values)
         self.assertEqual(okay.returncode, 0, okay.stderr)
         self.assertIn("name: application-ui", okay.stdout)
+        self.assertIn("name: platform-atlas-runner", okay.stdout)
+        for mutation in ("missing", "redirect", "allow", "selector", "bypass"):
+            with self.subTest(manual_guard=mutation):
+                altered = copy.deepcopy(values)
+                name = "example-summary-manual-run"
+                binding = altered["testBindings"][name]["spec"]
+                if mutation == "missing":
+                    del altered["testBindings"][name]
+                elif mutation == "redirect":
+                    binding["paramRef"]["name"] = "example-other"
+                elif mutation == "allow":
+                    binding["paramRef"]["parameterNotFoundAction"] = "Allow"
+                elif mutation == "selector":
+                    binding["matchResources"]["objectSelector"]["matchLabels"] = {}
+                else:
+                    altered["testPolicies"][name]["spec"]["validations"][1][
+                        "expression"
+                    ] = "true"
+                self.assertIn(name, activate(altered).stderr)
         altered = copy.deepcopy(values)
         altered["gateway"]["iconPng"] = png_icon()
         self.assertIn("blueprint has changed", activate(altered).stderr)
@@ -1538,6 +1646,14 @@ class RegistrationTest(unittest.TestCase):
             )["ingress"]
 
         closed, ingress = render()
+        # Re-registration without the worker replaces the namespace guard.
+        pod_guard = "example-protect-pod-creation"
+        values["testPolicies"][pod_guard]["spec"] = next(
+            obj["spec"]
+            for obj in closed
+            if obj["kind"] == "ValidatingAdmissionPolicy"
+            and obj["metadata"]["name"] == pod_guard
+        )
         self.assertFalse(ingress)
         self.assertFalse(any(r["kind"] == "Ingress" for r in closed))
         registration = next(
