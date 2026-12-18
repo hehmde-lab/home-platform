@@ -1,6 +1,8 @@
 const capitalize = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 const name = (n) =>
-  ['Deployment', 'Component', 'Ingress class'].includes(n.Kind) ? capitalize(n.Name) : n.Kind;
+  ['Deployment', 'Component', 'CronJob', 'Ingress class'].includes(n.Kind)
+    ? capitalize(n.Name)
+    : n.Kind;
 const isApp = (n) => ['Component', 'Deployment', 'Atlas'].includes(n.Kind);
 
 // Keep the full inventory for inspectors. Only the overview folds components
@@ -22,7 +24,7 @@ function groupNodes(nodes, edges) {
     g.label = g.app
       ? capitalize(g.app) + (duplicate ? ' · ' + n.Namespace + '/' + n.Instance : '')
       : name(n);
-    g.kind = n.Kind;
+    g.kind = g.app ? 'Component' : n.Kind;
     g.section = section(g);
   }
   return groups;

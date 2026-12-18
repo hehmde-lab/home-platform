@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"sync/atomic"
@@ -90,13 +91,17 @@ func (s *store) handler(uid string, demo bool) http.Handler {
 		json.NewEncoder(w).Encode(snap)
 	})
 	mux.HandleFunc("GET /atlas/api/events", s.events)
-	for _, name := range []string{"index.html", "style.css", "topology.js", "app.js", "mark.svg", "traefik.svg", "tailscale.svg", "postgres.svg", "authentik.svg"} {
+	for _, name := range []string{"index.html", "style.css", "topology.js", "app.js", "schedules.js", "mark.svg", "traefik.svg", "tailscale.svg", "postgres.svg", "authentik.svg"} {
 		path := "/atlas/" + name
 		if name == "index.html" {
 			path = "/atlas/{$}"
 		}
 		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) { http.ServeFileFS(w, r, assets, "web/"+name) })
 	}
+	return protect(mux, uid, demo)
+}
+
+func protect(mux http.Handler, uid string, demo bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -115,11 +120,16 @@ func (s *store) handler(uid string, demo bool) http.Handler {
 }
 func main() {
 	demo := flag.Bool("demo", false, "serve sample data on loopback only")
+	runner := flag.Bool("runner", false, "serve only manual execution requests")
 	flag.Parse()
 	s := new(store)
 	addr := ":8080"
 	uid := os.Getenv("ATLAS_ADMIN_UID")
+	handler := s.handler(uid, *demo)
 	if *demo {
+		if *runner {
+			log.Fatal("runner cannot operate in demo mode")
+		}
 		addr = "127.0.0.1:3000"
 		s.current.Store(&snapshot{example(), time.Now().UTC()})
 	} else {
@@ -130,9 +140,18 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		go s.refresh(c)
+		if *runner {
+			origin := os.Getenv("ATLAS_ORIGIN")
+			u, err := url.Parse(origin)
+			if err != nil || u.Scheme != "https" || u.Hostname() == "" || origin != "https://"+u.Host {
+				log.Fatal("invalid ATLAS_ORIGIN")
+			}
+			handler = c.runner(uid, origin)
+		} else {
+			go s.refresh(c)
+		}
 	}
-	server := http.Server{Addr: addr, Handler: s.handler(uid, *demo), ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 75 * time.Second, IdleTimeout: 90 * time.Second}
+	server := http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 75 * time.Second, IdleTimeout: 90 * time.Second}
 	log.Printf("Atlas listening on %s/atlas/", addr)
 	log.Fatal(server.ListenAndServe())
 }

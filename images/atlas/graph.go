@@ -14,6 +14,7 @@ import (
 )
 
 type node struct {
+	Cron                                     *schedule `json:",omitempty"`
 	ID, Name, Namespace, App, Instance, Kind string
 	IconPath                                 string `json:",omitempty"`
 	Ready, Desired                           *int32
@@ -73,14 +74,19 @@ func workload(d apps.Deployment) node {
 	return n
 }
 
-func matches(d apps.Deployment, s meta.LabelSelector) bool {
+type policyTarget struct {
+	ID, Namespace string
+	Labels        map[string]string
+}
+
+func matches(d policyTarget, s meta.LabelSelector) bool {
 	selector, err := meta.LabelSelectorAsSelector(&s)
-	return err == nil && selector.Matches(labels.Set(d.Spec.Template.Labels))
+	return err == nil && selector.Matches(labels.Set(d.Labels))
 }
 
 // Restrict attribution to explicit pod peers in one known namespace. Broad
 // CIDRs, namespace-wide grants and wildcard rules aren't component links.
-func peerMatches(d apps.Deployment, local string, p netv1.NetworkPolicyPeer) bool {
+func peerMatches(d policyTarget, local string, p netv1.NetworkPolicyPeer) bool {
 	if p.PodSelector == nil || len(p.PodSelector.MatchLabels)+len(p.PodSelector.MatchExpressions) == 0 {
 		return false
 	}
@@ -154,9 +160,16 @@ func (i inventory) build() graph {
 		}
 	}
 	backends := map[string][]string{}
+	var targets []policyTarget
+	for _, cron := range i.cronjobs {
+		n := scheduledWorkload(cron, i.jobs)
+		nodes[n.ID] = n
+		targets = append(targets, policyTarget{n.ID, n.Namespace, cron.Spec.JobTemplate.Spec.Template.Labels})
+	}
 	for _, d := range i.deployments {
 		n := workload(d)
 		nodes[n.ID] = n
+		targets = append(targets, policyTarget{n.ID, n.Namespace, d.Spec.Template.Labels})
 		for _, s := range i.services {
 			if s.Namespace == d.Namespace && len(s.Spec.Selector) > 0 && labels.SelectorFromSet(s.Spec.Selector).Matches(labels.Set(d.Spec.Template.Labels)) {
 				key := s.Namespace + "/" + s.Name
@@ -231,7 +244,7 @@ func (i inventory) build() graph {
 		if len(sel.MatchLabels)+len(sel.MatchExpressions) == 0 {
 			continue
 		}
-		link := func(from, to apps.Deployment, ports []netv1.NetworkPolicyPort, dir string) {
+		link := func(from, to policyTarget, ports []netv1.NetworkPolicyPort, dir string) {
 			var names []string
 			for _, p := range ports {
 				if p.Port != nil {
@@ -248,13 +261,13 @@ func (i inventory) build() graph {
 			if len(names) == 0 {
 				names = []string{"Allowed"}
 			}
-			add(edge{From: id(from), To: id(to), Kind: "Policy", Label: strings.Join(names, ", "), Evidence: policy.Namespace + "/" + policy.Name + " (" + dir + ")"})
+			add(edge{From: from.ID, To: to.ID, Kind: "Policy", Label: strings.Join(names, ", "), Evidence: policy.Namespace + "/" + policy.Name + " (" + dir + ")"})
 		}
-		for _, local := range i.deployments {
+		for _, local := range targets {
 			if local.Namespace != policy.Namespace || !matches(local, sel) {
 				continue
 			}
-			for _, remote := range i.deployments {
+			for _, remote := range targets {
 				for _, rule := range policy.Spec.Ingress {
 					for _, peer := range rule.From {
 						if peerMatches(remote, policy.Namespace, peer) {

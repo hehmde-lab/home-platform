@@ -26,6 +26,8 @@ func TestDiscovery(t *testing.T) {
 	const ingress = `{"metadata":{"name":"entry","namespace":"team"},"spec":{"ingressClassName":"traefik","rules":[{"http":{"paths":[{"path":"/notes","backend":{"service":{"name":"app"}}}]}}]}}`
 	const policy = `{"metadata":{"name":"allow","namespace":"platform"},"spec":{"podSelector":{"matchLabels":{"app.kubernetes.io/name":"postgres"}},"ingress":[{"from":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"team"}},"podSelector":{"matchLabels":{"app.kubernetes.io/component":"worker"}}}],"ports":[{"protocol":"TCP","port":5432}]}]}}`
 	responses := map[string]string{
+		"/apis/batch/v1/cronjobs":                    `{"metadata":{"name":"index","namespace":"team","uid":"one","labels":` + appLabels + `},"spec":{"schedule":"0 3 * * *","timeZone":"Etc/UTC","jobTemplate":{"spec":{"template":{"spec":{"containers":[{"env":[{"value":"private-value"}]}]}}}}}}`,
+		"/apis/batch/v1/jobs":                        `{"metadata":{"namespace":"team","name":"index-1","ownerReferences":[{"kind":"CronJob","uid":"one","controller":true}]}}`,
 		"/apis/apps/v1/deployments":                  deployment,
 		"/api/v1/services":                           svc,
 		"/apis/networking.k8s.io/v1/ingresses":       ingress,
@@ -49,16 +51,19 @@ func TestDiscovery(t *testing.T) {
 	})}
 	c := cluster{"https://cluster", client, []string{""}}
 	g, err := c.discover(context.Background())
-	if err != nil || len(g.Nodes) != 3 || len(g.Edges) != 2 {
+	if err != nil || len(g.Nodes) != 4 || len(g.Edges) != 2 {
 		t.Fatalf("%+v %v", g, err)
 	}
-	if g.Nodes[1].Kind != "PostgreSQL" || g.Nodes[2].App != "notes" || g.Nodes[2].Instance != "one" || g.Nodes[2].Name != "worker" || *g.Nodes[2].Ready != 1 {
+	if g.Nodes[0].Kind != "CronJob" || g.Nodes[0].App != "notes" || g.Nodes[0].Desired != nil || g.Nodes[2].Kind != "PostgreSQL" || g.Nodes[3].App != "notes" || g.Nodes[3].Instance != "one" || g.Nodes[3].Name != "worker" || *g.Nodes[3].Ready != 1 {
 		t.Fatal(g.Nodes)
 	}
 	if g.Edges[0].To != "team/writer" || g.Edges[0].Label != "/notes" || g.Edges[1].To != "platform/db" || g.Edges[1].Label != "TCP 5432" {
 		t.Fatal(g.Edges)
 	}
 	data, _ := json.Marshal(g)
+	if !g.Nodes[0].Cron.Active || len(g.Nodes[0].Cron.Runs) != 1 || g.Nodes[0].Cron.Runs[0].Trigger != "Scheduled" || g.Nodes[0].Cron.Zone != "Etc/UTC" {
+		t.Fatalf("missing scheduled run: %s", data)
+	}
 	if strings.Contains(string(data), "private-value") {
 		t.Fatal("deployment details leaked")
 	}

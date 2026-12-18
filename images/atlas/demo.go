@@ -19,6 +19,7 @@ func example() graph {
 		}
 		g.Nodes = append(g.Nodes, n)
 	}
+	g.Nodes = append(g.Nodes, node{ID: "@cronjob/photos/gallery-index", App: "gallery", Instance: "gallery", Namespace: "photos", Name: "index", Kind: "CronJob", Cron: &schedule{Name: "gallery-index", Expression: "0 3 * * *", Zone: "Etc/UTC", Runs: []run{}}})
 	g.Edges = []edge{
 		{From: "entry", To: "proxy", Kind: "Route", Label: "/", Evidence: "Private ingress"},
 		{From: "proxy", To: "auth", Kind: "Route", Label: "/", Evidence: "Identity portal"},

@@ -615,6 +615,29 @@ p {
 }
 dialog {
   max-height: 85dvh;
+  overflow-wrap: anywhere;
+}
+.schedule-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+  color: #525f73;
+}
+.schedule-row b {
+  color: #1a2233;
+  font-weight: 600;
+}
+#run-now {
+  color: white;
+  background: #275bc4;
+  min-height: 44px;
+}
+#run-now:disabled {
+  background: #647287;
+  cursor: default;
 }
 @media (max-width: 760px) {
   #status {

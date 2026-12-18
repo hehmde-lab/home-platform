@@ -9,6 +9,7 @@ Use Go 1.26 or later. From this directory run
 ```sh
 go test ./...
 go vet ./...
+node --test *.test.mjs
 go run . -demo
 ```
 
@@ -25,11 +26,18 @@ In production the service uses the in-cluster service account through client-go.
 | Source | Interpretation |
 | --- | --- |
 | Deployment | One node per namespace and Deployment name, with ready and desired replica counts. |
+| CronJob and Job | A scheduled component shows its expression, time zone, suspension, activity, last scheduled start and success, and up to five retained Jobs. Scheduled runs match the controller UID. Manual runs match the source UID and name in the same namespace. |
 | Application labels | Group by namespace, `app.kubernetes.io/instance` and `app.kubernetes.io/name`. Show `app.kubernetes.io/component` inside the group. Deployments without the full label set remain standalone. |
 | Ingress and Service | Follow the backend Service in the same namespace and match its selector against Deployment pod template labels. A class can represent a gateway without a visible Deployment. |
 | NetworkPolicy | Show explicit ingress or egress grants between selected pod templates. Match local peers and peers with an exact Kubernetes namespace name. |
 
-Atlas combines an exact base path and its trailing-slash prefix into one route when the same Ingress host rule sends both to the same Service and port. Select a resource to see both matches. A route and a NetworkPolicy between the same workloads have separate lines. Policies appear only when both selected Deployments are visible.
+Atlas combines an exact base path and its trailing-slash prefix into one route when the same Ingress host rule sends both to the same Service and port. Select a resource to see both matches. A route and a NetworkPolicy between the same workloads have separate lines. Policies use visible Deployment and CronJob Pod templates. Scheduled components contribute no replicas or routes.
+
+## Manual execution
+
+Open a scheduled component and confirm **Run now** to start one extra Job. The action requires [platform and application opt-in](../../docs/platform-chart.md#manual-runs). Suspended and busy components have no action. Check the recent runs after an inventory refresh. A successful Job indicates that the process finished successfully. It can include a worker that found nothing to process.
+
+The map service stays read-only. The same binary with `-runner` serves only the protected `POST /atlas/api/runs` action and its health probe. It checks the administrator UID, exact HTTPS origin, JSON content type and an explicit action header. The request carries the namespace, CronJob name and observed revision. The runner reads current Kubernetes state, checks eligibility and derives one deterministic Job name from the source UID, resource version and retained runs. Concurrent submissions of the same revision conflict. No template overrides are accepted. The runner logs a pseudonymous actor, target, Job name and HTTP result. Job history expires independently of the audit log.
 
 The Authentik lock shows **Yes** when every visible Ingress route to an application references the platform’s Authentik middleware on Traefik. Atlas recognizes the namespace’s `platform-forward-auth` reference and the platform’s `atlas-auth` reference. **No** means one or more routes lack that reference. Select a component to check individual routes. Apps without resolved routes have no indicator. Atlas does not inspect middleware definitions or test sign-in. Other access controls may still apply.
 

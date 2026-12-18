@@ -10,6 +10,7 @@ import (
 	"time"
 
 	apps "k8s.io/api/apps/v1"
+	batch "k8s.io/api/batch/v1"
 	core "k8s.io/api/core/v1"
 	netv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -17,6 +18,8 @@ import (
 )
 
 type inventory struct {
+	cronjobs    []batch.CronJob
+	jobs        []jobSummary
 	deployments []apps.Deployment
 	services    []core.Service
 	ingresses   []netv1.Ingress
@@ -94,6 +97,12 @@ func (c *cluster) discover(ctx context.Context) (graph, error) {
 	var inv inventory
 	for _, ns := range c.namespaces {
 		if err := list(ctx, c, "/apis/apps/v1", ns, "deployments", &inv.deployments); err != nil {
+			return graph{}, err
+		}
+		if err := list(ctx, c, "/apis/batch/v1", ns, "cronjobs", &inv.cronjobs); err != nil {
+			return graph{}, err
+		}
+		if err := list(ctx, c, "/apis/batch/v1", ns, "jobs", &inv.jobs); err != nil {
 			return graph{}, err
 		}
 		if err := list(ctx, c, "/api/v1", ns, "services", &inv.services); err != nil {

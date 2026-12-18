@@ -1,7 +1,9 @@
 import { capitalize, name, isApp, groupNodes, layout, connections } from './topology.js';
+import { scheduleDetails, bindRun } from './schedules.js';
 
 const $ = (id) => document.getElementById(id);
 const icons = {
+  clock: 'M12 22a10 10 0 1 0 0-20 10 10 0 1 0 0 20M12 6v6l4 2',
   server: 'M3 3h18v7H3zM3 14h18v7H3zM7 6.5h1M7 17.5h1',
   map: 'M9 3h6v6H9zM2 16h6v5H2zM16 16h6v5h-6zM12 9v4M5 16v-3h14v3',
   list: 'M8 5h13M8 12h13M8 19h13M3 5h.5M3 12h.5M3 19h.5',
@@ -46,6 +48,7 @@ let nodes = [],
 const fullName = (n) => [capitalize(n.App), name(n)].filter(Boolean).join(' · ');
 const related = (n) => edges.filter((e) => e.From === n.ID || e.To === n.ID);
 function logo(n) {
+  if (n.Cron) return icon('clock');
   const key = n.Kind === 'Ingress class' ? n.Name : n.Kind;
   const file = new Map([
     ['Atlas', 'mark'],
@@ -85,7 +88,8 @@ function readiness(members) {
   return `<i class="${status}" title="${total('Ready')}/${total('Desired')} ready"></i>`;
 }
 function card(n, qualified = false) {
-  return `<button class="item" data-id="${escapeText(n.ID)}" title="${escapeText(n.ID)}">${logo(n)}<span><b>${escapeText(qualified ? fullName(n) : name(n))}</b><small>${escapeText(n.Namespace || n.Kind)}</small>${!n.App || qualified ? protection(n.routes) : ''}</span>${readiness([n])}<span class="push muted">${related(n).length}</span>${icon('next')}</button>`;
+  const subtitle = n.Cron ? 'CronJob · ' + n.Namespace : n.Namespace || n.Kind;
+  return `<button class="item" data-id="${escapeText(n.ID)}" title="${escapeText(n.ID)}">${logo(n)}<span><b>${escapeText(qualified ? fullName(n) : name(n))}</b><small>${escapeText(subtitle)}</small>${!n.App || qualified ? protection(n.routes) : ''}</span>${readiness([n])}<span class="push muted">${related(n).length}</span>${icon('next')}</button>`;
 }
 function mapCard(g, active) {
   const n = g.members[0];
@@ -115,7 +119,7 @@ function mapCard(g, active) {
     for (const m of g.members) {
       tile.insertAdjacentHTML(
         'beforeend',
-        `<button class="member" data-id="${escapeText(m.ID)}" title="${escapeText(m.ID)}">${readiness([m])}<span>${escapeText(name(m))}</span>${icon('next')}</button>`,
+        `<button class="member" data-id="${escapeText(m.ID)}" title="${escapeText(m.ID)}">${m.Cron ? icon('clock') : readiness([m])}<span>${escapeText(name(m))}</span>${icon('next')}</button>`,
       );
     }
   }
@@ -328,10 +332,14 @@ function details(id) {
     return `<button class="link" data-id="${escapeText(target)}">${target === e.To ? 'To' : 'From'} ${escapeText(fullName(other))}<small>${e.Kind} · ${escapeText(e.Label)}</small>${badge}<small>${escapeText(e.Evidence)}</small></button>`;
   });
   const health = n.Desired === null ? '' : `<p>${n.Ready} of ${n.Desired} replicas ready</p>`;
+  const summary = n.Cron ? scheduleDetails(n, escapeText) : `<p>${escapeText(n.ID)}</p>${health}`;
+  const restore = inspected === id && document.activeElement === $('run-now') && !!$('run-now');
   panel(
     fullName(n),
-    `<p>${escapeText(n.ID)}</p>${health}<h3>Connections</h3>${rows.join('') || '<p>No matching routes or policy peers in scope.</p>'}`,
+    `${summary}<h3>Connections</h3>${rows.join('') || '<p>No matching routes or policy peers in scope.</p>'}`,
   );
+  if (n.Cron) bindRun(n, $('run-now'), $('run-status'));
+  if (restore) ($('run-now') || $('close')).focus();
   inspected = id;
 }
 document.addEventListener('click', (e) => {
@@ -366,7 +374,7 @@ function search() {
   const q = $('query');
   q.oninput = () => {
     const matches = nodes.filter((n) =>
-      [fullName(n), n.ID, n.Instance]
+      [fullName(n), n.ID, n.Instance, n.Kind]
         .join(' ')
         .toLowerCase()
         .includes(q.value.trim().toLowerCase()),
