@@ -132,6 +132,43 @@ class AtlasChartTest(unittest.TestCase):
                     message, self.render(VALUES, "--set", setting, valid=False)
                 )
 
+    def test_bootstrap_launch_url_tracks_the_protected_route(self):
+        for settings, routed in [
+            ("atlas.routing=auto", True),
+            ("atlas.routing=enabled", True),
+            ("atlas.image=,atlas.useManagedImage=true", True),
+            ("atlas.routing=disabled", False),
+            ("atlas.enabled=false", False),
+            ("atlas.image=", False),
+            ("authorization.enabled=false", False),
+        ]:
+            with self.subTest(settings=settings):
+                docs = self.render(VALUES, "--set", settings, all_resources=True)
+                bootstrap = next(
+                    d
+                    for d in docs
+                    if d["kind"] == "Job"
+                    and d["metadata"]["name"].startswith(
+                        "platform-authentik-bootstrap-"
+                    )
+                )
+                container = bootstrap["spec"]["template"]["spec"]["containers"][0]
+                self.assertEqual(
+                    container["command"], ["python3", "/bootstrap/atlas-bootstrap.py"]
+                )
+                env = {e["name"]: e.get("value") for e in container["env"]}
+                self.assertEqual(
+                    env["ATLAS_LAUNCH_URL"], f"https://{HOST}/atlas/" if routed else ""
+                )
+                self.assertEqual(
+                    any(
+                        d["kind"] == "Ingress"
+                        and d["metadata"]["name"] == "platform-atlas"
+                        for d in docs
+                    ),
+                    routed,
+                )
+
     def test_strict_boolean_values(self):
         for key in [
             "atlas.enabled",

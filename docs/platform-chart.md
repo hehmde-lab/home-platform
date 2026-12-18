@@ -45,6 +45,10 @@ On an existing managed ARM64 server, follow the [upgrade precautions](#install-a
 
 Verify that Authentik's embedded outpost has the `platform-shared-forward-auth` provider and admits the platform administrator. This matters especially before the first protected application has run its [registration hook](../helm/home-platform/AUTHORIZATION.md). Atlas uses that shared sign-in configuration and does not assign providers itself.
 
+With automated Authentik bootstrap, installing or upgrading the protected route also registers **Atlas** on the administrator's dashboard. The providerless application uses slug `atlas` and opens `https://<gateway-host>/atlas/`. Its `platform-atlas-administrator` policy checks the active user's UID against the retained administrator identity. Atlas independently checks the UID on requests. Verify that the administrator can launch Atlas and that a second user sees no tile and cannot open the direct URL.
+
+Disabling the route or Atlas with automated bootstrap hides the managed tile and clears its launch URL. Enabling the route again restores the tile. Keep the application slug and policy name reserved for this installation. If they conflict with existing Authentik objects, review ownership and bindings before retrying. Manual identity installations manage the dashboard entry separately.
+
 For direct Helm installs, the defaults leave `atlas.useManagedImage` off and `atlas.image` empty. No Atlas resources are created until you select the managed image or provide an explicit digest. An explicit digest takes precedence over the managed pin.
 
 ### One upgrade on a prepared gateway

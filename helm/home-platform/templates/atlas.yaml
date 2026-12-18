@@ -5,7 +5,7 @@
 {{- if not (has $atlas.routing (list "auto" "enabled" "disabled")) }}{{ fail "atlas.routing must be auto, enabled or disabled" }}{{ end }}
 {{- if not (kindIs "string" $atlas.image) }}{{ fail "atlas.image must be a string" }}{{ end }}
 {{- if not (kindIs "bool" $atlas.manualRunsEnabled) }}{{ fail "atlas.manualRunsEnabled must be a boolean" }}{{ end }}
-{{- $install := and $atlas.enabled (or $atlas.useManagedImage (ne $atlas.image "")) }}
+{{- $install := include "home-platform.atlasInstalled" . }}
 {{- if and (eq $atlas.routing "enabled") (not $install) }}
 {{- fail "atlas.routing=enabled requires atlas.enabled=true and either atlas.image or atlas.useManagedImage=true" }}
 {{- end }}
@@ -25,11 +25,10 @@
 {{- if not (or .Values.platformBootstrap.administratorSubject (and $id.enabled $id.bootstrap.automated)) }}
 {{- fail "Atlas requires a protected administrator subject or automated Authentik bootstrap" }}
 {{- end }}
-{{- $gateway := and $a.enabled $ts.enabled $ts.httpsIngress $ts.isolationManaged $ts.isolationAcknowledged }}
-{{- if and (eq $atlas.routing "enabled") (not $gateway) }}
+{{- $route := ne (include "home-platform.atlasLaunchURL" .) "" }}
+{{- if and (eq $atlas.routing "enabled") (not $route) }}
 {{- fail "Atlas routing requires the managed isolated Tailscale HTTPS gateway" }}
 {{- end }}
-{{- $route := and (ne $atlas.routing "disabled") $gateway }}
 {{- if $route }}
 {{- include "authorization.validatePlatform" . }}
 {{- if ne (index $ts.traefikSelector "app.kubernetes.io/name" | default "") "traefik" }}

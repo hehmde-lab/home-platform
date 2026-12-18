@@ -8,6 +8,20 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
 {{ .Values.platform.namespace.name }}
 {{- end }}
 
+{{/* Keep the dashboard launcher and the protected Ingress on the same lifecycle. */}}
+{{- define "home-platform.atlasInstalled" -}}
+{{- $atlas := .Values.atlas -}}
+{{- if and $atlas.enabled (or $atlas.useManagedImage (ne $atlas.image "")) }}true{{ end -}}
+{{- end -}}
+
+{{- define "home-platform.atlasLaunchURL" -}}
+{{- $ts := .Values.authorization.tailscale -}}
+{{- if and (include "home-platform.atlasInstalled" .) (ne .Values.atlas.routing "disabled")
+    .Values.authorization.enabled $ts.enabled $ts.httpsIngress $ts.isolationManaged $ts.isolationAcknowledged -}}
+{{- printf "https://%s/atlas/" .Values.authorization.domain -}}
+{{- end -}}
+{{- end -}}
+
 {{/* Only called when a workload has no explicit API endpoints.
      The caller supplies its discovery error and renders its own egress rules. */}}
 {{- define "home-platform.discoverApiEndpoints" -}}

@@ -11,6 +11,10 @@ data:
 {{ .Files.Get "files/authentik-bootstrap.py" | indent 4 }}
   reconciler.py: |
 {{ .Files.Get "files/authentik-reconciler-bootstrap.py" | indent 4 }}
+  atlas-bootstrap.py: |
+{{ .Files.Get "files/atlas-bootstrap.py" | indent 4 }}
+  atlas.py: |
+{{ .Files.Get "files/authentik-atlas.py" | indent 4 }}
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -54,11 +58,12 @@ spec:
       containers:
         - name: bootstrap
           image: {{ $id.image | quote }}
-          command: [python3, /bootstrap/bootstrap.py]
+          command: [python3, /bootstrap/atlas-bootstrap.py]
           env:
             - { name: POD_NAMESPACE, valueFrom: { fieldRef: { fieldPath: metadata.namespace } } }
             - { name: HELM_RELEASE, value: {{ .Release.Name | quote }} }
             - { name: AUTHENTIK_WEB__BASE_URL, value: {{ $id.baseUrl | quote }} }
+            - { name: ATLAS_LAUNCH_URL, value: {{ include "home-platform.atlasLaunchURL" . | quote }} }
           securityContext:
             allowPrivilegeEscalation: false
             capabilities: { drop: [ALL] }
