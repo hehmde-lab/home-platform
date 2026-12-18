@@ -132,13 +132,35 @@ release_gh() {
 }
 
 lookup_publication() {
-  # Debian 13's gh run list cannot export the run attempt needed to verify the manifest.
-  release_gh api "repos/$release_repo/actions/workflows/publish-images.yml/runs?branch=main&status=success&per_page=1" \
-    --jq '[.workflow_runs[] | {databaseId: .id, headSha: .head_sha, attempt: .run_attempt, url: .html_url}]' >"$tmp/runs.json"
+  image_sha=$(release_gh api "repos/$release_repo/git/ref/heads/main" --jq '.object.sha') || return 1
+  [[ $image_sha =~ ^[0-9a-f]{40}$ ]] || fail "Invalid main commit returned for $release_repo"
+  release_gh api "$workflow/runs?branch=main&event=workflow_dispatch&head_sha=$image_sha&status=success&per_page=1" >"$tmp/runs.json"
+}
+
+publish_images() {
+  local run deadline
+  run=$(release_gh api "$workflow/runs?branch=main&event=workflow_dispatch&head_sha=$image_sha&per_page=100" |
+    release_check run "$image_sha" "$1")
+  if [[ -z $run ]]; then
+    echo "Starting publish-images.yml on main for $release_repo at $image_sha."
+    # This API version returns the exact run ID, even with concurrent dispatches.
+    run=$(release_gh api "$workflow/dispatches" -X POST -H 'X-GitHub-Api-Version: 2026-03-10' -f ref=main --jq '.workflow_run_id') ||
+      fail "Cannot dispatch publish-images.yml for $release_repo. Check Actions write access."
+    [[ $run =~ ^[1-9][0-9]*$ ]] || fail "Missing workflow run ID after dispatch"
+  fi
+  echo "Waiting for publication at https://github.com/$release_repo/actions/runs/$run"
+  deadline=$((SECONDS + 3600))
+  while ((SECONDS < deadline)); do
+    publication=$(release_gh api "repos/$release_repo/actions/runs/$run" | release_check poll "$image_sha" "$run")
+    if [[ -n $publication ]]; then return 0; fi
+    sleep 15
+  done
+  fail "Timed out waiting for publish-images.yml run $run"
 }
 
 select_publication() {
-  local denied="Cannot read publish-images.yml runs for $release_repo. Check the repository name, connectivity, authentication and Actions read access."
+  local workflow="repos/$release_repo/actions/workflows/publish-images.yml" image_sha='' run='' available
+  local denied="Cannot read main or publish-images.yml runs for $release_repo. Check connectivity, authentication and Contents and Actions read access."
   command -v gh >/dev/null ||
     fail "GitHub CLI (gh) is required for --latest-release. On a managed Debian 13 server run sudo bash \"$SCRIPT_DIR/init-server.sh\". Alternatively use --values and --overrides."
 
@@ -149,14 +171,21 @@ select_publication() {
     fi
     [[ -t 0 ]] || fail "$denied Supply GH_TOKEN or GITHUB_TOKEN in the setup environment."
     echo "$denied" >&2
-    echo "For this run only, provide a GitHub token with Actions and Contents read access to $release_repo." >&2
+    echo "Provide a token with Contents and Actions read access to $release_repo. Dispatch also needs Actions write access." >&2
     IFS= read -r -s -p 'GitHub release token (input hidden, Enter to cancel): ' release_token ||
       fail "GitHub token entry cancelled."
     echo >&2
     [[ -n $release_token ]] || fail "GitHub token entry cancelled."
     lookup_publication || fail "$denied"
   fi
-  publication=$(release_check run <"$tmp/runs.json")
+  publication=$(release_check run "$image_sha" <"$tmp/runs.json")
+  if [[ -n $publication ]]; then
+    run=${publication%% *}
+    available=$(release_gh api "repos/$release_repo/actions/runs/$run/artifacts?name=release-manifest" | release_check artifact)
+    if [[ $available == true ]]; then return 0; fi
+    echo "The release-manifest for run $run is missing or expired."
+  fi
+  publish_images "$run"
 }
 
 download_release() {

@@ -126,23 +126,25 @@ By default, `register` and `deploy` select the latest published chart. Use `--ch
 Use `--app NAME` for the release and namespace, or enter the name when prompted. For `register` and `deploy`, choose one source of inputs.
 
 - **Local files.** Setup looks for `../../NAME/platform-values.yaml` relative to the scripts directory. Use `--values FILE` for another location and `--overrides FILE` for reviewed settings such as image digests. Repeat overrides on each deploy or registration because setup resets release inputs. Command-line inputs take precedence over `APP_NAME`, `APP_VALUES_FILE` and `APP_OVERRIDES_FILE`.
-- **Published release.** Use `--latest-release OWNER/REPOSITORY` without local values or overrides. Every component must be published by the application's `publish-images.yml` workflow. Review the selected commit and image scans. A successful publication can include HIGH or CRITICAL findings.
+- **Published images.** By default, `--latest-release OWNER/REPOSITORY` selects the current commit on `main` for both image digests and `platform-values.yaml`. Every component must be published by the application's `publish-images.yml` workflow. To review scans before installation, publish separately first. A successful publication can include HIGH or CRITICAL findings.
 
 Only `--latest-release` needs GitHub CLI (`gh`). [Server initialization](runbooks/debian-bootstrap.md#2-install-the-platform) installs it. If it is missing on an existing managed server, run `sudo bash ./init-server.sh` from the updated `scripts/` directory before retrying.
 
-Setup checks GitHub access before pulling the chart. With `sudo`, it uses root's GitHub CLI credentials. If the workflow lookup fails, check the repository name and network access. When prompted, paste a [fine-grained personal access token](https://github.com/settings/personal-access-tokens/new) limited to the application repository with **Actions** and **Contents** set to **Read-only**. Press Enter with no token to cancel.
+Setup checks GitHub access before pulling the chart. With `sudo`, it uses root's GitHub CLI credentials. If the initial lookup fails, check the repository name and network access. When prompted, paste a [fine-grained personal access token](https://github.com/settings/personal-access-tokens/new) limited to the application repository. Set **Contents** to **Read-only**. For **Actions**, **Read-only** lets setup reuse or watch a publication. **Read and write** also lets it start one. Press Enter with no token to cancel.
 
 The prompt hides the input. Setup retries once and uses the token only for GitHub CLI release requests in this run. It does not save the token or open a browser. Helm and image pulls still use separate GHCR credentials.
 
 For unattended setup, use an authenticated account or supply [`GH_TOKEN` or `GITHUB_TOKEN`](https://cli.github.com/manual/gh_help_environment) securely in the setup process's environment. If a supplied token fails or no terminal is available, setup stops without prompting. Check that the account running setup has access.
 
-Register the reviewed publication with routes closed.
+Register with routes closed.
 
 ```bash
 sudo bash ./setup-application.sh register --app example-app --latest-release owner/example-app
 ```
 
-Setup downloads the latest successful `main` run's `release-manifest` artifact and the values at its source commit. It checks the release identity, component set, image repositories and digests. If there is no successful publication or the artifact expired, run `publish-images.yml` on `main` and review the result before retrying. Publish a new release when the configuration changes.
+Setup reuses a successful publication for the selected commit. If there is none or its `release-manifest` is missing or expired, setup waits for a matching run already underway or starts `publish-images.yml` on `main`. It waits up to one hour for success and checks the run ID, attempt, source commit, component set, image repositories and digests before installation.
+
+If publication fails, times out or builds a different commit because `main` moved, setup stops. Inspect the run before retrying. A timeout leaves the workflow running. If dispatch is denied, publish on `main` separately and retry.
 
 With either source, `registryPullSecret.enabled` tells setup to reuse a valid application Secret or prompt for separate GHCR read credentials. The platform pull Secret stays in its own namespace.
 

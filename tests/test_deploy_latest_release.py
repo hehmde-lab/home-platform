@@ -10,17 +10,34 @@ selected_run = checks["selected_run"]
 
 
 class ReleaseValidationTest(unittest.TestCase):
-    def test_only_one_valid_workflow_run_is_accepted(self):
-        run = {"databaseId": 12, "headSha": "a" * 40, "attempt": 1, "url": "sample"}
-        self.assertEqual(selected_run([run]), f"12 {run['headSha']} 1 sample")
-        for runs in (
-            [],
-            [run, run],
-            [run | {"headSha": "main"}],
-            [run | {"attempt": 0}],
+    def test_only_a_matching_successful_workflow_run_is_accepted(self):
+        sha = "a" * 40
+        run = {
+            "id": 12,
+            "head_sha": sha,
+            "run_attempt": 2,
+            "html_url": "sample",
+            "head_branch": "main",
+            "event": "workflow_dispatch",
+            "status": "completed",
+            "conclusion": "success",
+        }
+        self.assertEqual(selected_run(run, sha, "12"), f"12 {sha} 2 sample")
+        for change in (
+            {"id": 13},
+            {"head_sha": "main"},
+            {"head_sha": "b" * 40},
+            {"head_branch": "feature"},
+            {"event": "pull_request"},
+            {"run_attempt": 0},
+            {"status": "in_progress"},
+            {"conclusion": "failure"},
         ):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                selected_run(run | change, sha, "12")
+        for runs in (None, [run, run]):
             with self.assertRaises(ValueError):
-                selected_run(runs)
+                checks["find_publication"]({"workflow_runs": runs}, sha)
 
     def test_manifest_is_bound_to_run_and_images(self):
         sha = "a" * 40

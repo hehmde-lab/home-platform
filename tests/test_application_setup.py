@@ -688,6 +688,12 @@ exit 1
     def mock_release(self):
         self.env["CHECK_DIGEST"] = "sha256:" + "b" * 64
         self.env["DECLARATION"] = "components: {web: {}}"
+        self.events = self.log.with_name("events")
+        sleep = self.log.with_name("sleep")
+        sleep.write_text(
+            '#!/usr/bin/env bash\n[[ $1 == 15 ]]\necho waiting >> "$HOME/events"\n'
+        )
+        sleep.chmod(0o755)
         gh = self.log.with_name("gh")
         gh.write_text("""#!/usr/bin/env python3
 import json, os, sys
@@ -702,10 +708,50 @@ assert os.getenv("GH_PROMPT_DISABLED") == "1"
 if os.getenv("REQUIRE_TOKEN") and os.getenv("GH_TOKEN") != "fixture-release-token":
     sys.exit("Bad credentials")
 sha = "a" * 40
-if args[:2] == ["api", "repos/lab/app/actions/workflows/publish-images.yml/runs?branch=main&status=success&per_page=1"]:
-    fields = args[args.index("--jq") + 1]
-    assert all(key in fields for key in (".workflow_runs", ".run_attempt", ".head_sha", ".id", ".html_url"))
-    print(json.dumps([{"databaseId":12, "attempt":1, "headSha":sha, "url":"sample"}]))
+workflow = "repos/lab/app/actions/workflows/publish-images.yml"
+query = workflow + "/runs?branch=main&event=workflow_dispatch"
+target = "&head_sha=" + sha
+run = {"id":12, "run_attempt":1, "head_sha":sha, "html_url":"sample", "head_branch":"main",
+       "event":"workflow_dispatch", "status":"completed", "conclusion":"success"}
+events = Path(os.environ["HOME"], "events")
+def log(event):
+    with events.open("a") as out:
+        print(event, file=out)
+prior = os.getenv("PRIOR", "success")
+if args == ["api", "repos/lab/app/git/ref/heads/main", "--jq", ".object.sha"]:
+    log("main")
+    print(sha)
+elif args == ["api", query + target + "&status=success&per_page=1"]:
+    log("lookup")
+    if prior == "denied":
+        sys.exit(1)
+    runs = [] if prior in ("absent", "active", "finished") else [run | {"id":11 if prior != "success" else 12}]
+    print(json.dumps({"workflow_runs":runs, "total_count":len(runs)}))
+elif args == ["api", f"repos/lab/app/actions/runs/{12 if prior == 'success' else 11}/artifacts?name=release-manifest"]:
+    log("artifact")
+    artifacts = [] if prior == "missing" else [{"name":"release-manifest", "expired":prior == "expired"}]
+    print(json.dumps({"artifacts":artifacts, "total_count":len(artifacts)}))
+elif args == ["api", query + target + "&per_page=100"]:
+    log("active")
+    runs = [run | {"id":10, "conclusion":"failure"}]
+    if prior == "active":
+        runs.append(run | {"status":"queued", "conclusion":None})
+    if prior in ("expired", "missing", "finished"):
+        runs.append(run | {"id":12 if prior == "finished" else 11})
+    print(json.dumps({"workflow_runs":runs, "total_count":len(runs)}))
+elif args == ["api", workflow + "/dispatches", "-X", "POST", "-H", "X-GitHub-Api-Version: 2026-03-10", "-f", "ref=main", "--jq", ".workflow_run_id"]:
+    log("dispatch")
+    if os.getenv("DENY_DISPATCH"):
+        sys.exit(1)
+    print(12)
+elif args == ["api", "repos/lab/app/actions/runs/12"]:
+    assert not Path(os.environ["TRACE"]).exists()
+    if prior != "finished" and "poll" not in events.read_text():
+        run.update(status="in_progress", conclusion=None)
+    else:
+        run.update(conclusion=os.getenv("CONCLUSION", "success"), head_sha=os.getenv("PUBLISHED_SHA", sha))
+    log("poll")
+    print(json.dumps(run))
 elif args[:2] == ["api", "repos/lab/app/contents/" + os.getenv("ICON_PATH", "platform-icon.png") + "?ref=" + sha]:
     import base64
     assert "--include" in args
@@ -719,6 +765,7 @@ elif args[:2] == ["api", "repos/lab/app/contents/" + os.getenv("ICON_PATH", "pla
     print(json.dumps({"type":"file", "encoding":"base64", "size":len(base64.b64decode(data)),
         "path":os.getenv("ICON_PATH", "platform-icon.png"), "content":data[:40] + "\\n" + data[40:]}))
 elif args[:3] == ["run", "download", "12"]:
+    log("download")
     if os.getenv("ACTIVATE_DURING_DOWNLOAD"):
         Path(os.environ["LOG"] + ".active").touch()
     folder = Path(args[args.index("--dir") + 1])
@@ -734,6 +781,75 @@ else:
     sys.exit(2)
 """)
         gh.chmod(0o755)
+
+    def test_publication_finishes_before_release_and_reuses_matching_images(self):
+        self.mock_release()
+        for prior in ("success", "absent", "expired", "missing", "active", "finished"):
+            with self.subTest(prior=prior):
+                self.events.unlink(missing_ok=True)
+                (closed,) = self.invoke(
+                    "register", "--latest-release", "lab/app", PRIOR=prior
+                )
+                self.assertIn("gateway.routesEnabled=false", closed)
+                expected = ["main", "lookup"]
+                if prior in ("success", "expired", "missing"):
+                    expected.append("artifact")
+                if prior != "success":
+                    expected.append("active")
+                    if prior not in ("active", "finished"):
+                        expected.append("dispatch")
+                    if prior != "finished":
+                        expected.extend(["poll", "waiting"])
+                    expected.append("poll")
+                self.assertEqual(
+                    self.events.read_text().splitlines(), [*expected, "download"]
+                )
+
+    def test_publication_timeout_does_not_release_or_redispatch(self):
+        self.mock_release()
+        clock = self.log.with_name("clock")
+        clock.write_text("sleep() { SECONDS=$((SECONDS + 3600)); }\n")
+        self.assertFalse(
+            self.invoke(
+                "--latest-release",
+                "lab/app",
+                success=False,
+                PRIOR="absent",
+                BASH_ENV=str(clock),
+            )
+        )
+        self.assertIn("Timed out", self.error)
+        self.assertFalse(self.trace.exists())
+        self.assertEqual(
+            self.events.read_text().splitlines(),
+            ["main", "lookup", "active", "dispatch", "poll"],
+        )
+
+    def test_publication_failures_stop_before_chart_pull_or_cluster_changes(self):
+        self.mock_release()
+        for env in (
+            {"PRIOR": "denied"},
+            {"DENY_DISPATCH": "1"},
+            {"CONCLUSION": "failure"},
+            {"CONCLUSION": "cancelled"},
+            {"PUBLISHED_SHA": "f" * 40},
+        ):
+            with self.subTest(env=env):
+                self.events.unlink(missing_ok=True)
+                self.assertFalse(
+                    self.invoke(
+                        "--latest-release",
+                        "lab/app",
+                        success=False,
+                        **({"PRIOR": "absent"} | env),
+                    )
+                )
+                self.assertFalse(self.trace.exists())
+                events = self.events.read_text()
+                self.assertNotIn("download", events)
+                self.assertEqual(events.count("dispatch"), 0 if "PRIOR" in env else 1)
+                if "DENY_DISPATCH" in env:
+                    self.assertIn("Actions write", self.error)
 
     def test_release_icon_uses_the_values_commit_and_only_implicit_404_is_optional(
         self,

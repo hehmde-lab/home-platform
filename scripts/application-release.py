@@ -116,16 +116,72 @@ def active_routes(values, origin, mode, downtime):
     return str(enabled).lower()
 
 
-def selected_run(runs):
-    if not isinstance(runs, list) or len(runs) != 1:
-        raise ValueError("No successful publication found")
-    run = runs[0]
-    if not re.fullmatch(COMMIT, run["headSha"]):
-        raise ValueError("Invalid source SHA")
-    for key in ("databaseId", "attempt"):
+def validate_run(run, sha):
+    if (
+        run["event"] != "workflow_dispatch"
+        or run["head_branch"] != "main"
+        or not re.fullmatch(COMMIT, run["head_sha"])
+        or (sha and run["head_sha"] != sha)
+    ):
+        raise ValueError("Publication does not match the expected main commit")
+    for key in ("id", "run_attempt"):
         if type(run[key]) is not int or run[key] < 1:
             raise ValueError("Invalid run metadata")
-    return f"{run['databaseId']} {run['headSha']} {run['attempt']} {run['url']}"
+    if run["status"] == "completed":
+        if not run["conclusion"]:
+            raise ValueError("Missing publication conclusion")
+        return
+    if (
+        run["status"]
+        not in ("requested", "pending", "waiting", "queued", "in_progress")
+        or run["conclusion"] is not None
+    ):
+        raise ValueError("Invalid publication status")
+
+
+def selected_run(run, sha, expected_id=None):
+    validate_run(run, sha)
+    if expected_id is not None:
+        if str(run["id"]) != expected_id:
+            raise ValueError("Unexpected publication run ID")
+        if run["status"] != "completed":
+            return ""
+    if run["conclusion"] != "success":
+        raise ValueError(f"Publication run {run['id']} did not succeed")
+    return f"{run['id']} {run['head_sha']} {run['run_attempt']} {run['html_url']}"
+
+
+def find_publication(data, sha, unavailable_id=None):
+    runs = data["workflow_runs"]
+    if not isinstance(runs, list) or (not runs and data["total_count"] != 0):
+        raise ValueError("Invalid publication list")
+    if unavailable_id is None:
+        if len(runs) > 1:
+            raise ValueError("Expected at most one successful publication")
+        return selected_run(runs[0], sha) if runs else ""
+    for run in runs:
+        validate_run(run, sha)
+        if run["status"] != "completed":
+            return run["id"]
+        # A run can succeed between the two requests. Skip earlier releases
+        # when the latest successful manifest was already missing or expired.
+        if run["conclusion"] == "success" and run["id"] > int(unavailable_id or 0):
+            return run["id"]
+    return ""
+
+
+def manifest_available(data):
+    artifacts = data["artifacts"]
+    if artifacts == [] and data["total_count"] == 0:
+        return False
+    if (
+        not isinstance(artifacts, list)
+        or len(artifacts) != 1
+        or artifacts[0]["name"] != "release-manifest"
+        or type(artifacts[0]["expired"]) is not bool
+    ):
+        raise ValueError("Invalid release-manifest artifact list")
+    return not artifacts[0]["expired"]
 
 
 def image_overrides(release, repo, sha, run, attempt):
@@ -310,7 +366,11 @@ def main():
     elif command == "gateway":
         print(active_routes(data, *args))
     elif command == "run":
-        print(selected_run(data))
+        print(find_publication(data, *args))
+    elif command == "poll":
+        print(selected_run(data, *args))
+    elif command == "artifact":
+        print(str(manifest_available(data)).lower())
     elif command == "manifest":
         overrides = image_overrides(data, *args[:-1])
         with open(args[-1], "w") as output:
