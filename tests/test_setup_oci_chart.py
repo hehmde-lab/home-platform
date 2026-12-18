@@ -13,6 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 BASH = r"C:\Program Files\Git\bin\bash.exe" if os.name == "nt" else shutil.which("bash")
 SHA = "a" * 40
+ATLAS_IMAGE = "ghcr.io/hehmde-lab/home-platform/atlas@sha256:" + "b" * 64
 
 
 class SetupOciTests(unittest.TestCase):
@@ -37,6 +38,8 @@ class SetupOciTests(unittest.TestCase):
             echo '    registrationGuardUpgrade: false'
             [[ ${TEST_NO_MANAGED_ATLAS:-} ]] || echo '  useManagedImage: false'
             [[ ${TEST_NO_ATLAS_DISCOVERY:-} ]] || echo '  discoverAllByDefault: false'
+            [[ ${TEST_NO_ATLAS_RUNNER:-} ]] || echo '  manualRunsEnabled: false'
+            echo "  managedImage: $TEST_ATLAS_IMAGE"
             [[ ${TEST_OLD_CHART:-} ]] || echo '    sharedGatewayProvider: false' ;;
           'show chart')
             [[ -f $AUTH_FILE ]] || exit 1
@@ -56,6 +59,11 @@ class SetupOciTests(unittest.TestCase):
               echo '[{"name":"home-platform","status":"'"$status"'","chart":"home-platform-'"${TEST_INSTALLED_VERSION:-0.1.1}"'"}]'
             else echo '[]'; fi ;;
           'get values')
+            if [[ $* != *' --all '* ]]; then
+              [[ -z ${TEST_OVERRIDE_FAILURE:-} ]] || exit 1
+              echo "$TEST_OVERRIDES"
+              exit 0
+            fi
             if [[ -f $AUTH_FILE.gateway ]]; then echo "$TEST_ACTIVE"
             elif [[ -f $AUTH_FILE.isolated ]]; then echo "$TEST_ISOLATED"
             else echo "$TEST_VALUES"; fi ;;
@@ -241,7 +249,15 @@ class SetupOciTests(unittest.TestCase):
         self.assertEqual(trace.count("init-server "), 1)
         self.assertEqual(trace.count("helm show chart "), 1)
         self.assertEqual(trace.count("helm show values "), 1)
-        self.assertEqual(trace.count("helm get values "), 4)
+        self.assertEqual(
+            trace.count(
+                "helm get values home-platform --namespace platform --all -o json"
+            ),
+            4,
+        )
+        self.assertEqual(
+            trace.count("helm get values home-platform --namespace platform -o json"), 4
+        )
         upgrades = [
             line for line in trace.splitlines() if line.startswith("helm upgrade")
         ]
@@ -249,6 +265,7 @@ class SetupOciTests(unittest.TestCase):
         for line in upgrades:
             self.assertIn("--set atlas.useManagedImage=true", line)
             self.assertIn("--set atlas.discoverAllByDefault=true", line)
+            self.assertIn("--set atlas.manualRunsEnabled=true", line)
             self.assertNotIn("atlas.namespaces=", line)
             self.assertIn("--reset-then-reuse-values", line)
             self.assertNotIn("atlas.image=", line)
@@ -310,6 +327,7 @@ class SetupOciTests(unittest.TestCase):
         for line in upgrades[2:]:
             self.assertIn("--set atlas.useManagedImage=true", line)
             self.assertIn("--set atlas.discoverAllByDefault=true", line)
+            self.assertIn("--set atlas.manualRunsEnabled=true", line)
         self.assertIn("publishIngress=true", upgrades[-1])
 
     def test_full_setup_stops_if_isolation_was_not_applied(self):
@@ -375,6 +393,43 @@ class SetupOciTests(unittest.TestCase):
         self.assertNotIn("authorization.", trace)
         self.assertNotIn("gateway approval", trace)
 
+    def test_managed_manual_runs_respect_overrides_and_image_capabilities(self):
+        other = "ghcr.io/hehmde-lab/home-platform/atlas@sha256:" + "c" * 64
+        for atlas, default_on in [
+            ({"manualRunsEnabled": False}, False),
+            ({"manualRunsEnabled": True}, False),
+            ({"image": ATLAS_IMAGE}, True),
+            ({"managedImage": ATLAS_IMAGE}, True),
+            ({"image": other}, False),
+            ({"managedImage": other}, False),
+        ]:
+            with self.subTest(atlas=atlas):
+                self.trace.unlink(missing_ok=True)
+                result, trace = self.existing_gateway(
+                    TEST_OVERRIDES=json.dumps({"atlas": atlas})
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("--reset-then-reuse-values", trace)
+                self.assertEqual(
+                    "--set atlas.manualRunsEnabled=true" in trace, default_on
+                )
+                self.assertNotIn("atlas.manualRunsEnabled=false", trace)
+
+    def test_invalid_atlas_release_state_stops_before_upgrade(self):
+        for options in [
+            {"TEST_NO_ATLAS_RUNNER": "1"},
+            {"TEST_ATLAS_IMAGE": "latest"},
+            {"TEST_OVERRIDE_FAILURE": "1"},
+            {"TEST_OVERRIDES": "broken"},
+            {"TEST_OVERRIDES": '{"atlas":{"manualRunsEnabled":"false"}}'},
+            {"TEST_OVERRIDES": '{"atlas":{"image":false}}'},
+        ]:
+            with self.subTest(options=options):
+                self.trace.unlink(missing_ok=True)
+                result, trace = self.existing_gateway(**options)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("helm upgrade", trace)
+
     def test_amd64_does_not_select_arm64_atlas(self):
         self.auth.touch()
         result, trace = self.run_setup(TEST_ARCH="x86_64", TEST_NO_MANAGED_ATLAS="1")
@@ -429,6 +484,8 @@ class SetupOciTests(unittest.TestCase):
             )
         ):
             args = ("--platform-only",)
+        env.setdefault("TEST_ATLAS_IMAGE", ATLAS_IMAGE)
+        env.setdefault("TEST_OVERRIDES", "{}")
         env.setdefault("HOME_PLATFORM_GATEWAY_NAME", "platform")
         env.setdefault(
             "TEST_VALUES",

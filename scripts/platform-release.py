@@ -43,6 +43,20 @@ def flag(section, key, default=False):
     return value
 
 
+def default_manual_runs(overrides, published_image):
+    atlas = overrides.get("atlas", {})
+    if not isinstance(atlas, dict):
+        raise ValueError("Invalid stored Atlas overrides.")
+    if "manualRunsEnabled" in atlas:
+        flag(atlas, "manualRunsEnabled")
+        return False
+    image = atlas.get("image", "")
+    managed = atlas.get("managedImage", published_image)
+    if not isinstance(image, str) or not isinstance(managed, str):
+        raise ValueError("Invalid stored Atlas image override.")
+    return (image or managed) == published_image
+
+
 def identity_state(values, gateway_name):
     identity = values.get("identity", {}).get("authentik", {})
     gateway = values.get("authorization", {})
@@ -92,6 +106,9 @@ def main():
     data = json.load(sys.stdin)
     if sys.argv[1] == "release":
         verify_release(data, sys.argv[2], sys.argv[3] == "true")
+    elif sys.argv[1] == "atlas":
+        sys.stdout.reconfigure(newline="\n")
+        print(str(default_manual_runs(data, sys.argv[2])).lower())
     elif sys.argv[1] == "identity":
         # Bash reads fixed names and validated values as data, never as shell code.
         sys.stdout.reconfigure(newline="\n")

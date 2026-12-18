@@ -97,7 +97,7 @@ sudo k3s kubectl -n platform get ingress platform-authentik-portal
 sudo k3s kubectl -n kube-system get ingress platform-tailscale-gateway
 ```
 
-Managed ARM64 setup installs [Atlas](../platform-chart.md#atlas) by default. Once the shared gateway checks pass, verify that only the administrator can open `/atlas/`. Atlas does not change the shared publication switch.
+Managed ARM64 setup installs [Atlas](../platform-chart.md#atlas) by default. Once the shared gateway checks pass, verify that only the administrator can open `/atlas/` and [start approved CronJobs](../platform-chart.md#manual-runs). Atlas does not change the shared publication switch.
 
 Check the assigned DNS name and certificate. Resolve any naming collision
 before sharing links. Verify member MFA and logout, nonmember denial,

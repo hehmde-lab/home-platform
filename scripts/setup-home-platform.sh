@@ -113,9 +113,14 @@ resolve_platform_chart() {
   fi
   if [[ $architecture == aarch64 ]]; then
     if ! grep -Eq '^[[:space:]]+useManagedImage: false[[:space:]]*$' <<<"$chart_values" ||
-      ! grep -Eq '^[[:space:]]+discoverAllByDefault: false[[:space:]]*$' <<<"$chart_values"; then
-      fail 'Cannot verify managed Atlas image and discovery support in the published platform chart.'
+      ! grep -Eq '^[[:space:]]+discoverAllByDefault: false[[:space:]]*$' <<<"$chart_values" ||
+      ! grep -Eq '^[[:space:]]+manualRunsEnabled: false[[:space:]]*$' <<<"$chart_values"; then
+      fail 'Cannot verify managed Atlas image, discovery and manual run support in the published platform chart.'
     fi
+    atlas_image=$(awk '$1 == "managedImage:" {print $2}' <<<"$chart_values")
+    [[ $atlas_image =~ ^ghcr[.]io/hehmde-lab/home-platform/atlas@sha256:[a-f0-9]{64}$ ]] ||
+      fail 'Cannot verify the managed Atlas image digest.'
+    echo 'Managed Atlas defaults to administrator manual runs for opted-in CronJobs behind the protected gateway. An explicit atlas.manualRunsEnabled=false disables this.' >&2
     echo 'When enabled, Atlas will list Deployments, CronJobs, Jobs, Services, Ingresses and NetworkPolicies cluster-wide, including future namespaces. An explicit atlas.namespaces list overrides this default.' >&2
   fi
 }
@@ -194,10 +199,17 @@ inspect_installation() {
   check_storage
   state=()
   upgrade_guard=false
+  default_manual_runs=true
   if $upgrading; then
     snapshot=$(helm get values home-platform --namespace platform --all -o json |
       python3 "$SCRIPT_DIR/platform-release.py" identity "$gateway_name")
     while IFS='=' read -r key value; do state[$key]=$value; done <<<"$snapshot"
+    if [[ $architecture == aarch64 ]]; then
+      # --all includes inherited chart defaults. Only stored overrides survive
+      # --reset-then-reuse-values and should take precedence over this default.
+      default_manual_runs=$(helm get values home-platform --namespace platform -o json |
+        python3 "$SCRIPT_DIR/platform-release.py" atlas "$atlas_image")
+    fi
     if ! enabled shared; then check_provider_migration; fi
     if enabled slots; then
       condition=$(kubectl get validatingadmissionpolicy platform-protect-application-registration -o jsonpath='{.spec.matchConditions[0].name}')
@@ -302,6 +314,7 @@ apply_stage() {
   # The ARM64 image needs the administrator identity from the preceding bootstrap.
   if [[ $architecture == aarch64 ]]; then
     args+=(--set atlas.useManagedImage=true --set atlas.discoverAllByDefault=true)
+    if [[ $default_manual_runs == true ]]; then args+=(--set atlas.manualRunsEnabled=true); fi
   fi
   case $requested in
   isolation)
