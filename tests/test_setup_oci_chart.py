@@ -35,6 +35,7 @@ class SetupOciTests(unittest.TestCase):
         case "$1 $2" in
           'version --short') echo v4.3.2 ;;
           'show values')
+            [[ ${TEST_NO_BACKUP:-} ]] || echo '  prepareGuard: false'
             echo '    registrationGuardUpgrade: false'
             [[ ${TEST_NO_MANAGED_ATLAS:-} ]] || echo '  useManagedImage: false'
             [[ ${TEST_NO_ATLAS_DISCOVERY:-} ]] || echo '  discoverAllByDefault: false'
@@ -78,6 +79,7 @@ class SetupOciTests(unittest.TestCase):
             """echo "kubectl $*" >> "$TRACE"
         if env | grep -Eq 'fixture-registry-token|fixture-auth-token'; then exit 97; fi
         if [[ $* == 'get validatingadmissionpolicy platform-protect-application-registration '* ]]; then echo "${TEST_GUARD:-multi}"; fi
+        if [[ $* == 'get validatingadmissionpolicybinding home-platform-backup '* && ${TEST_BACKUP_GUARD:-} ]]; then echo home-platform-backup; fi
         if [[ $* == '-n platform get configmaps -o name' ]]; then
           [[ -z ${TEST_CONFIGMAP_ERROR:-} ]] || exit 1
           echo "${TEST_CONFIGMAPS:-}"
@@ -153,6 +155,7 @@ class SetupOciTests(unittest.TestCase):
             )
             for path, fixture in (
                 ("/etc/rancher/k3s/k3s.yaml", self.kubeconfig),
+                ("/etc/home-platform/backup/drive.json", self.root / "drive.json"),
                 ("/root/.config", self.root / "config"),
                 ("/root/home-platform-credentials", self.root / "credentials"),
                 ("/var/lib/platform", self.root / "data"),
@@ -218,6 +221,40 @@ class SetupOciTests(unittest.TestCase):
         result, trace = self.run_setup()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(trace.startswith("init-server "))
+        self.assertNotIn("backup.enabled", trace)
+
+    def test_enrollment_requires_chart_support_and_stages_backup_guard(self):
+        self.auth.touch()
+        (self.root / "drive.json").touch()
+        result, trace = self.run_setup(TEST_NO_BACKUP="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("lacks backup support", result.stderr)
+        self.assertNotIn("helm upgrade", trace)
+        result, trace = self.run_setup(args=("--platform-only",))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLess(
+            trace.index("backup.enabled=true --set backup.prepareGuard=true"),
+            trace.index("backup.enabled=true --set backup.prepareGuard=false"),
+        )
+        self.assertIn("get cronjob home-platform-backup", trace)
+
+    def test_enrolled_platform_only_rerun_preserves_existing_guard_and_gateway(self):
+        (self.root / "drive.json").touch()
+        result, trace = self.existing_gateway(
+            enabled=True,
+            published=True,
+            args=("--platform-only",),
+            TEST_BACKUP_GUARD="1",
+            TEST_TARGET_VERSION="0.2.3",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (upgrade,) = [
+            line for line in trace.splitlines() if line.startswith("helm upgrade")
+        ]
+        self.assertIn("--version 0.2.3", upgrade)
+        self.assertIn("--reset-then-reuse-values", upgrade)
+        self.assertIn("backup.enabled=true --set backup.prepareGuard=false", upgrade)
+        self.assertNotIn("authorization.", upgrade)
 
     def test_initializer_failure_stops_platform_setup(self):
         result, trace = self.run_setup(TEST_INIT_FAIL="true")
@@ -1106,6 +1143,9 @@ class SetupOciTests(unittest.TestCase):
         source = source.replace("[[ -r /etc/os-release ]]", "true")
         source = source.replace(". /etc/os-release", "ID=debian; VERSION_ID=13")
         source = source.replace("/etc/rancher/k3s/k3s.yaml", self.kubeconfig.as_posix())
+        source = source.replace(
+            "/etc/home-platform/backup", (self.root / "backup").as_posix()
+        )
         source = source.replace("/var/lib/platform", (self.root / "data").as_posix())
         (self.root / "scripts/init-server.sh").write_text(source, newline="\n")
 

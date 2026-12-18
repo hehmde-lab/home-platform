@@ -33,6 +33,7 @@ class FakeApi(http.server.BaseHTTPRequestHandler):
             }
 
         resources = [
+            dict(resource("namespaces", "Namespace"), namespaced=False),
             resource("configmaps", "ConfigMap"),
             resource("serviceaccounts", "ServiceAccount"),
             resource("services", "Service"),
@@ -50,7 +51,7 @@ class FakeApi(http.server.BaseHTTPRequestHandler):
         ]
         kinds = {
             "apps": [resource("deployments", "Deployment")],
-            "batch": [resource("jobs", "Job")],
+            "batch": [resource("jobs", "Job"), resource("cronjobs", "CronJob")],
             "rbac.authorization.k8s.io": [
                 resource("roles", "Role"),
                 resource("rolebindings", "RoleBinding"),

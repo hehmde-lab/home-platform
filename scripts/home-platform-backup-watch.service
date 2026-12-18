@@ -1,0 +1,19 @@
+[Unit]
+Description=Home Platform backup request watcher
+After=k3s.service
+ConditionPathExists=/etc/home-platform/backup/drive.json
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/libexec/home-platform/backup-watch
+Environment=KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+Restart=on-failure
+RestartSec=15
+KillMode=mixed
+TimeoutStopSec=1d
+PrivateMounts=true
+UMask=0077
+Nice=15
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=multi-user.target

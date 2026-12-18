@@ -66,6 +66,7 @@ class InitServerTests(unittest.TestCase):
             command = "mkdir -p" if os.name == "nt" else "install -d -m 0700"
             script = script.replace(owner_install, command)
         for source, dest in [
+            ("/etc/home-platform/backup", self.root / "backup"),
             ("/var/lib/platform", self.root / "data"),
             ("/etc/rancher/k3s", self.root / "etc-k3s"),
             ("/var/lib/rancher/k3s", self.root / "data-k3s"),
@@ -225,6 +226,35 @@ class InitServerTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertTrue(marker.exists())
         self.assertFalse((self.root / "trace").exists())
+
+    def test_backup_enrollment_requires_opt_in_and_never_repeats_on_update(self):
+        for name in ("backup-volume", "backup-run", "backup-watch"):
+            (self.root / "scripts" / f"{name}.py").write_text("# stub")
+        self.stub("dpkg", "exit 0")
+        self.stub("python3", 'shift; echo "backup $*" >> "$TRACE"')
+        args = (
+            "--backup-drive",
+            "/dev/disk/by-id/usb-example",
+            "--confirm-backup-wipe",
+            "usb-example:1000000000",
+        )
+        for invalid in (args[:2], args[:3] + ("wrong:1000000000",)):
+            self.assertNotEqual(self.run_init(*invalid).returncode, 0)
+        self.assertFalse((self.root / "trace").exists())
+        result = self.run_init(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (self.root / "backup").mkdir()
+        self.assertNotEqual(self.run_init(*args).returncode, 0)
+        result = self.run_init()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        commands = [
+            line
+            for line in (self.root / "trace").read_text().splitlines()
+            if line.startswith("backup ")
+        ]
+        self.assertEqual(
+            commands, ["backup install " + " ".join(args), "backup install"]
+        )
 
 
 if __name__ == "__main__":

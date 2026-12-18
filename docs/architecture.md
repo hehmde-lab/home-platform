@@ -40,9 +40,13 @@ Each data service runs one replica with a `Recreate` strategy. A restart interru
 
 Before approving a quota, compare total bucket limits with actual free space, database growth, temporary files and recovery needs. On the original 2 TB storage budget, the operating limits are 1,600 GB of aggregate bucket quotas and at least 200 GB free. Recalculate both for a different disk. Check bytes and inodes, investigate at 80% filesystem use and treat 90% as critical. These are operator checks. The charts do not enforce filesystem limits or send alerts.
 
+### Removable backups
+
+On enrolled Debian hosts a systemd watcher handles the [backup CronJob](runbooks/backup-restore.md). A dedicated restricted namespace isolates Atlas's permission to request a run. Only the host can open the enrolled LUKS2 volume, read the K3s recovery material and run Restic. Schedule, manual and USB requests share one serialized execution path. No application mounts the disk. Keep an independent copy of the keys offline.
+
 ## Planned
 
-[Backup and restore](runbooks/backup-restore.md) covers paired recovery points and encrypted off-host copies. Retained volumes cannot recover a lost disk. The charts do not schedule backups or install a monitoring stack.
+Automatic off-site replication and external monitoring remain planned. The operator owns [off-host copies and recovery drills](runbooks/backup-restore.md).
 
 ## Next steps
 

@@ -19,6 +19,10 @@ platform:
     name: platform
     labels: {}
   imagePullSecrets: []
+backup:
+  enabled: false
+  # First install the admission guard without granting Job creation.
+  prepareGuard: false
 storage:
   class:
     create: true

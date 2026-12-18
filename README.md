@@ -24,6 +24,7 @@ Use a trusted checkout, persistent storage, root access and credentials for priv
 1. Follow the [Debian setup guide](docs/runbooks/debian-bootstrap.md). By default, setup installs the private GHCR chart, initializes Authentik, isolates Traefik and publishes the gateway to the tailnet without pausing. Use `--platform-only` to stop after platform initialization.
 2. Review [security](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/security.md) and [prepare private access](docs/runbooks/tailscale-access.md#managed-setup). Use [application setup](docs/application-chart.md#deploy-a-protected-application) for each protected release.
 3. Before rerunning setup, review the [platform upgrade procedure](docs/platform-chart.md) and verify [backup and recovery](docs/runbooks/backup-restore.md).
+4. Optionally [enroll a dedicated USB backup disk](docs/runbooks/backup-restore.md#enroll-a-removable-disk). The same backup runs at 00:30 UTC, when the disk connects, and on demand from protected Atlas.
 
 If setup reports a failed or pending release, inspect `helm history home-platform -n platform` in the correct cluster context. Follow [upgrade recovery](docs/platform-chart.md#common-failures) before retrying. Preserve existing volumes, credentials and identity.
 

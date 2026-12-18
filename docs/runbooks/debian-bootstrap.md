@@ -19,6 +19,7 @@ installs the shared services and, by default, publishes the private gateway.
   [platform chart](../platform-chart.md) declares 50 GiB for PostgreSQL and
   1500 GiB for Silo. Directory capacities share free space on one filesystem.
   Allow room for logs, images, upgrades and recovery beyond application quotas.
+- For optional removable backups, follow [disk enrollment](backup-restore.md#enroll-a-removable-disk) before invoking managed setup. Ordinary initialization never formats a disk. Copy the entire scripts directory, including the service units.
 
 ```bash
 cat /etc/os-release

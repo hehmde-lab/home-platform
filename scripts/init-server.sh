@@ -11,11 +11,33 @@ required_packages=(ca-certificates curl gh openssl python3 tar)
   echo 'Run as root (sudo bash scripts/init-server.sh).' >&2
   exit 1
 }
-[[ $# -eq 0 ]] || {
-  echo 'Usage: sudo bash scripts/init-server.sh' >&2
-  exit 1
-}
+backup=false
+if (($#)); then
+  if [[ $# != 4 || $1 != --backup-drive || $3 != --confirm-backup-wipe ||
+    $2 != /dev/disk/by-id/?* || $4 != "${2##*/}":?* ]]; then
+    echo 'Usage: sudo bash scripts/init-server.sh [--backup-drive /dev/disk/by-id/ID --confirm-backup-wipe ID:BYTES]' >&2
+    exit 1
+  fi
+  [[ ! -e /etc/home-platform/backup ]] || {
+    echo 'Backup configuration exists. Rerun without erase arguments or recover it first.' >&2
+    exit 1
+  }
+  backup=true
+elif [[ -e /etc/home-platform/backup ]]; then
+  backup=true
+fi
+if [[ $backup == true ]]; then
+  required_packages+=(cryptsetup e2fsprogs fuse3 libfuse2t64 python3-boto3 python3-fusepy restic smartmontools sqlite3 util-linux)
+fi
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+if [[ $backup == true ]]; then
+  for script in backup-volume backup-watch backup-run; do
+    [[ -s "$SCRIPT_DIR/$script.py" ]] || {
+      echo "Missing $script.py. Copy the complete scripts directory." >&2
+      exit 1
+    }
+  done
+fi
 . "$SCRIPT_DIR/k3s-encryption-check.sh"
 for variable in ${!K3S_@} ${!INSTALL_K3S_@}; do
   echo "Unexpected K3s environment override: $variable; use a clean fresh-install environment." >&2
@@ -149,5 +171,12 @@ if ! command -v helm >/dev/null || [[ $(helm version --short) != "$HELM_VERSION"
   printf '%s  %s\n' "$helm_sha256" "$work/$archive" | sha256sum -c -
   tar -xzf "$work/$archive" -C "$work" "linux-$arch/helm"
   install -m 0755 "$work/linux-$arch/helm" /usr/local/bin/helm
+fi
+if [[ $backup == true ]]; then
+  dpkg --compare-versions "$(dpkg-query -W -f='${Version}' restic)" ge 0.18.0 || {
+    echo 'Restic 0.18.0 or later is required.' >&2
+    exit 1
+  }
+  python3 "$SCRIPT_DIR/backup-volume.py" install "$@"
 fi
 echo 'Server initialization complete.'

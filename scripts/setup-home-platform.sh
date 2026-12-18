@@ -108,6 +108,12 @@ resolve_platform_chart() {
   echo "Using platform chart version $chart_version from commit $chart_source."
 
   chart_values=$(helm show values "$PLATFORM_CHART" --version "$chart_version")
+  backup_enabled=false
+  if [[ -f /etc/home-platform/backup/drive.json ]]; then
+    grep -Eq '^  prepareGuard: false[[:space:]]*$' <<<"$chart_values" ||
+      fail 'Published chart lacks backup support. Check chart publication before setup.'
+    backup_enabled=true
+  fi
   if ! grep -Eq '^[[:space:]]+sharedGatewayProvider: false[[:space:]]*$' <<<"$chart_values"; then
     fail 'Cannot verify shared gateway provider support in the published platform chart.'
   fi
@@ -316,6 +322,15 @@ apply_stage() {
     args+=(--set atlas.useManagedImage=true --set atlas.discoverAllByDefault=true)
     if [[ $default_manual_runs == true ]]; then args+=(--set atlas.manualRunsEnabled=true); fi
   fi
+  if $backup_enabled; then
+    args+=(--set backup.enabled=true)
+    local guard
+    guard=$(kubectl get validatingadmissionpolicybinding home-platform-backup --ignore-not-found -o name)
+    if [[ -z $guard ]]; then
+      upgrade_platform "${args[@]}" --set backup.prepareGuard=true
+    fi
+    args+=(--set backup.prepareGuard=false)
+  fi
   case $requested in
   isolation)
     if ! enabled isolated; then
@@ -381,6 +396,10 @@ main() {
     echo 'Verify the assigned gateway address, DNS and TLS before enabling application routes.'
   fi
   echo 'Platform and Tailscale operator deployments rolled out; verify the operator node in the Tailscale console.'
+  if $backup_enabled; then
+    kubectl -n home-platform-backup get cronjob home-platform-backup -o name
+    echo 'Backup scheduled for 00:30 UTC. Verify a recovery point and keep /etc/home-platform/backup securely offline.'
+  fi
   echo "Back up $CREDENTIALS_DIR securely outside this server; it contains administrator credentials."
 }
 

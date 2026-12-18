@@ -1,0 +1,118 @@
+{{- if not (and (kindIs "bool" .Values.backup.enabled) (kindIs "bool" .Values.backup.prepareGuard)) }}
+{{- fail "backup.enabled and backup.prepareGuard must be booleans" }}
+{{- end }}
+{{- if .Values.backup.enabled }}
+{{- if ne .Release.Namespace "platform" }}{{ fail "backup requires a platform release in platform" }}{{ end }}
+{{- $name := "home-platform-backup" }}
+{{- $atlas := .Values.atlas }}
+{{- $discover := or (and (eq (toJson $atlas.namespaces) `"auto"`) $atlas.discoverAllByDefault)
+      (and (kindIs "slice" $atlas.namespaces) (or (has $name $atlas.namespaces) (has "*" $atlas.namespaces))) }}
+{{- $manual := and (not .Values.backup.prepareGuard) $discover $atlas.manualRunsEnabled (ne (include "home-platform.atlasLaunchURL" .) "") }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: home-platform-backup
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: home-platform-backup, namespace: home-platform-backup }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: home-platform-backup
+  namespace: home-platform-backup
+  {{- if $manual }}
+  annotations: { home-platform.hehmde.dev/manual-run: "true" }
+  {{- end }}
+spec:
+  schedule: "30 0 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 5
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 86400
+      ttlSecondsAfterFinished: 604800
+      template:
+        metadata:
+          labels: { app: home-platform-backup }
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          nodeSelector: {{ .Values.storage.nodeSelector | toJson }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            seccompProfile: { type: RuntimeDefault }
+          containers:
+            - name: request
+              image: {{ printf "%s:%s" .Values.silo.initImage.repository .Values.silo.initImage.tag | quote }}
+              imagePullPolicy: {{ .Values.silo.initImage.pullPolicy }}
+              command: ["/bin/sh", "-ec"]
+              args:
+                - |
+                  # An unplugged drive must never advance the last successful backup.
+                  while true; do
+                    state=$(cat /status/result)
+                    case "$state" in
+                      "") ;;
+                      running) ;;
+                      complete) echo "Backup complete"; exit 0 ;;
+                      *) echo "Backup did not complete ($state)" >&2; exit 1 ;;
+                    esac
+                    sleep 10
+                  done
+              volumeMounts: [{ name: result, mountPath: /status, readOnly: true }]
+              resources:
+                requests: { cpu: 5m, memory: 8Mi }
+                limits: { cpu: 50m, memory: 32Mi }
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities: { drop: [ALL] }
+                readOnlyRootFilesystem: true
+          volumes:
+            - name: result
+              downwardAPI:
+                items:
+                  - path: result
+                    fieldRef: { fieldPath: "metadata.annotations['home-platform.hehmde.dev/backup-result']" }
+{{- range $kind := list "ValidatingAdmissionPolicy" "ValidatingAdmissionPolicyBinding" }}
+{{- $resource := include (printf "backup.%s" $kind) $ }}
+---
+{{ $resource }}
+{{- if $manual }}
+{{- $live := lookup "admissionregistration.k8s.io/v1" $kind "" $name }}
+{{- $expected := fromYaml $resource }}
+{{- if or (not $live) (ne (toJson $live.spec) (toJson $expected.spec))
+    (ne (index ($live.metadata.annotations | default dict) "meta.helm.sh/release-name") $.Release.Name)
+    (ne (index ($live.metadata.annotations | default dict) "meta.helm.sh/release-namespace") $.Release.Namespace) }}
+{{- fail (printf "Backup requires the installed %s from this release before enabling Atlas. Install with backup.prepareGuard=true first" $kind) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if $manual }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: home-platform-backup, namespace: home-platform-backup }
+rules:
+  - { apiGroups: [batch], resources: [cronjobs], resourceNames: [home-platform-backup], verbs: [get] }
+  - { apiGroups: [batch], resources: [jobs], verbs: [create] }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: home-platform-backup, namespace: home-platform-backup }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: home-platform-backup }
+subjects: [{ kind: ServiceAccount, name: platform-atlas-runner, namespace: platform }]
+{{- end }}
+{{- end }}

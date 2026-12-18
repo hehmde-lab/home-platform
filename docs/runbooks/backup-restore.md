@@ -1,12 +1,159 @@
 # Backup and recovery
 
-**Planned** — The charts retain local volumes. They do not create scheduled
-backups or off-host copies. The schedule, retention periods, encryption tool
-and destination remain open. Verify recovery before destructive changes.
+An enrolled USB disk receives encrypted incremental backups at **00:30 UTC**,
+on connection and on demand from Atlas. The default installation leaves backup
+disabled. Off-site replication and alerts remain operator responsibilities.
 
 The platform operator owns encrypted off-host copies, access controls and
 recovery drills. Each application team identifies its data, explains how to
 pause writes and verifies the restored service.
+
+## Enroll a removable disk
+
+Use the managed single-node Debian 13 installation with SQLite K3s, the
+standard PostgreSQL and Silo services, operator credentials and a dedicated
+USB disk. Copy the complete [scripts directory](../../scripts). Confirm
+the intended drive's model, serial, exact size, USB transport and stable
+whole-disk link. Check SMART health and power stability before relying on it.
+
+```bash
+lsblk -b -o NAME,MODEL,SERIAL,TRAN,SIZE,TYPE,FSTYPE,MOUNTPOINTS
+ls -l /dev/disk/by-id/
+findmnt /
+```
+
+**One-time destructive operation.** Preserve any required data elsewhere and
+unmount the target partitions. Replace both example identifiers and the byte
+count below with the independently verified values. This erases the partition
+table and dedicates the whole disk to backup. It does not securely sanitize
+old data. Never select the system or application disk.
+
+```bash
+sudo bash scripts/init-server.sh \
+  --backup-drive /dev/disk/by-id/usb-EXAMPLE \
+  --confirm-backup-wipe usb-EXAMPLE:1000000000000
+```
+
+The initializer refuses mounted, active, read-only and previously enrolled
+storage. It creates LUKS2, ext4 and a Restic v2 repository. **Immediately
+store a protected offline copy of /etc/home-platform/backup**, including
+`drive.json`, `luks-key` and `restic-password`. Loss of those keys can make
+the disk unreadable. The host retains an unattended unlock key. An attacker
+with root on the Pi can read or destroy a connected backup. Keep an
+independent encrypted copy off-site.
+
+Run subsequent initialization without drive arguments, even when unplugged.
+After partial enrollment, preserve the configuration directory and inspect
+the disk and keys before recovery. Never delete the directory to retry a wipe.
+For a first backup before upgrading an existing managed release, with the
+drive connected, run `sudo /usr/local/libexec/home-platform/backup-volume`
+and rehearse a restore. Follow the [upgrade procedure](../platform-chart.md)
+with the published backup-capable chart. For an existing configured gateway
+use `sudo bash scripts/setup-home-platform.sh --platform-only`. For fresh
+installs follow [normal setup](debian-bootstrap.md).
+
+## Run and monitor
+
+Managed setup detects the enrollment marker even when unplugged. It installs
+the CronJob and admission guard before granting the protected Atlas runner
+permission to submit the exact Job template. Open Atlas as administrator and
+run **home-platform-backup** from the schedules view. A disk already attached
+during installation can be started this way. Connecting the enrolled disk
+requests a fresh Job, including when the USB bridge initially reports no media.
+The host serializes requests. Two closely timed triggers can run in succession.
+
+```bash
+sudo k3s kubectl -n home-platform-backup get cronjob,jobs,pods
+sudo journalctl -u home-platform-backup-watch -u home-platform-backup-attach -n 50
+sudo systemctl status home-platform-backup-watch
+```
+
+The request Pod has no API token, data volumes or network access. The watcher
+checks the controller identities and template, runs one fixed host operation
+and reports the result through a Pod annotation. Missing media fails the Job
+with `drive-disconnected`. There is no fallback to the system disk. Check
+the last **successful** time after reconnecting. The recovery gap grows while
+the disk is absent. The systemd service uses low CPU and idle I/O priority.
+It checks SMART and requests 30-minute standby during runs where supported.
+Review warnings for bridges without ATA passthrough. Disk use of 80% warns
+and 90% blocks starting a backup. Plan migration before reaching this limit.
+
+Wait for success and confirm no queued or running Job before disconnecting.
+A deleted, failed or expired Job does not prove the host operation stopped.
+Check the journal and confirm `/dev/mapper/home-platform-backup` is closed.
+The watcher has a private mount namespace, so checking host mounts alone
+is insufficient. After an interruption, inspect stale locks, staging
+directories and pending snapshots before retrying. Never force unmount
+or remove a repository lock while work is active.
+
+## Capture and retention
+
+The host checks the enrolled device, LUKS UUID and repository ID. It captures
+PostgreSQL globals and custom dumps of all non-template databases using the
+server's own clients. It validates each dump with pg_restore and snapshots
+SQLite through the online backup API with an integrity check. K3s state
+includes Helm releases, application Secrets and identity configuration.
+Matching token and encryption files, host K3s settings, operator credentials
+and a release list accompany the snapshot.
+
+For current Silo objects the host uses its managed administrator credentials
+with list, HEAD and conditional GET operations on the cluster service. Credentials
+stay out of Jobs and Helm values. A temporary read-only FUSE view maps each
+object to a stable opaque filename. The manifest preserves its bucket, key,
+length, ETag and selected HTTP metadata. Restic reuses unchanged data and
+compresses new chunks automatically. Only exports, scratch space and the
+repository consume backup disk space. Allow for database growth and pruning.
+
+Scheduled capture leaves applications online. A change between the two S3
+inventories bracketing database capture fails the run. This check cannot
+provide a transaction spanning multiple services. Pause writers for the
+[consistent maintenance workflow](#capture-a-consistent-recovery-point).
+Recreate managed bucket policies, IAM and quotas through application
+provisioning. Preserve custom policies, object version history, nonstandard
+host networking and any other databases outside this workflow separately.
+
+Only snapshots tagged `platform-complete` have passed the object inventory
+check. Never restore a `platform-pending` point as a verified backup. On the
+first run and every seven days of elapsed time at the next successful capture,
+Restic checks the repository and reads a rotating quarter of data before
+keeping 14 daily, 8 weekly and 6 monthly points. A failed check blocks pruning.
+Unexpected database or bucket loss or a drop of more than half the objects
+in any bucket stops capture. Investigate first. For an intentional removal,
+verify a separate copy, stop further writes and have the operator tag the
+last complete snapshot with `restic tag --add reviewed-removal SNAPSHOT_ID`
+in the unlocked repository. This exempts the next capture from **all** loss
+checks until a new point succeeds and preserves the tagged point during
+retention. Remove the exception immediately if the replacement run fails.
+
+## Extract an automated recovery point
+
+Use an isolated recovery machine and an encrypted, empty destination. With
+the offline keys and a read-only copy of the disk, verify the UUID in
+`drive.json` before opening it. Set `DEVICE`, `KEYS`, `MOUNT` and `DEST`
+to the verified disk, key directory, empty mountpoint and destination.
+
+```bash
+set -eu
+umask 077
+cryptsetup open --readonly --key-file "${KEYS:?}/luks-key" "${DEVICE:?}" recovery
+mount -o ro,noload,nodev,nosuid,noexec /dev/mapper/recovery "${MOUNT:?}"
+export RESTIC_REPOSITORY="$MOUNT/restic" RESTIC_PASSWORD_FILE="$KEYS/restic-password"
+restic --no-lock snapshots --tag platform-complete
+restic --no-lock restore "${SNAPSHOT_ID:?choose a complete snapshot}" --target "${DEST:?}" --verify
+(cd "$DEST/export" && sha256sum -c --quiet SHA256SUMS)
+umount "$MOUNT"
+cryptsetup close recovery
+```
+
+Use `export/manifest.json` to match each entry of `objects` to a file in
+`objects/<entry-name>`. Check its size and upload through the isolated S3
+API with the recorded bucket, original key and headers. Never mirror the
+opaque filenames directly. Restore globals and the matching database dumps
+from `export/postgres` with the expected roles and ownership. For cluster
+recovery place the SQLite copy in a clean K3s datastore with its matching
+token and encryption configuration before starting the isolated server.
+Do not reuse stale WAL files. Follow the [drill](#rehearse-recovery) below
+before relying on the first backup and after changing tools.
 
 ## What to preserve together
 
@@ -76,7 +223,8 @@ production databases and buckets.
    are readable without logging them. Keep writers and integrations paused.
 2. Recreate the expected roles, empty databases, private buckets, policies
    and quotas. Check ownership and grants. Confirm the `restore` PostgreSQL
-   service and `recovery` alias point only to isolated services.
+   service and `recovery` alias point only to isolated services. These
+   commands apply to the manual export layout above.
 
    ```bash
    sha256sum --check --quiet SHA256SUMS

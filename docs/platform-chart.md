@@ -11,6 +11,7 @@ Install one `home-platform` release in `platform`. It supplies storage, PostgreS
 | `platform.namespace` | Resources use `name: platform`. Leave `create: false` when setup prepares the namespace and Secrets. Identity bootstrap requires the standard namespace. |
 | `storage.class` and `storage.nodeSelector` | The static `platform-local` StorageClass uses `WaitForFirstConsumer`. Local volume affinity and workload placement use the node label `home-platform/storage=true`. |
 | `storage.postgres` and `storage.silo` | Each creates a retained local volume and a named claim. Defaults are `50Gi` at `/var/lib/platform/postgres` and `1500Gi` at `/var/lib/platform/silo`. Capacities do not limit filesystem use. |
+| `backup.enabled` and `backup.prepareGuard` | Both default to false. After [host enrollment](runbooks/backup-restore.md#enroll-a-removable-disk) managed setup enables the daily 00:30 UTC request in the dedicated `home-platform-backup` namespace. It installs admission protection first with `prepareGuard=true`, then verifies the live guard before granting manual runs. |
 | `postgres` and `silo` | Each enabled service creates a Deployment and internal Service. Configure `image`, `resources` and `adminSecret` references. Keep one replica per directory. Gateway mode requires `postgres:5432` and `silo:9000`. |
 | `silo.corsAllowedOrigins` | Replace the browser origin list with approved origins for direct cross-origin S3 requests. Authorization still requires valid credentials or a signature. |
 | `networkPolicy` | Defaults to deny incoming traffic with exceptions for selected clients. App releases add service-specific Pod selectors. Namespace lists broaden access. `siloIngressPodSelector` limits ingress clients within `siloIngressNamespaces`. |
@@ -94,6 +95,8 @@ Helm discovers the Kubernetes API Service and endpoint addresses for the egress 
 Open `/atlas/` through the gateway. Traefik uses priority `10000` for the exact path `/atlas` and prefix `/atlas/` so they take precedence over the portal and default application routes. Traefik clears the incoming UID and forwards the Authentik result. Atlas checks it against the pinned administrator subject. Keep the Service internal and restrict access to the trusted Traefik Pods. Other additive network policies, privileged host access and Kubernetes port forwarding can bypass that boundary. Restrict these capabilities to trusted operators.
 
 ### Manual runs
+
+For backups, include `home-platform-backup` in Atlas discovery or use managed all-namespace discovery. The platform chart owns the fixed CronJob, restricted namespace, default-deny networking and guarded Job creation permission there. Reserve this namespace for backup requests only. The role grants no access to the host or credentials. Keep the admission policy and binding active as long as the runner has Job creation rights. A disconnected disk produces a failed run. See [operation and recovery](runbooks/backup-restore.md).
 
 Managed ARM64 setup sets `atlas.manualRunsEnabled=true` after identity bootstrap on fresh installs and upgrades using the chart's managed image. Setup preserves an explicit `false`. Direct Helm installs default to `false`. Add `--set atlas.manualRunsEnabled=true` to the protected Atlas upgrade above to enable manual runs.
 

@@ -1,0 +1,300 @@
+"""Exercise the isolated request path without reaching the server or a disk."""
+
+import http.server
+import importlib.util
+import json
+import pathlib
+import shutil
+import socket
+import subprocess
+import tempfile
+import threading
+import unittest
+from copy import deepcopy
+from unittest.mock import patch
+
+import yaml
+from test_atlas_chart import CHART, VALUES
+from test_platform_bootstrap import FakeApi, ROOT
+
+spec = importlib.util.spec_from_file_location("watch", ROOT / "scripts/backup-watch.py")
+watch = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(watch)
+
+NAME = "home-platform-backup"
+POLICY = "ValidatingAdmissionPolicy"
+
+
+class GuardApi(FakeApi):
+    guards = {}
+    bootstrap = None
+
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        if path in self.guards:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(self.guards[path]).encode())
+        else:
+            super().do_GET()
+
+
+class BackupChart(unittest.TestCase):
+    chart = CHART
+
+    def render(self, *settings, valid=True):
+        result = subprocess.run(
+            [
+                "helm",
+                "template",
+                "home-platform",
+                str(self.chart),
+                "-n",
+                "platform",
+                "-f",
+                "-",
+                "--set",
+                "backup.enabled=true",
+                *settings,
+            ],
+            input=yaml.safe_dump(VALUES),
+            capture_output=True,
+            text=True,
+        )
+        if not valid:
+            self.assertNotEqual(result.returncode, 0)
+            return result.stderr
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return {
+            obj["kind"]: obj
+            for obj in yaml.safe_load_all(result.stdout)
+            if obj and obj["metadata"]["name"] == NAME
+        }
+
+    def test_schedule_is_opt_in_and_runs_without_host_or_network_access(self):
+        self.assertFalse(self.render("--set", "backup.enabled=false"))
+        self.assertIn(
+            "booleans", self.render("--set-string", "backup.enabled=false", valid=False)
+        )
+        objects = self.render()
+        self.assertNotIn("RoleBinding", objects)
+        self.assertEqual(
+            objects["Namespace"]["metadata"]["labels"][
+                "pod-security.kubernetes.io/enforce"
+            ],
+            "restricted",
+        )
+        self.assertEqual(
+            objects["NetworkPolicy"]["spec"],
+            {"podSelector": {}, "policyTypes": ["Ingress", "Egress"]},
+        )
+        cron = objects["CronJob"]["spec"]
+        self.assertEqual(
+            (cron["schedule"], cron["timeZone"], cron["concurrencyPolicy"]),
+            ("30 0 * * *", "Etc/UTC", "Forbid"),
+        )
+        pod = cron["jobTemplate"]["spec"]["template"]["spec"]
+        self.assertFalse(pod["automountServiceAccountToken"])
+        self.assertEqual(pod["nodeSelector"], {"home-platform/storage": "true"})
+        self.assertTrue(pod["securityContext"]["runAsNonRoot"])
+        self.assertEqual(set(pod["volumes"][0]), {"name", "downwardAPI"})
+        self.assertIn(watch.RESULT, str(pod["volumes"]))
+
+    def test_only_installed_unmodified_guard_enables_atlas(self):
+        settings = [
+            "--set",
+            "atlas.manualRunsEnabled=true,atlas.discoverAllByDefault=true",
+        ]
+        prepared = self.render(*settings, "--set", "backup.prepareGuard=true")
+        self.assertNotIn("RoleBinding", prepared)
+        self.assertNotIn(
+            "RoleBinding",
+            self.render(*settings, "--set", "atlas.namespaces={platform}"),
+        )
+        self.assertNotIn(
+            "RoleBinding", self.render(*settings, "--set", "atlas.routing=disabled")
+        )
+        self.assertIn("requires the installed", self.render(*settings, valid=False))
+        GuardApi.guards = {}
+        for kind, endpoint in (
+            (POLICY, "validatingadmissionpolicies"),
+            (POLICY + "Binding", "validatingadmissionpolicybindings"),
+        ):
+            doc = prepared[kind]
+            doc["metadata"]["labels"] = {"app.kubernetes.io/managed-by": "Helm"}
+            doc["metadata"]["annotations"] = {
+                "meta.helm.sh/release-name": "home-platform",
+                "meta.helm.sh/release-namespace": "platform",
+            }
+            GuardApi.guards[
+                f"/apis/admissionregistration.k8s.io/v1/{endpoint}/{NAME}"
+            ] = doc
+
+        class Server(http.server.ThreadingHTTPServer):
+            request_queue_size = 64
+
+        with (
+            Server(("127.0.0.1", 0), GuardApi) as server,
+            tempfile.TemporaryDirectory() as folder,
+        ):
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                # Only simulate Kubernetes discovery for the backup templates.
+                self.chart = pathlib.Path(folder) / "chart"
+                (self.chart / "templates").mkdir(parents=True)
+                for relative in (
+                    "Chart.yaml",
+                    "values.yaml",
+                    "templates/_helpers.tpl",
+                    "templates/_backup-guard.tpl",
+                    "templates/backup.yaml",
+                ):
+                    shutil.copy(CHART / relative, self.chart / relative)
+                config = pathlib.Path(folder) / "config"
+                config.write_text(f"""apiVersion: v1
+kind: Config
+clusters:
+- name: mock
+  cluster: {{server: "http://127.0.0.1:{server.server_port}"}}
+contexts:
+- name: mock
+  context: {{cluster: mock, user: mock}}
+current-context: mock
+users:
+- name: mock
+  user: {{}}
+""")
+                settings += [
+                    "--dry-run=server",
+                    "--disable-openapi-validation",
+                    "--kubeconfig",
+                    str(config),
+                ]
+                enabled = self.render(*settings)
+                self.assertEqual(
+                    enabled["RoleBinding"]["subjects"],
+                    [
+                        {
+                            "kind": "ServiceAccount",
+                            "name": "platform-atlas-runner",
+                            "namespace": "platform",
+                        }
+                    ],
+                )
+                self.assertEqual(enabled["Role"]["metadata"]["namespace"], NAME)
+                self.assertEqual(
+                    enabled["Role"]["rules"][1],
+                    {
+                        "apiGroups": ["batch"],
+                        "resources": ["jobs"],
+                        "verbs": ["create"],
+                    },
+                )
+                self.assertEqual(
+                    enabled["CronJob"]["metadata"]["annotations"][
+                        "home-platform.hehmde.dev/manual-run"
+                    ],
+                    "true",
+                )
+                binding = prepared[POLICY + "Binding"]["spec"]
+                self.assertEqual(binding["matchResources"]["objectSelector"], {})
+                self.assertEqual(binding["paramRef"]["parameterNotFoundAction"], "Deny")
+                binding["validationActions"] = ["Warn"]
+                self.assertIn(
+                    "requires the installed", self.render(*settings, valid=False)
+                )
+            finally:
+                server.shutdown()
+
+
+class Requests(unittest.TestCase):
+    def setUp(self):
+        template = {"spec": {"containers": [{"name": "request"}]}}
+        self.cron = {
+            "metadata": {"namespace": NAME, "name": NAME, "uid": "cron"},
+            "spec": {"jobTemplate": {"spec": {"template": template}}},
+        }
+        self.job = {
+            "metadata": {
+                "namespace": NAME,
+                "name": "scheduled",
+                "uid": "job",
+                "ownerReferences": [
+                    {"kind": "CronJob", "name": NAME, "uid": "cron", "controller": True}
+                ],
+            },
+            "spec": {"template": deepcopy(template)},
+        }
+        self.pod = {
+            "metadata": {
+                "namespace": NAME,
+                "name": "pod",
+                "uid": "request",
+                "resourceVersion": "7",
+                "ownerReferences": [
+                    {
+                        "kind": "Job",
+                        "name": "scheduled",
+                        "uid": "job",
+                        "controller": True,
+                    }
+                ],
+            },
+            "spec": {"nodeName": socket.gethostname()},
+            "status": {"phase": "Running"},
+        }
+
+    def test_job_outcome_is_propagated_and_claim_has_resource_version(self):
+        for code, state in [(0, "complete"), (75, "drive-disconnected"), (1, "failed")]:
+            with (
+                patch.object(
+                    watch, "kubectl", side_effect=[self.job, self.cron, {}, {}]
+                ) as kube,
+                patch.object(subprocess, "run") as run,
+            ):
+                run.return_value.returncode = code
+                watch.dispatch(self.pod)
+                run.assert_called_once_with([watch.VOLUME], check=False)
+                claim, result = [
+                    json.loads(call.args[-1])["metadata"]
+                    for call in kube.call_args_list[-2:]
+                ]
+                self.assertEqual(claim["resourceVersion"], "7")
+                self.assertEqual(claim["annotations"][watch.RESULT], "running")
+                self.assertEqual(result["uid"], "request")
+                self.assertEqual(result["annotations"][watch.RESULT], state)
+
+    def test_interrupted_request_and_untrusted_job_do_not_run(self):
+        with (
+            patch.object(
+                watch,
+                "kubectl",
+                side_effect=[self.job, self.cron, {}, self.job, self.cron, {}],
+            ),
+            patch.object(subprocess, "run") as run,
+        ):
+            self.pod["metadata"]["annotations"] = {watch.RESULT: "running"}
+            watch.dispatch(self.pod)
+            self.pod["metadata"].pop("annotations")
+            self.job["metadata"]["ownerReferences"][0]["uid"] = "other"
+            watch.dispatch(self.pod)
+            run.assert_not_called()
+
+    def test_manual_clone_requires_opt_in_matching_uid_and_unmodified_template(self):
+        name = "atlas-" + "a" * 32
+        meta = self.job["metadata"]
+        meta.pop("ownerReferences")
+        meta["name"] = name
+        self.pod["metadata"]["ownerReferences"][0]["name"] = name
+        meta["labels"] = {
+            "home-platform.hehmde.dev/manual-source": "cron",
+            "home-platform.hehmde.dev/manual-cronjob": NAME,
+        }
+        self.assertFalse(watch.approved(self.pod, self.job, self.cron))
+        self.cron["metadata"]["annotations"] = {
+            "home-platform.hehmde.dev/manual-run": "true"
+        }
+        self.assertTrue(watch.approved(self.pod, self.job, self.cron))
+        self.job["spec"]["template"]["spec"]["hostPID"] = True
+        self.assertFalse(watch.approved(self.pod, self.job, self.cron))

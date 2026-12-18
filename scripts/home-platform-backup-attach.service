@@ -1,0 +1,13 @@
+[Unit]
+Description=Request a Home Platform backup when the enrolled disk connects
+BindsTo=dev-homeplatformbackup.device
+After=k3s.service dev-homeplatformbackup.device
+ConditionPathExists=/etc/home-platform/backup/drive.json
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+ExecStart=/usr/local/libexec/home-platform/backup-volume attach
+TimeoutStartSec=5min
+UMask=0077
