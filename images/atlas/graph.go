@@ -24,9 +24,10 @@ type edge struct {
 	Authentik                       bool `json:",omitempty"`
 }
 type graph struct {
-	Nodes []node
-	Edges []edge
-	Demo  bool
+	owners map[ownerKey]string // Internal index only. Never expose Kubernetes UIDs.
+	Nodes  []node
+	Edges  []edge
+	Demo   bool
 }
 
 const prefix = "app.kubernetes.io/"

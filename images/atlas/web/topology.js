@@ -39,7 +39,7 @@ function section(g) {
   return 'Infrastructure';
 }
 
-function layout(groups, expanded, compact) {
+function layout(groups, expanded, compact, monitoring = false) {
   const order = [
     'Ingress class',
     'Traefik',
@@ -76,6 +76,7 @@ function layout(groups, expanded, compact) {
       g.y = y + 34;
       g.w = card;
       g.h = (compact ? 114 : 86) + (g.app && expanded.has(g.key) ? 8 + 44 * g.members.length : 0);
+      if (monitoring && g.kind !== 'Ingress class') g.h += compact ? 26 : 32;
       lane.height = Math.max(lane.height, g.h);
     });
     y += lane.height + (compact ? 94 : 116);

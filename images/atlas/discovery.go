@@ -28,10 +28,11 @@ type inventory struct {
 }
 
 type cluster struct {
-	manualOrigin string
-	host         string
-	client       *http.Client
-	namespaces   []string
+	manualOrigin     string
+	metricsNamespace string
+	host             string
+	client           *http.Client
+	namespaces       []string
 }
 
 func inCluster(scope string) (*cluster, error) {
@@ -117,5 +118,9 @@ func (c *cluster) discover(ctx context.Context) (graph, error) {
 			return graph{}, err
 		}
 	}
-	return inv.build(), nil
+	g := inv.build()
+	if c.metricsNamespace != "" {
+		g.owners = inv.metricOwners()
+	}
+	return g, nil
 }

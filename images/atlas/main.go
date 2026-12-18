@@ -22,7 +22,10 @@ type snapshot struct {
 	Graph   graph
 	Updated time.Time
 }
-type store struct{ current atomic.Pointer[snapshot] }
+type store struct {
+	current atomic.Pointer[snapshot]
+	metrics atomic.Pointer[measurements]
+}
 
 func (s *store) refresh(c *cluster) {
 	for {
@@ -32,8 +35,12 @@ func (s *store) refresh(c *cluster) {
 		if err != nil {
 			log.Printf("discovery failed: %v", err)
 			s.current.Store(nil)
+			s.metrics.Store(nil)
 		} else {
 			s.current.Store(&snapshot{g, time.Now().UTC()})
+			if c.metricsNamespace != "" {
+				go s.collect(c, g.owners)
+			}
 		}
 		time.Sleep(30 * time.Second)
 	}
@@ -92,10 +99,13 @@ func (s *store) handler(uid string, demo bool, c *cluster) http.Handler {
 		json.NewEncoder(w).Encode(snap)
 	})
 	mux.HandleFunc("GET /atlas/api/events", s.events)
+	if demo || (c != nil && c.metricsNamespace != "") {
+		mux.HandleFunc("GET /atlas/api/metrics", s.serveMetrics(demo))
+	}
 	if !demo && c != nil && c.manualOrigin != "" {
 		mux.HandleFunc("POST /atlas/api/runs", c.manualRun(uid))
 	}
-	for _, name := range []string{"index.html", "style.css", "topology.js", "app.js", "schedules.js", "mark.svg", "traefik.svg", "tailscale.svg", "postgres.svg", "authentik.svg"} {
+	for _, name := range []string{"index.html", "style.css", "topology.js", "app.js", "schedules.js", "metrics.js", "mark.svg", "traefik.svg", "tailscale.svg", "postgres.svg", "authentik.svg"} {
 		path := "/atlas/" + name
 		if name == "index.html" {
 			path = "/atlas/{$}"
@@ -151,6 +161,11 @@ func main() {
 		}
 		if os.Getenv("ATLAS_MANUAL_RUNS") == "true" {
 			if err := c.enableManualRuns(os.Getenv("ATLAS_ORIGIN")); err != nil {
+				log.Fatal(err)
+			}
+		}
+		if os.Getenv("ATLAS_METRICS") == "true" {
+			if err := c.enableMetrics(os.Getenv("ATLAS_METRICS_NAMESPACE")); err != nil {
 				log.Fatal(err)
 			}
 		}

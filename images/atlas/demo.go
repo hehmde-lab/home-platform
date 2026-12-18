@@ -53,3 +53,31 @@ func example() graph {
 	}
 	return g
 }
+
+func exampleMetrics(now time.Time) *measurements {
+	const mib = 1 << 20
+	sample := func(cpu, limit, request, memory, cap, reserve float64) workloadSample {
+		return workloadSample{
+			Updated: &now, CPU: &cpu, CPULimit: &limit, CPURequest: &request,
+			Memory: new(memory * mib), MemoryLimit: new(cap * mib), MemoryRequest: new(reserve * mib),
+		}
+	}
+	auth := sample(0.09, 0, 0.1, 380, 1024, 256)
+	auth.CPULimit = nil
+	return &measurements{
+		Updated: now,
+		Server: &hostSample{
+			Updated: now, CPU: new(1.32), CPUTotal: new(4.0), TemperatureC: new(52.4),
+			Memory: new(uint64(3820 * mib)), MemoryTotal: new(uint64(8192 * mib)), UptimeSeconds: new(uint64(427200)),
+			Disks: []diskSample{{Name: "System", Used: 820000000000, Available: 1160000000000, Total: 2000000000000}},
+		},
+		Workloads: map[string]workloadSample{
+			"proxy":   sample(0.04, 0.5, 0.05, 70, 256, 64),
+			"auth":    auth,
+			"app/api": sample(0.41, 2, 0.25, 635, 1024, 512),
+			"app/web": sample(0.018, 0.1, 0.025, 36, 128, 32),
+			"db":      sample(0.23, 1, 0.25, 925, 2048, 512),
+			"store":   sample(0.16, 1, 0.25, 761, 2048, 1024),
+		},
+	}
+}

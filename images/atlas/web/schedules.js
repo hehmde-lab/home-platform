@@ -11,7 +11,7 @@ export function backupStatus(cron) {
   return cron.Drive?.Status === 'Connected' ? 'Connected' : 'Scheduled';
 }
 
-function bytes(value) {
+export function bytes(value) {
   const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
   let i = 0;
   while (value >= 1000 && i < units.length - 1) {

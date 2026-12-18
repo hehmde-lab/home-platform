@@ -1,5 +1,6 @@
 import { capitalize, name, isApp, isBackup, groupNodes, layout, connections } from './topology.js';
 import { backupStatus, scheduleDetails, bindRun } from './schedules.js';
+import { aggregate, usage, workloadDetails, serverSummary, serverDetails } from './metrics.js';
 
 const $ = (id) => document.getElementById(id);
 const icons = {
@@ -74,6 +75,37 @@ function protection(routes) {
   return `<span class="protection ${covered ? 'locked' : 'unlocked'}" title="${description}">${icon(covered ? 'locked' : 'unlocked')}Authentik · ${covered ? 'Yes' : 'No'}</span>`;
 }
 const expanded = new Set();
+let metrics = null;
+function readings(key, compact = false) {
+  if (!metrics) return '';
+  return `<span class="usage${compact ? ' compact' : ''}" data-reading="${escapeText(key)}"></span>`;
+}
+function updateMetrics() {
+  const server = $('server');
+  server.hidden = !metrics;
+  if (!metrics) return;
+  server.innerHTML = serverSummary(metrics.Server, narrow.matches) + icon('next');
+  const totals = new Map(groups.map((g) => [g.key, aggregate(g.members, metrics.Workloads)]));
+  for (const n of nodes) totals.set(n.ID, aggregate([n], metrics.Workloads));
+  document.querySelectorAll('[data-reading]').forEach((el) => {
+    const key = el.dataset.reading;
+    const value = totals.get(key);
+    el.innerHTML = usage(value, mobile.matches && el.classList.contains('compact'));
+  });
+  if ($('panel').open && $('metrics-detail'))
+    $('metrics-detail').innerHTML = detailReadings(inspected);
+}
+function detailReadings(id) {
+  if (!id) return serverDetails(metrics.Server, escapeText);
+  const node = nodes.find((n) => n.ID === id);
+  if (!node) return '';
+  const value = metrics.Workloads?.[id] ?? aggregate([node], metrics.Workloads);
+  return (isBackup(node) ? '<h3>Request pod</h3>' : '') + workloadDetails(value, escapeText);
+}
+const narrow = matchMedia('(max-width: 1100px)');
+narrow.onchange = updateMetrics;
+$('server').onclick = () =>
+  panel('Server', `<div id="metrics-detail">${detailReadings(null)}</div>`);
 function groupLogo(g) {
   const app = g.members.find((n) => n.IconPath);
   if (app) return `<img class="logo" alt="" src="${escapeText(app.IconPath)}">`;
@@ -90,13 +122,14 @@ function readiness(members) {
   const total = (key) => workloads.reduce((count, n) => count + n[key], 0);
   return `<i class="${status}" title="${total('Ready')}/${total('Desired')} ready"></i>`;
 }
-function card(n, qualified = false) {
+function card(n, qualified = false, searchResult = false) {
   const subtitle = isBackup(n)
     ? backupStatus(n.Cron)
     : n.Cron
       ? 'CronJob · ' + n.Namespace
       : n.Namespace || n.Kind;
-  return `<button class="item" data-id="${escapeText(n.ID)}" title="${escapeText(isBackup(n) ? name(n) : n.ID)}">${logo(n)}<span><b>${escapeText(qualified ? fullName(n) : name(n))}</b><small>${escapeText(subtitle)}</small>${!n.App || qualified ? protection(n.routes) : ''}</span>${readiness([n])}<span class="push muted">${related(n).length}</span>${icon('next')}</button>`;
+  const stats = n.Kind === 'Ingress class' || searchResult ? '' : readings(n.ID);
+  return `<button class="item" data-id="${escapeText(n.ID)}" title="${escapeText(isBackup(n) ? name(n) : n.ID)}">${logo(n)}<span><b>${escapeText(qualified ? fullName(n) : name(n))}</b><small>${escapeText(subtitle)}</small>${!n.App || qualified ? protection(n.routes) : ''}${stats}</span>${readiness([n])}<span class="push muted">${related(n).length}</span>${icon('next')}</button>`;
 }
 function mapCard(g, active) {
   const n = g.members[0];
@@ -122,7 +155,8 @@ function mapCard(g, active) {
     width: g.w + 'px',
     height: g.h + 'px',
   });
-  tile.innerHTML = `<button class="tile" ${action} title="${label}">${groupLogo(g)}<span><b>${label}</b>${badge || '<small>' + escapeText(subtitle) + '</small>'}</span>${readiness(g.members)}${g.app ? '<span class="toggle">' + icon('next') + '</span>' : ''}</button>`;
+  const stats = g.kind === 'Ingress class' ? '' : readings(g.key, true);
+  tile.innerHTML = `<button class="tile" ${action} title="${label}">${groupLogo(g)}<span><b>${label}</b>${badge || '<small>' + escapeText(subtitle) + '</small>'}</span>${readiness(g.members)}${g.app ? '<span class="toggle">' + icon('next') + '</span>' : ''}${stats}</button>`;
   if (g.app && open) {
     for (const m of g.members) {
       tile.insertAdjacentHTML(
@@ -195,7 +229,7 @@ function render() {
     (visible.length === 1 ? ' connection' : ' connections');
   const world = $('world');
   world.replaceChildren();
-  const map = layout(groups, expanded, mobile.matches);
+  const map = layout(groups, expanded, mobile.matches, !!metrics);
   width = map.width;
   height = map.height;
   const defs = Object.entries(colors)
@@ -221,7 +255,7 @@ function render() {
       if (rows)
         entries.push(
           g.app
-            ? `<section class="appitems"><h3>${groupLogo(g)}<span>${escapeText(g.label)}</span>${protection(g.routes)}</h3>${rows}</section>`
+            ? `<section class="appitems"><h3>${groupLogo(g)}<span>${escapeText(g.label)}</span>${protection(g.routes)}</h3>${readings(g.key)}${rows}</section>`
             : rows,
         );
     }
@@ -246,6 +280,7 @@ function render() {
     ? 'Only infrastructure workloads discovered.'
     : 'No deployments discovered in scope.';
   if (!visible.length && filter) $('list').textContent = 'No matching connections.';
+  updateMetrics();
 }
 function transform() {
   $('world').style.transform =
@@ -347,12 +382,16 @@ function details(id) {
   });
   const health = n.Desired === null ? '' : `<p>${n.Ready} of ${n.Desired} replicas ready</p>`;
   const summary = n.Cron ? scheduleDetails(n, escapeText) : `<p>${escapeText(n.ID)}</p>${health}`;
+  const stats =
+    metrics && n.Kind !== 'Ingress class'
+      ? `<div id="metrics-detail">${detailReadings(n.ID)}</div>`
+      : '';
   const refreshing = inspected === id && $('panel').open;
   const scroll = refreshing ? $('panel').scrollTop : 0;
   const restore = refreshing && document.activeElement === $('run-now') && !!$('run-now');
   panel(
     fullName(n),
-    `${summary}<h3>Connections</h3>${rows.join('') || '<p>No matching routes or policy peers in scope.</p>'}`,
+    `${summary}${stats}<h3>Connections</h3>${rows.join('') || '<p>No matching routes or policy peers in scope.</p>'}`,
   );
   if (n.Cron) bindRun(n, $('run-now'), $('run-status'));
   if (restore) ($('run-now') || $('close')).focus();
@@ -397,7 +436,7 @@ function search() {
         .includes(q.value.trim().toLowerCase()),
     );
     $('results').innerHTML =
-      matches.map((n) => card(n, true)).join('') || '<p>No matching resources</p>';
+      matches.map((n) => card(n, true, true)).join('') || '<p>No matching resources</p>';
   };
   q.onkeydown = (e) => {
     if (e.key === 'Escape') {
@@ -468,3 +507,28 @@ events.onmessage = refresh;
 events.onerror = refresh;
 setInterval(refresh, 65000);
 refresh();
+
+async function refreshMetrics() {
+  const enabled = !!metrics;
+  let retry = 30000;
+  try {
+    const response = await fetch('/atlas/api/metrics', { signal: AbortSignal.timeout(10000) });
+    if (response.status === 404) {
+      metrics = null;
+    } else {
+      if (!response.ok) throw Error();
+      metrics = await response.json();
+    }
+  } catch {
+    metrics = {};
+    retry = 10000;
+  }
+  if (enabled !== !!metrics && nodes.length) {
+    render();
+    fit();
+    if ($('panel').open && inspected) details(inspected);
+    else if (!metrics && $('metrics-detail')) $('panel').close();
+  } else updateMetrics();
+  setTimeout(refreshMetrics, retry);
+}
+refreshMetrics();

@@ -41,6 +41,14 @@ The **Backup** card represents the `home-platform-backup` CronJob in the namespa
 
 Open **Backup** for the schedule, runs and [drive readings](../../docs/runbooks/backup-restore.md#run-and-monitor). The latest success includes retained manual and disk connection Jobs in addition to the CronJob's last recorded success. **Connected** in run history identifies a disk connection trigger. Historical Jobs can expire.
 
+## Live monitoring
+
+With [monitoring enabled](../../docs/platform-chart.md#atlas), open the server summary above the map or list for CPU in cores, memory, uptime, CPU temperature and disk space. The summary shows the fullest filesystem. A shared disk appears once. Memory used is Linux total minus available memory. The backup drive has its own readings.
+
+Application and storage cards show usage against the combined limits of running Pods. Narrow maps show percentages when a limit exists. Switch to List for the breakdown, or open a component for requests, limits and sample time. CPU uses cores (0.1 is 100 millicores), RAM uses the container working set. An uncapped container makes that resource uncapped for the group unless a Pod limit applies. Idle schedules contribute nothing. Backup metrics describe the request Pod only.
+
+The administrator UI polls `GET /atlas/api/metrics` separately from the inventory. Missing or old readings appear as a dash or unavailable. The map remains usable when the host publisher or Metrics API is down. Demo mode supplies sample readings. Atlas keeps no history.
+
 ## Manual execution
 
 Open a scheduled component and confirm **Run now** to start one extra Job. The action requires [platform and application opt-in](../../docs/platform-chart.md#manual-runs). Suspended and busy components have no action. Check the recent runs after an inventory refresh. A successful Job indicates that the process finished successfully. It can include a worker that found nothing to process.
