@@ -46,6 +46,8 @@ Scheduled, Atlas and USB requests share the [backup CronJob](runbooks/backup-res
 
 The Debian watcher serializes requests. With the enrolled disk unlocked it creates one temporary exporter Pod from the administrator-controlled template in `platform`. The exporter streams PostgreSQL dumps and Silo objects to the host through Kubernetes exec. It has no host mounts, API token or inbound service. Only the host takes the K3s snapshot, handles recovery files, operates the LUKS2 volume and writes Restic snapshots. Keep an independent copy of the keys offline.
 
+The host publishes timestamped drive presence, temperature and filesystem usage as annotations on the dedicated `home-platform-backup` NetworkPolicy. This keeps readings separate from the CronJob revision used for manual runs. Atlas uses its existing discovery permissions. Reading the map requires no host access and leaves the drive asleep.
+
 ## Planned
 
 Automatic off-site replication and external monitoring remain planned. The operator owns [off-host copies and recovery drills](runbooks/backup-restore.md).

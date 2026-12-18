@@ -88,14 +88,27 @@ backup:
 
 Managed setup detects the enrollment marker even when unplugged. It installs
 the CronJob and admission guard before granting the protected Atlas runner
-permission to submit the exact Job template. Open Atlas as administrator and
-run **home-platform-backup** from the schedules view. A disk already attached
+permission to submit the exact Job template. Open Atlas as administrator,
+select **Backup** under **Storage** and choose **Run now**. A disk already attached
 during installation can be started this way. Connecting the enrolled disk
 requests a fresh Job, including when the USB bridge initially reports no media.
 When unlocking the drive generates another device event, the attach service
 skips it while the volume lock is held. The watcher serializes Jobs that
 were already submitted. If you connected the disk during host setup, check
 for a successful Job afterward and use **Run now** if needed.
+
+**Backup** shows the last reported drive status, temperature and disk space.
+The watcher checks device links without waking the disk and reports changes
+or refreshes the reading every ten minutes. **Connected** includes standby.
+Atlas shows **Unknown** if the watcher has not reported for 15 minutes.
+The host samples used and available filesystem space
+and, where supported, SMART temperature before unmounting. These samples keep
+their own timestamps across disconnections and failed readings. Check the
+latest successful run separately.
+
+For existing installs, update both Atlas and the [host scripts](#install-or-upgrade-the-exporter).
+Until the watcher reports, readings may be unavailable. Space and temperature
+require a backup with the disk mounted.
 
 ```bash
 sudo k3s kubectl -n home-platform-backup get cronjob,jobs,pods

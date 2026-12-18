@@ -16,7 +16,8 @@ SPEC = importlib.util.spec_from_file_location(
     "volume", ROOT / "scripts/backup/backup-volume.py"
 )
 host = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(host)
+with patch.object(sys, "path", [str(Path(SPEC.origin).parent), *sys.path]):
+    SPEC.loader.exec_module(host)
 DEVICE = Path("/dev/disk/by-id/usb-test")
 CONFIRM = "usb-test:1000000000"
 
@@ -186,7 +187,13 @@ class BackupVolume(unittest.TestCase):
                 for item in writes.call_args_list
                 if item.args[0].parent == host.LIBEXEC
             },
-            {"backup-volume", "backup-run", "backup-watch", "backup_export.py"},
+            {
+                "backup-volume",
+                "backup-run",
+                "backup-watch",
+                "backup_export.py",
+                "backup_drive.py",
+            },
         )
         rule = files["99-home-platform-backup.rules"]
         for part in (
@@ -218,6 +225,79 @@ class BackupVolume(unittest.TestCase):
         fs.f_bavail = 10
         with self.assertRaisesRegex(RuntimeError, "90%"):
             host.check_repository("a" * 64)
+
+    def test_backup_reports_capacity_and_temperature_only_on_verified_mount(self):
+        self.enterContext(patch.object(host, "check_mountpoint"))
+        self.enterContext(patch.object(host, "volume", return_value=nullcontext()))
+        self.enterContext(patch.object(host, "check_repository"))
+        mounted = self.enterContext(patch.object(Path, "is_mount", return_value=False))
+        self.enterContext(
+            patch.object(
+                host.backup_drive, "timestamp", return_value="2026-12-18T19:22:37Z"
+            )
+        )
+        fs = Mock(f_bavail=10, f_bfree=12, f_blocks=100, f_frsize=4096)
+        self.enterContext(patch.object(os, "statvfs", return_value=fs, create=True))
+        self.child.return_value.returncode = 0
+        self.child.return_value.stdout = (
+            b'{"temperature":{"current":22},"serial_number":"private"}'
+        )
+        host.backup(DEVICE, "repo")
+        self.assertEqual(self.child.call_count, 1)
+        mounted.return_value = True
+        host.backup(DEVICE, "repo")
+        smart, annotation = [c.args[0] for c in self.child.call_args_list[-2:]]
+        self.assertIn("standby", smart)
+        self.assertIn("-n", smart)
+        self.assertEqual(
+            annotation[0:8],
+            [
+                "kubectl",
+                "-n",
+                "home-platform-backup",
+                "--request-timeout=5s",
+                "annotate",
+                "networkpolicy",
+                "home-platform-backup",
+                "--overwrite",
+            ],
+        )
+        readings = {
+            k: json.loads(v) for k, v in (s.split("=", 1) for s in annotation[8:])
+        }
+        self.assertEqual(
+            readings,
+            {
+                "home-platform.hehmde.dev/backup-capacity": {
+                    "UsedBytes": 88 * 4096,
+                    "AvailableBytes": 10 * 4096,
+                    "CapacityAt": "2026-12-18T19:22:37Z",
+                },
+                "home-platform.hehmde.dev/backup-temperature": {
+                    "TemperatureC": 22,
+                    "TemperatureAt": "2026-12-18T19:22:37Z",
+                },
+            },
+        )
+
+    def test_missing_smart_and_failed_reporting_do_not_override_backup_failure(self):
+        self.enterContext(patch.object(host, "check_mountpoint"))
+        self.enterContext(patch.object(host, "volume", return_value=nullcontext()))
+        self.enterContext(
+            patch.object(host, "check_repository", side_effect=RuntimeError("90% full"))
+        )
+        self.enterContext(patch.object(Path, "is_mount", return_value=True))
+        fs = Mock(f_bavail=3, f_bfree=3, f_blocks=100, f_frsize=4096)
+        self.enterContext(patch.object(os, "statvfs", return_value=fs, create=True))
+        self.child.side_effect = [
+            Mock(stdout=b'{"temperature":{"current":"private"}}'),
+            subprocess.TimeoutExpired("annotate", 10),
+        ]
+        with self.assertRaisesRegex(RuntimeError, "90% full"):
+            host.backup(DEVICE, "repo")
+        command = self.child.call_args.args[0]
+        self.assertIn("backup-capacity", command[-1])
+        self.assertNotIn("backup-temperature", " ".join(command))
 
     def test_attach_retry_reuses_job_name_and_stops_on_denial(self):
         self.enterContext(patch.object(host.time, "sleep"))

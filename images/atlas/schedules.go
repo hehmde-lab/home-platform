@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"slices"
+	"strings"
+	"time"
 
 	batch "k8s.io/api/batch/v1"
 	core "k8s.io/api/core/v1"
@@ -31,7 +33,8 @@ type schedule struct {
 	Suspended, Active          bool
 	LastScheduled, LastSuccess *meta.Time
 	Runs                       []run
-	Revision                   string `json:",omitempty"`
+	Revision                   string       `json:",omitempty"`
+	Drive                      *backupDrive `json:",omitempty"`
 }
 
 func (j jobSummary) trigger(c batch.CronJob) string {
@@ -40,6 +43,9 @@ func (j jobSummary) trigger(c batch.CronJob) string {
 	}
 	if owner := meta.GetControllerOf(&j); owner != nil {
 		if owner.Kind == "CronJob" && owner.UID == c.UID {
+			if isBackup(c) && strings.HasPrefix(j.Name, backupName+"-attach-") {
+				return "Connected"
+			}
 			return "Scheduled"
 		}
 	} else if j.Labels[sourceUID] == string(c.UID) && j.Labels[sourceName] == c.Name {
@@ -76,6 +82,10 @@ func summarize(c batch.CronJob, jobs []jobSummary) *schedule {
 			continue
 		}
 		state := j.state()
+		if completed := j.Status.CompletionTime; isBackup(c) && state == "Succeeded" && completed != nil &&
+			(s.LastSuccess == nil || completed.After(s.LastSuccess.Time)) {
+			s.LastSuccess = completed
+		}
 		if state == "Pending" || state == "Running" {
 			s.Active = true
 		}
@@ -102,6 +112,11 @@ func (i inventory) scheduledWorkload(c batch.CronJob) node {
 	n := node{ID: "@cronjob/" + c.Namespace + "/" + c.Name, Name: c.Name, Namespace: c.Namespace, Kind: "CronJob", Cron: summarize(c, i.jobs)}
 	if !i.manualRuns {
 		n.Cron.Revision = ""
+	}
+	if isBackup(c) {
+		n.Name = "Backup"
+		n.Cron.Drive = i.backupDrive(time.Now())
+		return n
 	}
 	app, instance, part := c.Labels[prefix+"name"], c.Labels[prefix+"instance"], c.Labels[prefix+"component"]
 	if app != "" && instance != "" && part != "" {

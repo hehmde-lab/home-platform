@@ -31,7 +31,7 @@ if [[ $backup == true ]]; then
 fi
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 if [[ $backup == true ]]; then
-  for script in backup-volume.py backup-watch.py backup-run.py backup_export.py \
+  for script in backup-volume.py backup-watch.py backup-run.py backup_export.py backup_drive.py \
     systemd/home-platform-backup-{watch,attach}.service; do
     [[ -s "$SCRIPT_DIR/backup/$script" ]] || {
       echo "Missing backup/$script. Copy the complete scripts directory." >&2

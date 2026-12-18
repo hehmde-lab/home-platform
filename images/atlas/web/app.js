@@ -1,5 +1,5 @@
-import { capitalize, name, isApp, groupNodes, layout, connections } from './topology.js';
-import { scheduleDetails, bindRun } from './schedules.js';
+import { capitalize, name, isApp, isBackup, groupNodes, layout, connections } from './topology.js';
+import { backupStatus, scheduleDetails, bindRun } from './schedules.js';
 
 const $ = (id) => document.getElementById(id);
 const icons = {
@@ -23,6 +23,8 @@ const icon = (k) =>
   '"/></svg>';
 document.querySelectorAll('[data-icon]').forEach((e) => (e.innerHTML = icon(e.dataset.icon)));
 const marks = {
+  backup:
+    '<rect x="2" y="2" width="36" height="36" rx="10" fill="#e1f4ef"/><path d="M12 12v6h6M12 18a9 9 0 1 1 1 7M21 15v6l4 2" stroke="#087e70" stroke-width="2.7" stroke-linejoin="round" stroke-linecap="round" fill="none"/>',
   silo: '<ellipse cx="20" cy="8" rx="16" ry="6" fill="#28baa4"/><path fill="#159e89" d="M4 12q16 10 32 0v7q-16 11-32 0Z"/><path fill="#087e70" d="M4 22q16 11 32 0v8c0 10-32 10-32 0Z"/>',
   web: '<rect x="1" y="1" width="38" height="38" rx="11" fill="#527eef"/><circle cx="26" cy="13" r="4" fill="#ffda84"/><path d="m6 28 10-13 8 10 5-5 6 8q-1 4-6 4H11q-4 0-5-4" fill="white"/>',
   api: '<rect x="1" y="1" width="38" height="38" rx="11" fill="#527eef"/><path d="m13 14-6 6 6 6m14-12 6 6-6 6M23 10l-6 20" stroke="white" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
@@ -48,6 +50,7 @@ let nodes = [],
 const fullName = (n) => [capitalize(n.App), name(n)].filter(Boolean).join(' · ');
 const related = (n) => edges.filter((e) => e.From === n.ID || e.To === n.ID);
 function logo(n) {
+  if (isBackup(n)) return `<svg class="logo" viewBox="0 0 40 40">${marks.backup}</svg>`;
   if (n.Cron) return icon('clock');
   const key = n.Kind === 'Ingress class' ? n.Name : n.Kind;
   const file = new Map([
@@ -88,8 +91,12 @@ function readiness(members) {
   return `<i class="${status}" title="${total('Ready')}/${total('Desired')} ready"></i>`;
 }
 function card(n, qualified = false) {
-  const subtitle = n.Cron ? 'CronJob · ' + n.Namespace : n.Namespace || n.Kind;
-  return `<button class="item" data-id="${escapeText(n.ID)}" title="${escapeText(n.ID)}">${logo(n)}<span><b>${escapeText(qualified ? fullName(n) : name(n))}</b><small>${escapeText(subtitle)}</small>${!n.App || qualified ? protection(n.routes) : ''}</span>${readiness([n])}<span class="push muted">${related(n).length}</span>${icon('next')}</button>`;
+  const subtitle = isBackup(n)
+    ? backupStatus(n.Cron)
+    : n.Cron
+      ? 'CronJob · ' + n.Namespace
+      : n.Namespace || n.Kind;
+  return `<button class="item" data-id="${escapeText(n.ID)}" title="${escapeText(isBackup(n) ? name(n) : n.ID)}">${logo(n)}<span><b>${escapeText(qualified ? fullName(n) : name(n))}</b><small>${escapeText(subtitle)}</small>${!n.App || qualified ? protection(n.routes) : ''}</span>${readiness([n])}<span class="push muted">${related(n).length}</span>${icon('next')}</button>`;
 }
 function mapCard(g, active) {
   const n = g.members[0];
@@ -102,6 +109,7 @@ function mapCard(g, active) {
     Silo: 'Object storage',
   };
   const label = escapeText(g.label);
+  const subtitle = isBackup(n) ? backupStatus(n.Cron) : role[g.kind] || n.Namespace;
   const action = g.app
     ? `data-expand="${escapeText(g.key)}" aria-expanded="${open}"`
     : `data-id="${escapeText(n.ID)}"`;
@@ -114,7 +122,7 @@ function mapCard(g, active) {
     width: g.w + 'px',
     height: g.h + 'px',
   });
-  tile.innerHTML = `<button class="tile" ${action} title="${label}">${groupLogo(g)}<span><b>${label}</b>${badge || '<small>' + escapeText(role[g.kind] || n.Namespace) + '</small>'}</span>${readiness(g.members)}${g.app ? '<span class="toggle">' + icon('next') + '</span>' : ''}</button>`;
+  tile.innerHTML = `<button class="tile" ${action} title="${label}">${groupLogo(g)}<span><b>${label}</b>${badge || '<small>' + escapeText(subtitle) + '</small>'}</span>${readiness(g.members)}${g.app ? '<span class="toggle">' + icon('next') + '</span>' : ''}</button>`;
   if (g.app && open) {
     for (const m of g.members) {
       tile.insertAdjacentHTML(
@@ -325,21 +333,30 @@ $('panel').onclick = (e) => {
 function details(id) {
   const n = nodes.find((n) => n.ID === id);
   if (!n) return;
-  const rows = related(n).map((e) => {
+  const links = new Map();
+  for (const e of related(n)) {
+    const key = e.Kind === 'Policy' ? JSON.stringify([e.From, e.To, e.Label]) : e;
+    if (!links.has(key)) links.set(key, { edge: e, evidence: [] });
+    links.get(key).evidence.push(`<small>${escapeText(e.Evidence)}</small>`);
+  }
+  const rows = [...links.values()].map(({ edge: e, evidence }) => {
     const target = e.From === id ? e.To : e.From;
     const other = nodes.find((item) => item.ID === target);
     const badge = e.Kind === 'Route' && isApp(target === e.To ? other : n) ? protection([e]) : '';
-    return `<button class="link" data-id="${escapeText(target)}">${target === e.To ? 'To' : 'From'} ${escapeText(fullName(other))}<small>${e.Kind} · ${escapeText(e.Label)}</small>${badge}<small>${escapeText(e.Evidence)}</small></button>`;
+    return `<button class="link" data-id="${escapeText(target)}">${target === e.To ? 'To' : 'From'} ${escapeText(fullName(other))}<small>${e.Kind} · ${escapeText(e.Label)}</small>${badge}${evidence.join('')}</button>`;
   });
   const health = n.Desired === null ? '' : `<p>${n.Ready} of ${n.Desired} replicas ready</p>`;
   const summary = n.Cron ? scheduleDetails(n, escapeText) : `<p>${escapeText(n.ID)}</p>${health}`;
-  const restore = inspected === id && document.activeElement === $('run-now') && !!$('run-now');
+  const refreshing = inspected === id && $('panel').open;
+  const scroll = refreshing ? $('panel').scrollTop : 0;
+  const restore = refreshing && document.activeElement === $('run-now') && !!$('run-now');
   panel(
     fullName(n),
     `${summary}<h3>Connections</h3>${rows.join('') || '<p>No matching routes or policy peers in scope.</p>'}`,
   );
   if (n.Cron) bindRun(n, $('run-now'), $('run-status'));
   if (restore) ($('run-now') || $('close')).focus();
+  if (refreshing && !restore) $('panel').scrollTop = scroll;
   inspected = id;
 }
 document.addEventListener('click', (e) => {

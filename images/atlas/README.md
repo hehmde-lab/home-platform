@@ -19,7 +19,7 @@ Open [the demo](http://127.0.0.1:3000/atlas/). This mode binds only to IPv4 loop
 
 Atlas embeds a 96 × 96 PNG of [its mark](web/mark.svg). The dashboard can load `/atlas/.well-known/app-icon.png` with GET or HEAD before sign-in. The map omits this exact static route from the Atlas lock indicator. The UI, inventory, event stream and manual runs still require the administrator identity.
 
-The map places ingress classes, Traefik and the Authentik server together under **Access**. **Applications** shows releases, Atlas and routed standalone workloads. Expand a release to inspect its components. **Storage** shows PostgreSQL and Silo. Open **Infrastructure** for supporting workloads such as the Authentik worker, gateway helpers and cluster services. Search includes all four sections.
+The map places ingress classes, Traefik and the Authentik server together under **Access**. **Applications** shows releases, Atlas and routed standalone workloads. Expand a release to inspect its components. **Storage** shows PostgreSQL, Silo and **Backup** when the backup namespace is in scope. Open **Infrastructure** for supporting workloads such as the Authentik worker, gateway helpers and cluster services. Search includes all four sections.
 
 An application can supply its own [project icon](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/platform-contract.md#application-icons). Atlas reads the `home-platform.hehmde.dev/app-icon-path` annotation on component Deployments and accepts only a same-origin `/<base>/.well-known/app-icon.png` path. Missing and failed icons use a generic mark. The icon route belongs to the gateway helper and does not determine application protection.
 
@@ -34,6 +34,12 @@ In production the service uses the in-cluster service account through client-go.
 | NetworkPolicy | Show explicit ingress or egress grants between selected pod templates. Match local peers and peers with an exact Kubernetes namespace name. |
 
 Atlas combines an exact base path and its trailing-slash prefix into one route when the same Ingress host rule sends both to the same Service and port. Select a resource to see both matches. A route and a NetworkPolicy between the same workloads have separate lines. Policies use visible Deployment and CronJob Pod templates. Scheduled components contribute no replicas or routes.
+
+### Backup
+
+The **Backup** card represents the `home-platform-backup` CronJob in the namespace of the same name. Its request Pod has no storage access. Atlas also matches the fixed exporter labels enforced by the host against the discovered NetworkPolicies in `platform`. The resulting links identify the temporary exporter and distinguish each service's ingress from the exporter's egress. Include both namespaces to see these grants.
+
+Open **Backup** for the schedule, runs and [drive readings](../../docs/runbooks/backup-restore.md#run-and-monitor). The latest success includes retained manual and disk connection Jobs in addition to the CronJob's last recorded success. **Connected** in run history identifies a disk connection trigger. Historical Jobs can expire.
 
 ## Manual execution
 

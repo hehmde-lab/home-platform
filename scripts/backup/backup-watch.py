@@ -9,6 +9,8 @@ import socket
 import subprocess
 import threading
 
+import backup_drive
+
 NAME = "home-platform-backup"
 RESULT = "home-platform.hehmde.dev/backup-result"
 VOLUME = "/usr/local/libexec/home-platform/backup-volume"
@@ -115,9 +117,18 @@ def dispatch(pod):
     mark(meta, state)
 
 
+def watch_drive():
+    # A synchronous backup can run longer than the heartbeat's freshness window.
+    presence = None
+    while not STOP.is_set():
+        presence = backup_drive.report_presence(presence)
+        STOP.wait(15)
+
+
 def main():
     os.environ["KUBECONFIG"] = "/etc/rancher/k3s/k3s.yaml"
     signal.signal(signal.SIGTERM, lambda *_: STOP.set())
+    threading.Thread(target=watch_drive, daemon=True).start()
     while not STOP.is_set():
         try:
             pods = kubectl(

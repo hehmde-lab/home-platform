@@ -4,6 +4,8 @@ const name = (n) =>
     ? capitalize(n.Name)
     : n.Kind;
 const isApp = (n) => ['Component', 'Deployment', 'Atlas'].includes(n.Kind);
+const isBackup = (n) =>
+  n.Namespace === 'home-platform-backup' && n.Cron?.Name === 'home-platform-backup';
 
 // Keep the full inventory for inspectors. Only the overview folds components
 // into a single release and removes infrastructure from the drawing.
@@ -24,7 +26,7 @@ function groupNodes(nodes, edges) {
     g.label = g.app
       ? capitalize(g.app) + (duplicate ? ' · ' + n.Namespace + '/' + n.Instance : '')
       : name(n);
-    g.kind = g.app ? 'Component' : n.Kind;
+    g.kind = g.app ? 'Component' : isBackup(n) ? 'Backup' : n.Kind;
     g.section = section(g);
   }
   return groups;
@@ -32,7 +34,7 @@ function groupNodes(nodes, edges) {
 
 function section(g) {
   if (['Ingress class', 'Traefik', 'Authentik'].includes(g.kind)) return 'Access';
-  if (['PostgreSQL', 'Silo'].includes(g.kind)) return 'Storage';
+  if (['PostgreSQL', 'Backup', 'Silo'].includes(g.kind)) return 'Storage';
   if (g.app || g.kind === 'Atlas' || g.routes.length) return 'Applications';
   return 'Infrastructure';
 }
@@ -46,6 +48,7 @@ function layout(groups, expanded, compact) {
     'Deployment',
     'Atlas',
     'Silo',
+    'Backup',
     'PostgreSQL',
   ];
   const lanes = ['Access', 'Applications', 'Storage']
@@ -59,7 +62,9 @@ function layout(groups, expanded, compact) {
   const card = compact ? 126 : 232;
   const pitch = compact ? 146 : 340;
   const count = Math.max(3, ...lanes.map((lane) => lane.items.length));
-  const width = count * pitch + (compact ? 28 : 24);
+  // Leave room for the signed media and identity paths around the storage cards.
+  const fullStorage = lanes.some((lane) => lane.title === 'Storage' && lane.items.length === count);
+  const width = count * pitch + (compact ? 28 : fullStorage ? 148 : 24);
   let y = 0;
   for (const lane of lanes) {
     lane.y = y;
@@ -116,4 +121,4 @@ function connections(groups, edges) {
   return links;
 }
 
-export { capitalize, name, isApp, groupNodes, layout, connections };
+export { capitalize, name, isApp, isBackup, groupNodes, layout, connections };

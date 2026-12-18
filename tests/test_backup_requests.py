@@ -7,6 +7,7 @@ import pathlib
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -21,7 +22,8 @@ spec = importlib.util.spec_from_file_location(
     "watch", ROOT / "scripts/backup/backup-watch.py"
 )
 watch = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(watch)
+with patch.object(sys, "path", [str(pathlib.Path(spec.origin).parent), *sys.path]):
+    spec.loader.exec_module(watch)
 
 NAME = "home-platform-backup"
 POLICY = "ValidatingAdmissionPolicy"
@@ -320,6 +322,78 @@ users:
                 )
             finally:
                 server.shutdown()
+
+
+class DrivePresence(unittest.TestCase):
+    def test_heartbeat_runs_even_during_synchronous_dispatch(self):
+        with (
+            patch.object(watch, "STOP", threading.Event()),
+            patch.object(watch.signal, "signal"),
+            patch.dict(watch.os.environ),
+            patch.object(watch, "kubectl", return_value={"items": [{}]}),
+            patch.object(watch.threading, "Thread") as thread,
+            patch.object(watch, "dispatch") as dispatch,
+        ):
+
+            def check_started(pod):
+                watch.STOP.set()
+                thread.assert_called_once_with(target=watch.watch_drive, daemon=True)
+                thread.return_value.start.assert_called_once()
+
+            dispatch.side_effect = check_started
+            watch.main()
+
+    def test_check_only_udev_metadata_and_refresh_on_change_and_heartbeat(self):
+        drive = watch.backup_drive
+        marker = json.dumps(
+            {
+                "device": "/dev/disk/by-id/usb-private",
+                "uuid": "01234567-89ab-cdef-0123-456789abcdef",
+            }
+        )
+        self.enterContext(patch.object(pathlib.Path, "read_text", return_value=marker))
+        self.enterContext(
+            patch.object(pathlib.Path, "is_block_device", return_value=True)
+        )
+        self.enterContext(patch.object(pathlib.Path, "exists", return_value=True))
+        match = self.enterContext(
+            patch.object(pathlib.Path, "samefile", return_value=True)
+        )
+        self.enterContext(
+            patch.object(drive.time, "monotonic", side_effect=[1, 2, 601, 602])
+        )
+        run = self.enterContext(patch.object(subprocess, "run"))
+        last = drive.report_presence(None)
+        drive.report_presence(last)
+        self.assertEqual(run.call_count, 1)
+        last = drive.report_presence(last)
+        match.return_value = False
+        drive.report_presence(last)
+        self.assertEqual(run.call_count, 3)
+        for call, status in zip(
+            run.call_args_list, ["Connected", "Connected", "Disconnected"]
+        ):
+            cmd = call.args[0]
+            self.assertEqual(cmd[0], "kubectl")
+            self.assertNotIn("private", " ".join(cmd))
+            key, value = cmd[-1].split("=", 1)
+            self.assertEqual(key, "home-platform.hehmde.dev/backup-drive")
+            self.assertEqual(json.loads(value)["Status"], status)
+            self.assertRegex(
+                json.loads(value)["ObservedAt"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$"
+            )
+
+    def test_failed_heartbeat_can_retry(self):
+        with (
+            patch.object(
+                pathlib.Path,
+                "read_text",
+                return_value='{"device":"absent","uuid":"01234567-89ab-cdef-0123-456789abcdef"}',
+            ),
+            patch.object(pathlib.Path, "is_block_device", return_value=False),
+            patch.object(subprocess, "run", side_effect=OSError),
+        ):
+            self.assertIsNone(watch.backup_drive.report_presence(None))
 
 
 class Requests(unittest.TestCase):

@@ -12,6 +12,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from uuid import UUID
 
+import backup_drive
+
 CONFIG = Path("/etc/home-platform/backup")
 MARKER = CONFIG / "drive.json"
 KEY = CONFIG / "luks-key"
@@ -177,7 +179,8 @@ def install(args):
         "home-platform-backup-attach.service",
     ]
     files = {name: (source / (name + ".py")).read_text() for name in scripts}
-    files["backup_export.py"] = (source / "backup_export.py").read_text()
+    for module in ("backup_export.py", "backup_drive.py"):
+        files[module] = (source / module).read_text()
     units = {name: (source / "systemd" / name).read_text() for name in services}
     if args:
         if (
@@ -248,27 +251,30 @@ def attach():
 def backup(device, repository):
     check_mountpoint()
     with volume(device):
-        check_repository(repository)
-        # ATA code 241 requests 30 minutes. Some USB bridges lack SAT support.
-        status = subprocess.run(
-            [
-                "smartctl",
-                "-d",
-                "sat",
-                "-n",
-                "standby,0",
-                "-H",
-                "-s",
-                "standby,241",
-                device,
-            ]
-        ).returncode
-        if status:
-            print(
-                f"Warning: check disk health or USB SMART support (smartctl status {status}).",
-                file=sys.stderr,
-            )
-        run(LIBEXEC / "backup-run")
+        try:
+            check_repository(repository)
+            # ATA code 241 requests 30 minutes. Some USB bridges lack SAT support.
+            status = subprocess.run(
+                [
+                    "smartctl",
+                    "-d",
+                    "sat",
+                    "-n",
+                    "standby,0",
+                    "-H",
+                    "-s",
+                    "standby,241",
+                    device,
+                ]
+            ).returncode
+            if status:
+                print(
+                    f"Warning: check disk health or USB SMART support (smartctl status {status}).",
+                    file=sys.stderr,
+                )
+            run(LIBEXEC / "backup-run")
+        finally:
+            backup_drive.report_usage(device, MOUNT)
 
 
 def main(args):

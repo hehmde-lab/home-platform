@@ -165,6 +165,11 @@ func (i inventory) build() graph {
 		n := i.scheduledWorkload(cron)
 		nodes[n.ID] = n
 		targets = append(targets, policyTarget{n.ID, n.Namespace, cron.Spec.JobTemplate.Spec.Template.Labels})
+		if isBackup(cron) {
+			// The host validates this exact exporter identity before each run.
+			// Only the temporary Pod in platform accesses the data services.
+			targets = append(targets, policyTarget{n.ID, "platform", map[string]string{prefix + "name": backupExporter}})
+		}
 	}
 	for _, d := range i.deployments {
 		n := workload(d)
@@ -268,7 +273,11 @@ func (i inventory) build() graph {
 			if len(names) == 0 {
 				names = []string{"Allowed"}
 			}
-			add(edge{From: from.ID, To: to.ID, Kind: "Policy", Label: strings.Join(names, ", "), Evidence: policy.Namespace + "/" + policy.Name + " (" + dir + ")"})
+			evidence := policy.Namespace + "/" + policy.Name + " (" + dir + ")"
+			if (from.isBackupExporter() || to.isBackupExporter()) && (policy.Namespace != "platform" || policy.Name != backupExporter) {
+				evidence += " via platform/" + backupExporter
+			}
+			add(edge{From: from.ID, To: to.ID, Kind: "Policy", Label: strings.Join(names, ", "), Evidence: evidence})
 		}
 		for _, local := range targets {
 			if local.Namespace != policy.Namespace || !matches(local, sel) {
