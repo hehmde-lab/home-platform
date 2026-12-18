@@ -273,8 +273,8 @@ class AtlasChartTest(unittest.TestCase):
     def test_metrics_admission_exception(self):
         for settings, enabled in [
             ("atlas.metricsEnabled=false", False),
-            ("atlas.metricsEnabled=true,atlas.enabled=false", False),
-            ("atlas.metricsEnabled=true", True),
+            ("atlas.enabled=false", False),
+            ("atlas.enabled=true", True),
         ]:
             docs = self.render(VALUES, "--set", settings, all_resources=True)
             policy = next(
@@ -307,8 +307,8 @@ class AtlasChartTest(unittest.TestCase):
                 ]:
                     self.assertIn(required, exception)
 
-    def test_metrics_opt_in_and_scope(self):
-        baseline = self.render()
+    def test_metrics_default_scope_and_opt_out(self):
+        baseline = self.render(VALUES, "--set", "atlas.metricsEnabled=false")
         self.assertFalse(any("atlas-host-" in d["metadata"]["name"] for d in baseline))
         self.assertNotIn("ATLAS_METRICS", str(baseline))
         base = next(d["rules"] for d in baseline if d["kind"] == "Role")
@@ -319,7 +319,7 @@ class AtlasChartTest(unittest.TestCase):
             docs = self.render(
                 VALUES,
                 "--set",
-                f"atlas.metricsEnabled=true,atlas.namespaces={namespaces},atlas.manualRunsEnabled={manual}",
+                f"atlas.namespaces={namespaces},atlas.manualRunsEnabled={manual}",
             )
             resources = {
                 (d["kind"], d["metadata"]["name"]): d
@@ -403,6 +403,14 @@ class AtlasChartTest(unittest.TestCase):
             r"^ghcr\.io/hehmde-lab/home-platform/atlas@sha256:[a-f0-9]{64}$",
         )
         self.assertEqual(pod["imagePullSecrets"], [{"name": "ghcr-pull"}])
+        self.assertIn(
+            {"name": "ATLAS_METRICS", "value": "true"}, pod["containers"][0]["env"]
+        )
+        disabled = self.render(
+            values, "--is-upgrade", "--set", "atlas.metricsEnabled=false"
+        )
+        self.assertNotIn("ATLAS_METRICS", str(disabled))
+        self.assertNotIn("atlas-host-", str(disabled))
         self.assertEqual(
             next(
                 e["value"]
@@ -553,20 +561,24 @@ class AtlasChartTest(unittest.TestCase):
                     namespaces=[scope],
                 )
                 docs = self.render(values, "--is-upgrade")
-                items = {d["kind"]: d for d in docs}
+                items = {
+                    d["kind"]: d
+                    for d in docs
+                    if d["metadata"]["name"] == "platform-atlas"
+                }
                 for kind in ["Deployment", "Service", "NetworkPolicy", "Ingress"]:
                     self.assertEqual(
                         [d["metadata"]["name"] for d in docs if d["kind"] == kind],
                         ["platform-atlas"],
                     )
                 account = "platform-atlas-runner"
-                self.assertEqual(
+                self.assertCountEqual(
                     [
                         d["metadata"]["name"]
                         for d in docs
                         if d["kind"] == "ServiceAccount"
                     ],
-                    [account],
+                    [account, "atlas-host-publisher"],
                 )
                 self.assertEqual(
                     items[binding_kind]["subjects"],
@@ -630,7 +642,11 @@ class AtlasChartTest(unittest.TestCase):
             with self.subTest(settings=settings):
                 docs = self.render(VALUES, "--is-upgrade", "--set", settings)
                 self.assertNotIn("platform-atlas-runner", str(docs))
-                items = {d["kind"]: d for d in docs}
+                items = {
+                    d["kind"]: d
+                    for d in docs
+                    if d["metadata"]["name"] == "platform-atlas"
+                }
                 pod = items["Deployment"]["spec"]["template"]["spec"]
                 self.assertEqual(pod["serviceAccountName"], "platform-atlas")
                 self.assertEqual(
@@ -723,7 +739,9 @@ class AtlasChartTest(unittest.TestCase):
             ("{platform,example}", "Role", {"platform", "example"}),
             ("{*}", "ClusterRole", {None}),
         ]:
-            docs = self.render(VALUES, "--set", "atlas.namespaces=" + names)
+            docs = self.render(
+                VALUES, "--set", "atlas.metricsEnabled=false,atlas.namespaces=" + names
+            )
             by_kind = {d["kind"]: d for d in docs}
             self.assertEqual(
                 by_kind["Deployment"]["spec"]["template"]["spec"]["containers"][0][

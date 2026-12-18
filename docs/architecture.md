@@ -38,8 +38,9 @@ Each data service runs one replica with a `Recreate` strategy. A restart interru
 
 ### Capacity checks
 
-Optional [Atlas monitoring](platform-chart.md#optional-atlas-metrics) reads
-current PodMetrics and a single host snapshot. A Debian systemd timer publishes
+[Atlas monitoring](platform-chart.md#atlas-metrics) is enabled by default when
+Atlas is installed. It reads current PodMetrics and a single host snapshot.
+A separately installed Debian systemd timer publishes
 CPU, memory, uptime, thermal and filesystem readings through a dedicated
 ConfigMap. Atlas requires neither host mounts nor node proxy access.
 

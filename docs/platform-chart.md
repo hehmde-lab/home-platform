@@ -87,7 +87,9 @@ On a fresh server, complete [identity and isolation verification](../helm/home-p
 
 ### Discovery and access
 
-`atlas.namespaces: auto` follows the installation mode. Managed ARM64 setup sets `atlas.discoverAllByDefault=true`. This grants the Atlas service account permission to list Deployments, CronJobs, Jobs, Services, Ingresses and NetworkPolicies in **every current and future namespace**, including unrelated workloads. Direct Helm installs default to the `platform` namespace. Discovery grants no Secret access or write permissions. Workload specifications can contain sensitive inline configuration. Keep credentials in Secrets.
+`atlas.namespaces: auto` follows the installation mode. Managed ARM64 setup sets `atlas.discoverAllByDefault=true`. This grants the Atlas service account permission to list Deployments, CronJobs, Jobs, Services, Ingresses and NetworkPolicies in **every current and future namespace**, including unrelated workloads. Direct Helm installs default to the `platform` namespace.
+
+[Monitoring](#atlas-metrics) adds list access to Pods, ReplicaSets and PodMetrics in the same scope by default. Atlas can also read the single `platform/atlas-host-metrics` ConfigMap regardless of discovery scope. Discovery and metrics grant no Secret access or write permissions to Atlas. Workload specifications can contain sensitive inline configuration. Keep credentials in Secrets.
 
 To upgrade an existing managed gateway, update the scripts and run `sudo bash scripts/setup-home-platform.sh --platform-only` after the [upgrade checks](#install-and-upgrade). The old chart's inherited `[platform]` default expands automatically. Explicit lists survive upgrades. To keep access narrow, set `atlas.namespaces` to a nonempty list of existing namespaces such as `[platform, kube-system, photos]` in a reviewed Helm upgrade before rerunning setup. The chart creates a Role and RoleBinding in each listed namespace. An explicit `["*"]` selects cluster-wide access.
 
@@ -97,19 +99,17 @@ Helm discovers the Kubernetes API Service and endpoint addresses for the egress 
 
 Open `/atlas/` through the gateway. Traefik uses priority `10000` for the exact path `/atlas` and prefix `/atlas/` so they take precedence over the portal and default application routes. Traefik clears the incoming UID and forwards the Authentik result. Atlas checks it against the pinned administrator subject. Keep the Service internal and restrict access to the trusted Traefik Pods. Other additive network policies, privileged host access and Kubernetes port forwarding can bypass that boundary. Restrict these capabilities to trusted operators.
 
-### Optional Atlas metrics
+### Atlas metrics
 
-The chart and managed setup leave monitoring off by default. Use a matching
-Atlas image and chart. Check `kubectl top pods -A --containers` on the target
-cluster first. Missing Metrics Server readings leave workload usage unavailable.
+Monitoring defaults to `atlas.metricsEnabled=true` whenever the chart installs
+Atlas. Managed upgrades and the [prepared gateway upgrade](#one-upgrade-on-a-prepared-gateway)
+use the new default unless the release explicitly sets `atlas.metricsEnabled=false`.
+Review the [additional permissions](#discovery-and-access) before upgrading,
+especially with wildcard discovery. Check that any pinned image supports metrics.
 
-1. Review the [discovery scope](#discovery-and-access) and add
-   `--set atlas.metricsEnabled=true` to the [prepared gateway upgrade](#one-upgrade-on-a-prepared-gateway).
-   This grants Atlas list access to Pods, ReplicaSets and PodMetrics in that
-   scope, including future namespaces for wildcard discovery. The extra Pod
-   specs may contain sensitive inline configuration. Atlas may also read the
-   single `platform/atlas-host-metrics` ConfigMap regardless of discovery scope.
-2. On the managed Debian server, run `sudo bash scripts/metrics/install.sh`
+1. Check `kubectl top pods -A --containers` on the target cluster. Workload
+   usage requires Metrics Server. Host readings require a separate collector.
+2. For host readings, run `sudo bash scripts/metrics/install.sh` on the managed Debian server
    from the matching checkout. Repeat when upgrading the collector. This
    installs and starts a systemd timer. A separate root unit uses the local
    K3s kubeconfig to mint a ten-minute token at each refresh. The unprivileged
@@ -141,10 +141,11 @@ parent directories to stat the default paths. Inaccessible filesystems are
 omitted and custom paths are unsupported. Keep private directory permissions
 intact. Readings older than two minutes expire.
 
-To withdraw monitoring, run `sudo bash scripts/metrics/install.sh --disable`
-on the host, then upgrade with `--set atlas.metricsEnabled=false` to remove
-the additional grants, service account and snapshot. Disable the timer before
-removing Atlas or rolling back to an older chart.
+To opt out, pass `--set atlas.metricsEnabled=false` at install or upgrade.
+If the collector is installed, run `sudo bash scripts/metrics/install.sh --disable`
+on the host first. The upgrade removes the additional grants, service account
+and snapshot. Also disable the timer before removing Atlas or rolling back to
+an older chart.
 
 ### Manual runs
 

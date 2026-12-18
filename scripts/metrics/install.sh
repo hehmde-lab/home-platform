@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run on the managed Debian host after opting in via the platform chart.
+# Run on the managed Debian host after installing Atlas with metrics enabled.
 set -Eeuo pipefail
 [[ $EUID -eq 0 ]] || {
   echo 'Run as root.' >&2

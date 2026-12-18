@@ -133,6 +133,7 @@ resolve_platform_chart() {
       fail 'Cannot verify the managed Atlas image digest.'
     echo 'Managed Atlas defaults to administrator manual runs for opted-in CronJobs behind the protected gateway. An explicit atlas.manualRunsEnabled=false disables this.' >&2
     echo 'When enabled, Atlas will list Deployments, CronJobs, Jobs, Services, Ingresses and NetworkPolicies cluster-wide, including future namespaces. An explicit atlas.namespaces list overrides this default.' >&2
+    echo 'Atlas metrics default to listing Pods, ReplicaSets and PodMetrics in the same scope and reading platform/atlas-host-metrics. Set atlas.metricsEnabled=false to opt out. Host readings require separate installation of scripts/metrics/install.sh.' >&2
   fi
 }
 

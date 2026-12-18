@@ -455,13 +455,17 @@ class SetupOciTests(unittest.TestCase):
         self.assertIn("--set atlas.useManagedImage=true", trace)
         self.assertIn("--set atlas.discoverAllByDefault=true", trace)
         self.assertIn("cluster-wide", result.stderr)
+        self.assertIn("Pods, ReplicaSets and PodMetrics", result.stderr)
+        self.assertIn("platform/atlas-host-metrics", result.stderr)
+        self.assertIn("atlas.metricsEnabled=false", result.stderr)
+        self.assertNotIn("atlas.metricsEnabled=", trace)
         self.assertNotIn("authorization.", trace)
         self.assertNotIn("gateway approval", trace)
 
     def test_managed_manual_runs_respect_overrides_and_image_capabilities(self):
         other = "ghcr.io/hehmde-lab/home-platform/atlas@sha256:" + "c" * 64
         for atlas, default_on in [
-            ({"manualRunsEnabled": False}, False),
+            ({"manualRunsEnabled": False, "metricsEnabled": False}, False),
             ({"manualRunsEnabled": True}, False),
             ({"image": ATLAS_IMAGE}, True),
             ({"managedImage": ATLAS_IMAGE}, True),
@@ -475,6 +479,7 @@ class SetupOciTests(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("--reset-then-reuse-values", trace)
+                self.assertNotIn("atlas.metricsEnabled=", trace)
                 self.assertEqual(
                     "--set atlas.manualRunsEnabled=true" in trace, default_on
                 )

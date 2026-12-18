@@ -215,8 +215,8 @@ atlas:
   enabled: true
   # Managed ARM64 setup enables this with the combined Atlas image.
   manualRunsEnabled: false
-  # Opt in to Pod and ReplicaSet discovery, PodMetrics and the host snapshot.
-  metricsEnabled: false
+  # List Pods, ReplicaSets and PodMetrics in discovery scope and read the host snapshot.
+  metricsEnabled: true
   # auto follows the isolated gateway, enabled requires it, disabled denies ingress.
   routing: auto
   # An operator-supplied pin takes precedence over the managed ARM64 image.

@@ -126,9 +126,12 @@ scripts to install the schedule and exporter template. See
    identity bootstrap unless explicitly disabled. Verify the registry credentials
    can pull `ghcr.io/hehmde-lab/home-platform/atlas`. Managed discovery lists
    Deployments, CronJobs, Jobs, Services, Ingresses and NetworkPolicies across current and future
-   namespaces. Review the [discovery scope](../platform-chart.md#atlas) before
-   an upgrade. An explicit namespace list takes precedence. With the managed
-   image, setup also enables [manual runs](../platform-chart.md#manual-runs)
+   namespaces. [Monitoring](../platform-chart.md#atlas-metrics) also lists
+   Pods, ReplicaSets and PodMetrics in that scope by default. Review the
+   [discovery scope](../platform-chart.md#discovery-and-access) before an upgrade.
+   Explicit namespace lists and `atlas.metricsEnabled=false` survive upgrades.
+   For server readings, install the host collector separately after setup.
+   With the managed image, setup enables [manual runs](../platform-chart.md#manual-runs)
    for the platform administrator unless `atlas.manualRunsEnabled` was explicitly
    set to `false`. Manual runs require the protected Atlas route and each application
    must approve its own CronJobs.
