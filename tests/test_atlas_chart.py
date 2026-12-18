@@ -251,6 +251,7 @@ class AtlasChartTest(unittest.TestCase):
     def test_strict_boolean_values(self):
         for key in [
             "atlas.enabled",
+            "atlas.metricsEnabled",
             "atlas.manualRunsEnabled",
             "atlas.customImageIconEnabled",
             "atlas.useManagedImage",
@@ -267,6 +268,124 @@ class AtlasChartTest(unittest.TestCase):
                 self.assertIn(
                     "boolean",
                     self.render(VALUES, "--set-string", key + "=false", valid=False),
+                )
+
+    def test_metrics_admission_exception(self):
+        for settings, enabled in [
+            ("atlas.metricsEnabled=false", False),
+            ("atlas.metricsEnabled=true,atlas.enabled=false", False),
+            ("atlas.metricsEnabled=true", True),
+        ]:
+            docs = self.render(VALUES, "--set", settings, all_resources=True)
+            policy = next(
+                d["spec"]
+                for d in docs
+                if d["kind"] == "ValidatingAdmissionPolicy"
+                and d["metadata"]["name"] == "platform-protect-workloads"
+            )
+            conditions = {c["name"]: c["expression"] for c in policy["matchConditions"]}
+            self.assertEqual("except-atlas-host-snapshot" in conditions, enabled)
+            if enabled:
+                exception = conditions["except-atlas-host-snapshot"]
+                self.assertTrue(exception.startswith("!("))
+                self.assertNotIn("||", exception)
+                for required in [
+                    "request.operation == 'UPDATE'",
+                    "request.namespace == 'platform'",
+                    "request.resource.group == ''",
+                    "request.resource.resource == 'configmaps'",
+                    "request.name == 'atlas-host-metrics'",
+                    "request.userInfo.username == 'system:serviceaccount:platform:atlas-host-publisher'",
+                    "size(object.data) == 1",
+                    "'snapshot.json' in object.data",
+                    "!has(object.binaryData)",
+                    "!has(object.immutable)",
+                    "object.metadata.labels == oldObject.metadata.labels",
+                    "object.metadata.annotations == oldObject.metadata.annotations",
+                    "!has(object.metadata.finalizers)",
+                    "!has(object.metadata.ownerReferences)",
+                ]:
+                    self.assertIn(required, exception)
+
+    def test_metrics_opt_in_and_scope(self):
+        baseline = self.render()
+        self.assertFalse(any("atlas-host-" in d["metadata"]["name"] for d in baseline))
+        self.assertNotIn("ATLAS_METRICS", str(baseline))
+        base = next(d["rules"] for d in baseline if d["kind"] == "Role")
+        for namespaces, manual, expected in [
+            ("{demo,app}", "false", {"demo", "app"}),
+            ("{*}", "true", {None}),
+        ]:
+            docs = self.render(
+                VALUES,
+                "--set",
+                f"atlas.metricsEnabled=true,atlas.namespaces={namespaces},atlas.manualRunsEnabled={manual}",
+            )
+            resources = {
+                (d["kind"], d["metadata"]["name"]): d
+                for d in docs
+                if d["metadata"].get("namespace") == "platform"
+            }
+            pod = resources["Deployment", "platform-atlas"]["spec"]["template"]["spec"]
+            env = {e["name"]: e.get("value") for e in pod["containers"][0]["env"]}
+            self.assertEqual(env["ATLAS_METRICS"], "true")
+            self.assertEqual(env["ATLAS_METRICS_NAMESPACE"], "platform")
+            roles = [
+                d
+                for d in docs
+                if d["kind"] in ("Role", "ClusterRole")
+                and d["metadata"]["name"] == "platform-atlas"
+            ]
+            self.assertEqual({r["metadata"].get("namespace") for r in roles}, expected)
+            for role in roles:
+                self.assertEqual(
+                    role["rules"],
+                    base
+                    + [
+                        {
+                            "apiGroups": [group],
+                            "resources": [resource],
+                            "verbs": ["list"],
+                        }
+                        for group, resource in [
+                            ("", "pods"),
+                            ("apps", "replicasets"),
+                            ("metrics.k8s.io", "pods"),
+                        ]
+                    ],
+                )
+            self.assertIn(("ConfigMap", "atlas-host-metrics"), resources)
+            self.assertFalse(
+                resources["ServiceAccount", "atlas-host-publisher"][
+                    "automountServiceAccountToken"
+                ]
+            )
+            for name, account, verb in [
+                ("atlas-host-publisher", "atlas-host-publisher", "patch"),
+                ("atlas-host-reader", pod["serviceAccountName"], "get"),
+            ]:
+                self.assertEqual(
+                    resources["Role", name]["rules"],
+                    [
+                        {
+                            "apiGroups": [""],
+                            "resources": ["configmaps"],
+                            "resourceNames": ["atlas-host-metrics"],
+                            "verbs": [verb],
+                        }
+                    ],
+                )
+                binding = resources["RoleBinding", name]
+                self.assertEqual(binding["roleRef"]["name"], name)
+                self.assertEqual(
+                    binding["subjects"],
+                    [
+                        {
+                            "kind": "ServiceAccount",
+                            "namespace": "platform",
+                            "name": account,
+                        }
+                    ],
                 )
 
     def test_no_install_without_image_or_when_disabled(self):

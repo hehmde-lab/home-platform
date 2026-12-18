@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh Atlas server metrics every 30 seconds
+
+[Timer]
+OnActiveSec=3s
+OnUnitActiveSec=30s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

@@ -8,4 +8,4 @@ appVersion: "2026.07.18"
 kubeVersion: ">=1.29.0-0"
 annotations:
   # Stored values can override both image pins on upgrade.
-  home-platform.hehmde.dev/atlas-icon-image: ghcr.io/hehmde-lab/home-platform/atlas@sha256:ed32da853244f56f2777c9614aefc1c731b84a62105a08cb53f81127dbf19e00
+  home-platform.hehmde.dev/atlas-icon-image: ghcr.io/hehmde-lab/home-platform/atlas@sha256:7a6c755fc611921d3bc809a91df6d98001087016a0979b927d8030c18613a7df

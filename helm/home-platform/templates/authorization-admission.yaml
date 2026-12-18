@@ -95,6 +95,19 @@ spec:
     - name: bootstrap-identity-dry-run-probe
       expression: "!(request.operation == 'CREATE' && request.namespace == 'platform' && request.userInfo.username == 'system:serviceaccount:platform:platform-authentik-bootstrap' && has(request.dryRun) && request.dryRun == true && request.resource.resource == 'configmaps' && object.metadata.name == 'platform-bootstrap' && has(object.data) && 'administratorSubject' in object.data && object.data.administratorSubject == 'invalid')"
     {{- end }}
+    {{- if and $.Values.atlas.metricsEnabled (include "home-platform.atlasInstalled" $) }}
+    - name: except-atlas-host-snapshot
+      expression: >-
+        !(request.operation == 'UPDATE' && request.namespace == 'platform' &&
+          request.resource.group == '' && request.resource.resource == 'configmaps' &&
+          request.name == 'atlas-host-metrics' &&
+          request.userInfo.username == 'system:serviceaccount:platform:atlas-host-publisher' &&
+          has(object.data) && size(object.data) == 1 && 'snapshot.json' in object.data &&
+          !has(object.binaryData) && !has(object.immutable) &&
+          object.metadata.labels == oldObject.metadata.labels &&
+          object.metadata.annotations == oldObject.metadata.annotations &&
+          !has(object.metadata.finalizers) && !has(object.metadata.ownerReferences))
+    {{- end }}
   validations:
     {{- if $auto }}
     # Mirror the independent immutable identity guard for first bootstrap.

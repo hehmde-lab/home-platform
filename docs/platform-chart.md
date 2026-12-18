@@ -97,6 +97,55 @@ Helm discovers the Kubernetes API Service and endpoint addresses for the egress 
 
 Open `/atlas/` through the gateway. Traefik uses priority `10000` for the exact path `/atlas` and prefix `/atlas/` so they take precedence over the portal and default application routes. Traefik clears the incoming UID and forwards the Authentik result. Atlas checks it against the pinned administrator subject. Keep the Service internal and restrict access to the trusted Traefik Pods. Other additive network policies, privileged host access and Kubernetes port forwarding can bypass that boundary. Restrict these capabilities to trusted operators.
 
+### Optional Atlas metrics
+
+The chart and managed setup leave monitoring off by default. Use a matching
+Atlas image and chart. Check `kubectl top pods -A --containers` on the target
+cluster first. Missing Metrics Server readings leave workload usage unavailable.
+
+1. Review the [discovery scope](#discovery-and-access) and add
+   `--set atlas.metricsEnabled=true` to the [prepared gateway upgrade](#one-upgrade-on-a-prepared-gateway).
+   This grants Atlas list access to Pods, ReplicaSets and PodMetrics in that
+   scope, including future namespaces for wildcard discovery. The extra Pod
+   specs may contain sensitive inline configuration. Atlas may also read the
+   single `platform/atlas-host-metrics` ConfigMap regardless of discovery scope.
+2. On the managed Debian server, run `sudo bash scripts/metrics/install.sh`
+   from the matching checkout. Repeat when upgrading the collector. This
+   installs and starts a systemd timer. A separate root unit uses the local
+   K3s kubeconfig to mint a ten-minute token at each refresh. The unprivileged
+   collector receives only this token and the server CA. Its service account
+   can patch the named ConfigMap. It connects to the local API over verified
+   HTTPS at `127.0.0.1:6443`.
+3. Check `sudo systemctl status atlas-host-metrics.timer` and
+   `sudo journalctl -u atlas-host-token -u atlas-host-metrics -n 20`.
+   Compare Atlas against `kubectl top` and `df -B1` on the server. Verify
+   the administrator can read `/atlas/api/metrics` and a second user cannot.
+   Check the publisher can patch only this ConfigMap and the Atlas service
+   account cannot patch it. Neither receives node, Secret or Pod log access.
+
+On a protected gateway, exercise admission with a Kubernetes API client
+impersonating `system:serviceaccount:platform:atlas-host-publisher`. Send
+`PATCH /api/v1/namespaces/platform/configmaps/atlas-host-metrics?dryRun=All`
+directly with content type `application/merge-patch+json`. The publisher
+cannot perform a preliminary GET. Expect success for
+`{"data":{"snapshot.json":"{}"}}` and a workload policy denial for
+`{"data":{"other":"denied"}}`. A different ConfigMap or a patch from the
+Atlas service account must be denied by RBAC.
+
+The host samples every 30 seconds. CPU uses a one-second interval, memory
+subtracts Linux MemAvailable from MemTotal and temperature uses the hottest
+supported CPU or SoC thermal zone. Filesystems are counted once by device,
+in order of `/`, `/var/lib/platform/postgres` and `/var/lib/platform/silo`.
+Available space excludes reserved blocks. The collector needs traversal of
+parent directories to stat the default paths. Inaccessible filesystems are
+omitted and custom paths are unsupported. Keep private directory permissions
+intact. Readings older than two minutes expire.
+
+To withdraw monitoring, run `sudo bash scripts/metrics/install.sh --disable`
+on the host, then upgrade with `--set atlas.metricsEnabled=false` to remove
+the additional grants, service account and snapshot. Disable the timer before
+removing Atlas or rolling back to an older chart.
+
 ### Manual runs
 
 For backups, include `home-platform-backup` in Atlas discovery or use managed all-namespace discovery. The platform chart owns the CronJob, restricted namespace, default-deny networking and guarded Job creation permission there. Reserve this namespace for backup requests only. The role grants no access to the host, export Pod or credentials. Keep the admission policy and binding active as long as the runner has Job creation rights. A disconnected disk produces a failed run. See [operation and recovery](runbooks/backup-restore.md).

@@ -1,0 +1,24 @@
+[Unit]
+Description=Report Atlas server metrics to local K3s
+Requires=atlas-host-token.service
+After=atlas-host-token.service
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+LoadCredential=token:/run/atlas-host-token/token
+LoadCredential=ca.crt:/var/lib/rancher/k3s/server/tls/server-ca.crt
+ExecStart=/usr/bin/python3 -I /usr/local/lib/atlas-host-metrics/host_metrics.py
+TimeoutStartSec=15s
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost

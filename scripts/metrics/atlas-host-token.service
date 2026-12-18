@@ -1,0 +1,19 @@
+[Unit]
+Description=Issue a short-lived K3s token for the Atlas host publisher
+After=k3s.service
+
+[Service]
+Type=oneshot
+RuntimeDirectory=atlas-host-token
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+UMask=0077
+# Open the file only after systemd has created the private runtime directory.
+ExecStart=/bin/sh -ec 'exec /usr/local/bin/kubectl --kubeconfig=/etc/rancher/k3s/k3s.yaml --cache-dir=/run/atlas-host-token/cache --request-timeout=5s -n platform create token atlas-host-publisher --duration=10m > /run/atlas-host-token/token'
+TimeoutStartSec=10s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+IPAddressDeny=any
+IPAddressAllow=localhost

@@ -215,6 +215,8 @@ atlas:
   enabled: true
   # Managed ARM64 setup enables this with the combined Atlas image.
   manualRunsEnabled: false
+  # Opt in to Pod and ReplicaSet discovery, PodMetrics and the host snapshot.
+  metricsEnabled: false
   # auto follows the isolated gateway, enabled requires it, disabled denies ingress.
   routing: auto
   # An operator-supplied pin takes precedence over the managed ARM64 image.
@@ -223,7 +225,7 @@ atlas:
   customImageIconEnabled: false
   # Managed setup selects this image after administrator bootstrap.
   useManagedImage: false
-  managedImage: ghcr.io/hehmde-lab/home-platform/atlas@sha256:ed32da853244f56f2777c9614aefc1c731b84a62105a08cb53f81127dbf19e00
+  managedImage: ghcr.io/hehmde-lab/home-platform/atlas@sha256:7a6c755fc611921d3bc809a91df6d98001087016a0979b927d8030c18613a7df
   # auto uses [platform] for standalone installs and ["*"] for managed discovery.
   # An explicit nonempty list always takes precedence, including [platform].
   namespaces: auto

@@ -5,6 +5,7 @@
 {{- if not (has $atlas.routing (list "auto" "enabled" "disabled")) }}{{ fail "atlas.routing must be auto, enabled or disabled" }}{{ end }}
 {{- if not (kindIs "string" $atlas.image) }}{{ fail "atlas.image must be a string" }}{{ end }}
 {{- if not (kindIs "bool" $atlas.manualRunsEnabled) }}{{ fail "atlas.manualRunsEnabled must be a boolean" }}{{ end }}
+{{- if not (kindIs "bool" $atlas.metricsEnabled) }}{{ fail "atlas.metricsEnabled must be a boolean" }}{{ end }}
 {{- if not (kindIs "bool" $atlas.customImageIconEnabled) }}{{ fail "atlas.customImageIconEnabled must be a boolean" }}{{ end }}
 {{- $install := include "home-platform.atlasInstalled" . }}
 {{- if and (eq $atlas.routing "enabled") (not $install) }}
@@ -82,12 +83,47 @@ rules:
   - { apiGroups: [apps], resources: [deployments], verbs: [list] }
   - { apiGroups: [batch], resources: [cronjobs, jobs], verbs: [list] }
   - { apiGroups: [networking.k8s.io], resources: [ingresses, networkpolicies], verbs: [list] }
+  {{- if $atlas.metricsEnabled }}
+  - { apiGroups: [""], resources: [pods], verbs: [list] }
+  - { apiGroups: [apps], resources: [replicasets], verbs: [list] }
+  - { apiGroups: [metrics.k8s.io], resources: [pods], verbs: [list] }
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: {{ $prefix }}RoleBinding
 metadata: {{ toJson $metadata }}
 roleRef: { apiGroup: rbac.authorization.k8s.io, kind: {{ $prefix }}Role, name: platform-atlas }
 subjects: [{ kind: ServiceAccount, name: {{ $account }}, namespace: platform }]
+{{- end }}
+{{- if $atlas.metricsEnabled }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: atlas-host-metrics, namespace: platform }
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: atlas-host-publisher, namespace: platform }
+automountServiceAccountToken: false
+{{- range $name, $grant := dict
+  "atlas-host-reader" (dict "account" $account "verb" "get")
+  "atlas-host-publisher" (dict "account" "atlas-host-publisher" "verb" "patch") }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: {{ $name }}, namespace: platform }
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [atlas-host-metrics]
+    verbs: [{{ $grant.verb }}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: {{ $name }}, namespace: platform }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $name }} }
+subjects: [{ kind: ServiceAccount, name: {{ $grant.account }}, namespace: platform }]
+{{- end }}
 {{- end }}
 {{- if $route }}
 ---
@@ -148,6 +184,12 @@ spec:
           env:
             - name: ATLAS_NAMESPACES
               value: {{ join "," $namespaces | quote }}
+            {{- if $atlas.metricsEnabled }}
+            - name: ATLAS_METRICS
+              value: "true"
+            - name: ATLAS_METRICS_NAMESPACE
+              value: platform
+            {{- end }}
             {{- if $manual }}
             - name: ATLAS_ORIGIN
               value: {{ printf "https://%s" $a.domain | quote }}
