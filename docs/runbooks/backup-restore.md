@@ -10,7 +10,7 @@ pause writes and verifies the restored service.
 
 ## Enroll a removable disk
 
-Use the managed single-node Debian 13 installation with SQLite K3s, the
+Use the managed single-node ARM64 Debian 13 installation with SQLite K3s, the
 standard PostgreSQL and Silo services, operator credentials and a dedicated
 USB disk. Copy the complete [scripts directory](../../scripts). Confirm
 the intended drive's model, serial, exact size, USB transport and stable
@@ -45,12 +45,43 @@ independent encrypted copy off-site.
 Run subsequent initialization without drive arguments, even when unplugged.
 After partial enrollment, preserve the configuration directory and inspect
 the disk and keys before recovery. Never delete the directory to retry a wipe.
-For a first backup before upgrading an existing managed release, with the
-drive connected, run `sudo /usr/local/libexec/home-platform/backup-volume`
-and rehearse a restore. Follow the [upgrade procedure](../platform-chart.md)
-with the published backup-capable chart. For an existing configured gateway
-use `sudo bash scripts/setup-home-platform.sh --platform-only`. For fresh
-installs follow [normal setup](debian-bootstrap.md).
+
+## Install or upgrade the exporter
+
+1. On an existing platform, verify an independent backup and rehearse recovery
+   before upgrading. If the old host-only helper is installed, run
+   `sudo /usr/local/libexec/home-platform/backup-volume` with the disk attached
+   **before upgrading**. Otherwise use the [manual procedure](#capture-a-consistent-recovery-point).
+   A newly installed split helper needs the new chart before its first run.
+2. With no active backup, follow the [platform upgrade procedure](../platform-chart.md).
+   Check that `platform/ghcr-pull` can pull the private backup package and
+   that the root-only files `POSTGRES_PASSWORD`, `MINIO_ROOT_USER` and
+   `MINIO_ROOT_PASSWORD` in `/root/home-platform-credentials` match the
+   current service credentials. Keep them synchronized during rotation.
+   On an existing configured gateway run
+   `sudo bash scripts/setup-home-platform.sh --platform-only` from the updated
+   checkout. For a fresh installation follow [normal setup](debian-bootstrap.md).
+   An enrolled disk can be disconnected during the upgrade. Setup checks
+   the live PodTemplate against the selected chart before replacing the
+   helper. Enrollment, keys, the Restic repository and prior snapshots survive.
+3. Check `sudo k3s kubectl -n platform get podtemplate home-platform-backup-export`.
+   Connect the drive or use Atlas **Run now**. Inspect the Job and the host
+   journal, then restore and compare the new recovery point in isolation.
+   On failure retain the disk and keys. Use the paired previous scripts and
+   chart for rollback. Never repeat disk enrollment to repair an upgrade.
+
+The export protocol is versioned. On compatible releases, changing the
+[image pin and policy](../platform-chart.md) in the chart updates subsequent
+runs without editing the host scripts. The host validates positive retention
+counts and checks the approved repository and digest format on every run.
+The chart defaults for an enrolled host are equivalent to this override.
+
+```yaml
+backup:
+  enabled: true
+  schedule: "30 0 * * *"
+  retention: { daily: 14, weekly: 8, monthly: 6 }
+```
 
 ## Run and monitor
 
@@ -64,6 +95,7 @@ The host serializes requests. Two closely timed triggers can run in succession.
 
 ```bash
 sudo k3s kubectl -n home-platform-backup get cronjob,jobs,pods
+sudo k3s kubectl -n platform get pods -l app.kubernetes.io/name=home-platform-backup-export
 sudo journalctl -u home-platform-backup-watch -u home-platform-backup-attach -n 50
 sudo systemctl status home-platform-backup-watch
 ```
@@ -88,21 +120,33 @@ or remove a repository lock while work is active.
 
 ## Capture and retention
 
-The host checks the enrolled device, LUKS UUID and repository ID. It captures
-PostgreSQL globals and custom dumps of all non-template databases using the
-server's own clients. It validates each dump with pg_restore and snapshots
-SQLite through the online backup API with an integrity check. K3s state
+The host checks the enrolled device, LUKS UUID and repository ID. It launches
+one temporary non-root Pod in `platform` from the protected export PodTemplate.
+Only administrator groups can manage the template or connect to the exporter.
+Keep these rights restricted. The host checks the Pod UID, image and security
+settings before sending the managed PostgreSQL and Silo administrator credentials
+on a private exec stream. This exporter is privileged with respect to both
+data services. Never enable debug logging of its stdin, stdout or environment.
+The Pod has a read-only root, no Kubernetes token or host mounts and egress
+rules for PostgreSQL and Silo only. Check effective network isolation on rollout.
+
+The exporter streams PostgreSQL globals and custom dumps of non-template
+databases. It validates each dump with pg_restore and sends a SHA-256 checksum.
+The host checks the stream and snapshots SQLite through the online backup API
+with an integrity check. K3s state
 includes Helm releases, application Secrets and identity configuration.
 Matching token and encryption files, host K3s settings, operator credentials
 and a release list accompany the snapshot.
 
-For current Silo objects the host uses its managed administrator credentials
-with list, HEAD and conditional GET operations on the cluster service. Credentials
-stay out of Jobs and Helm values. A temporary read-only FUSE view maps each
+For current Silo objects the exporter performs list, HEAD and conditional
+GET operations on the cluster service. The host requests bytes from the
+same stream as Restic reads them. A temporary read-only FUSE view maps each
 object to a stable opaque filename. The manifest preserves its bucket, key,
 length, ETag and selected HTTP metadata. Restic reuses unchanged data and
 compresses new chunks automatically. Only exports, scratch space and the
 repository consume backup disk space. Allow for database growth and pruning.
+The host requests deletion of the temporary Pod by UID before marking the
+snapshot complete. The next locked run cleans up abandoned exporter Pods.
 
 Scheduled capture leaves applications online. A change between the two S3
 inventories bracketing database capture fails the run. This check cannot
@@ -152,7 +196,10 @@ opaque filenames directly. Restore globals and the matching database dumps
 from `export/postgres` with the expected roles and ownership. For cluster
 recovery place the SQLite copy in a clean K3s datastore with its matching
 token and encryption configuration before starting the isolated server.
-Do not reuse stale WAL files. Follow the [drill](#rehearse-recovery) below
+Do not reuse stale WAL files. The restored cluster includes a temporary
+exporter Pod and the original request. Keep the host watcher disabled,
+suspend the restored schedule and remove stale export Pods and backup Jobs
+in isolation before enabling any integration. Follow the [drill](#rehearse-recovery) below
 before relying on the first backup and after changing tools.
 
 ## What to preserve together

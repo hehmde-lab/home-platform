@@ -42,7 +42,9 @@ Before approving a quota, compare total bucket limits with actual free space, da
 
 ### Removable backups
 
-On enrolled Debian hosts a systemd watcher handles the [backup CronJob](runbooks/backup-restore.md). A dedicated restricted namespace isolates Atlas's permission to request a run. Only the host can open the enrolled LUKS2 volume, read the K3s recovery material and run Restic. Schedule, manual and USB requests share one serialized execution path. No application mounts the disk. Keep an independent copy of the keys offline.
+Scheduled, Atlas and USB requests share the [backup CronJob](runbooks/backup-restore.md). A dedicated restricted namespace isolates Atlas's permission to request a run. The chart defines the UTC schedule, retention policy and pinned [exporter image](images.md).
+
+The Debian watcher serializes requests. With the enrolled disk unlocked it creates one temporary exporter Pod from the administrator-controlled template in `platform`. The exporter streams PostgreSQL dumps and Silo objects to the host through Kubernetes exec. It has no host mounts, API token or inbound service. Only the host takes the K3s snapshot, handles recovery files, operates the LUKS2 volume and writes Restic snapshots. Keep an independent copy of the keys offline.
 
 ## Planned
 

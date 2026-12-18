@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BASH = r"C:\Program Files\Git\bin\bash.exe" if os.name == "nt" else shutil.which("bash")
 SHA = "a" * 40
 ATLAS_IMAGE = "ghcr.io/hehmde-lab/home-platform/atlas@sha256:" + "b" * 64
+BACKUP_IMAGE = "ghcr.io/hehmde-lab/home-platform/backup@sha256:" + "c" * 64
 
 
 class SetupOciTests(unittest.TestCase):
@@ -35,6 +36,8 @@ class SetupOciTests(unittest.TestCase):
         case "$1 $2" in
           'version --short') echo v4.3.2 ;;
           'show values')
+            echo 'backup:'
+            echo "  image: $TEST_BACKUP_IMAGE"
             [[ ${TEST_NO_BACKUP:-} ]] || echo '  prepareGuard: false'
             echo '    registrationGuardUpgrade: false'
             [[ ${TEST_NO_MANAGED_ATLAS:-} ]] || echo '  useManagedImage: false'
@@ -69,6 +72,7 @@ class SetupOciTests(unittest.TestCase):
             elif [[ -f $AUTH_FILE.isolated ]]; then echo "$TEST_ISOLATED"
             else echo "$TEST_VALUES"; fi ;;
           'upgrade --install')
+            [[ -z ${TEST_UPGRADE_FAIL:-} ]] || exit 1
             if [[ $* == *'authorization.tailscale.isolationManaged=true'* ]]; then touch "$AUTH_FILE.isolated"; fi
             if [[ $* == *'authorization.enabled=true'* ]]; then touch "$AUTH_FILE.gateway"; fi
             touch "$AUTH_FILE.installed" "$AUTH_FILE.operator"; [[ ${TEST_BOOTSTRAP_MISSING:-} ]] || touch "$AUTH_FILE.recon" ;;
@@ -80,6 +84,7 @@ class SetupOciTests(unittest.TestCase):
         if env | grep -Eq 'fixture-registry-token|fixture-auth-token'; then exit 97; fi
         if [[ $* == 'get validatingadmissionpolicy platform-protect-application-registration '* ]]; then echo "${TEST_GUARD:-multi}"; fi
         if [[ $* == 'get validatingadmissionpolicybinding home-platform-backup '* && ${TEST_BACKUP_GUARD:-} ]]; then echo home-platform-backup; fi
+        if [[ $* == '-n platform get podtemplate home-platform-backup-export '* ]]; then echo "${TEST_INSTALLED_IMAGE:-$TEST_BACKUP_IMAGE}"; fi
         if [[ $* == '-n platform get configmaps -o name' ]]; then
           [[ -z ${TEST_CONFIGMAP_ERROR:-} ]] || exit 1
           echo "${TEST_CONFIGMAPS:-}"
@@ -123,6 +128,7 @@ class SetupOciTests(unittest.TestCase):
         self.stub(
             "python3",
             '''if [[ $1 == -c || $1 == *platform-release.py ]]; then exec "$REAL_PYTHON" "$@"; fi
+        if [[ $1 == *backup-volume.py ]]; then echo "backup-volume $2" >> "$TRACE"; exit 0; fi
         if [[ $1 == *tailscale-domain.py ]]; then [[ ${TEST_DOMAIN_FAIL:-} ]] && exit 1; echo tail123.ts.net; exit 0; fi
         if [[ $1 == *tailscale-approve-gateway.py ]]; then
           echo "gateway approval $2" >> "$TRACE"
@@ -237,6 +243,25 @@ class SetupOciTests(unittest.TestCase):
             trace.index("backup.enabled=true --set backup.prepareGuard=false"),
         )
         self.assertIn("get cronjob home-platform-backup", trace)
+        self.assertIn("--set-string backup.image=" + BACKUP_IMAGE, trace)
+        self.assertLess(
+            trace.index("get podtemplate"), trace.index("backup-volume install")
+        )
+
+    def test_incompatible_or_failed_upgrade_leaves_installed_backup_helper_intact(self):
+        (self.root / "drive.json").touch()
+        for settings in (
+            {"TEST_BACKUP_IMAGE": ""},
+            {"TEST_BACKUP_IMAGE": "ghcr.io/hehmde-lab/home-platform/backup:latest"},
+            {"TEST_ARCH": "x86_64"},
+            {"TEST_INSTALLED_IMAGE": ATLAS_IMAGE},
+            {"TEST_UPGRADE_FAIL": "1"},
+        ):
+            with self.subTest(settings=settings):
+                result, trace = self.existing_gateway(enabled=True, **settings)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertTrue(trace.startswith("init-server "))
+                self.assertNotIn("backup-volume install", trace)
 
     def test_enrolled_platform_only_rerun_preserves_existing_guard_and_gateway(self):
         (self.root / "drive.json").touch()
@@ -522,6 +547,7 @@ class SetupOciTests(unittest.TestCase):
         ):
             args = ("--platform-only",)
         env.setdefault("TEST_ATLAS_IMAGE", ATLAS_IMAGE)
+        env.setdefault("TEST_BACKUP_IMAGE", BACKUP_IMAGE)
         env.setdefault("TEST_OVERRIDES", "{}")
         env.setdefault("HOME_PLATFORM_GATEWAY_NAME", "platform")
         env.setdefault(

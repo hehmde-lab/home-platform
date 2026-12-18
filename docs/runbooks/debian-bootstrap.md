@@ -100,6 +100,9 @@ To add missing host packages such as `gh` on a managed server, run
 existing K3s installation and encryption before installing missing packages.
 It also checks storage, labels the node and ensures the pinned Helm version.
 This command does not upgrade the platform release or publish the gateway.
+On an enrolled backup host it checks configuration and preserves the installed
+helper. Managed setup updates the helper after verifying the export template
+and its pinned image. See [backup upgrades](backup-restore.md#install-or-upgrade-the-exporter).
 
 1. Setup selects the latest private chart from
    `oci://ghcr.io/hehmde-lab/home-platform/charts/home-platform`, prints its

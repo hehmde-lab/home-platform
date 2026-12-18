@@ -27,11 +27,11 @@ elif [[ -e /etc/home-platform/backup ]]; then
   backup=true
 fi
 if [[ $backup == true ]]; then
-  required_packages+=(cryptsetup e2fsprogs fuse3 libfuse2t64 python3-boto3 python3-fusepy restic smartmontools sqlite3 util-linux)
+  required_packages+=(cryptsetup e2fsprogs fuse3 libfuse2t64 python3-fusepy restic smartmontools sqlite3 util-linux)
 fi
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 if [[ $backup == true ]]; then
-  for script in backup-volume backup-watch backup-run; do
+  for script in backup-volume backup-watch backup-run backup_export; do
     [[ -s "$SCRIPT_DIR/$script.py" ]] || {
       echo "Missing $script.py. Copy the complete scripts directory." >&2
       exit 1
@@ -177,6 +177,12 @@ if [[ $backup == true ]]; then
     echo 'Restic 0.18.0 or later is required.' >&2
     exit 1
   }
-  python3 "$SCRIPT_DIR/backup-volume.py" install "$@"
+  # Only enrollment installs here. Keep the current runner until managed setup
+  # verifies that its replacement has a compatible live export template.
+  if (($#)); then
+    python3 "$SCRIPT_DIR/backup-volume.py" install "$@"
+  else
+    python3 "$SCRIPT_DIR/backup-volume.py" check
+  fi
 fi
 echo 'Server initialization complete.'

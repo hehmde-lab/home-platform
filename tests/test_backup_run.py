@@ -6,7 +6,8 @@ import io
 import json
 import os
 from contextlib import closing, contextmanager
-from datetime import datetime, timezone
+import sys
+from test_backup_export import worker, example_client, connection
 from pathlib import Path
 import shutil
 import sqlite3
@@ -20,32 +21,38 @@ spec = importlib.util.spec_from_file_location(
     "backup_run", Path(__file__).resolve().parents[1] / "scripts/backup-run.py"
 )
 engine = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(engine)
+with patch.object(sys, "path", [str(Path(spec.origin).parent), *sys.path]):
+    spec.loader.exec_module(engine)
+bridge = engine.backup_export
+RETENTION = {"daily": "11", "weekly": "9", "monthly": "7"}
 
 
-def example_client(data=b"data"):
-    client = Mock()
-    client.list_buckets.return_value = {"Buckets": [{"Name": "example"}]}
-    client.get_paginator.return_value.paginate.return_value = [
-        {
-            "Contents": [
-                {
-                    "Key": "../private",
-                    "ETag": '"123"',
-                    "Size": len(data),
-                    "LastModified": datetime(2026, 1, 1, tzinfo=timezone.utc),
-                }
-            ]
-        },
-        {},
-    ]
-    client.get_object.return_value = {"ETag": '"123"', "Body": io.BytesIO(data)}
-    client.head_object.return_value = {
-        "ETag": '"123"',
-        "ContentLength": len(data),
-        "ContentType": "image/png",
-    }
-    return client
+def fixture_stream(data=b"data"):
+    # Run the real exporter protocol using fixture services and opaque object keys.
+    client = example_client(data)
+    name = next(iter(worker.inventory(client)["objects"]))
+    request = (
+        connection()
+        + b"manifest\n"
+        + json.dumps([name, 0, len(data)]).encode()
+        + b"\ndone\n"
+    )
+    response = io.BytesIO()
+
+    def dump(out, env, name=None):
+        payload = b"PGDMP\x00\xff\r\n" if name else b"roles"
+        worker.send(out, {"bytes": len(payload)})
+        out.write(payload)
+        worker.send(out, {"sha256": hashlib.sha256(payload).hexdigest()})
+
+    with (
+        patch.object(worker, "silo", return_value=client),
+        patch.object(worker, "databases", return_value=["postgres"]),
+        patch.object(worker, "dump", side_effect=dump),
+    ):
+        worker.serve(io.BytesIO(request), response)
+    response.seek(0)
+    return bridge.Stream(io.BytesIO(), response)
 
 
 class RecoveryTests(unittest.TestCase):
@@ -53,32 +60,62 @@ class RecoveryTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        if not hasattr(bridge.signal, "SIGALRM"):
+            self.enterContext(patch.object(bridge, "signal"))
 
-    def test_conditional_reads_and_untrusted_key_never_used_as_path(self):
-        client = example_client()
-        objects = engine.inventory(client)["objects"]
+    def test_exporter_stream_roundtrip(self):
+        client = fixture_stream()
+        db = client.databases(self.root / "postgres")
+        self.assertEqual(
+            (self.root / "postgres/postgres.dump").read_bytes(), b"PGDMP\x00\xff\r\n"
+        )
+        self.assertEqual((self.root / "postgres/globals.sql").read_bytes(), b"roles")
+        objects = client.manifest(db)["objects"]
         name = next(iter(objects))
-        self.assertRegex(name, "^[0-9a-f]{64}$")
         view = engine.ObjectView(client, objects)
         self.assertEqual(view.getattr("/" + name)["st_size"], 4)
         self.assertEqual(view.read("/" + name, 2, 0, 0), b"da")
         self.assertEqual(view.read("/" + name, 256, 2, 0), b"ta")
         self.assertEqual(view.read("/" + name, 1, 4, 0), b"")
-        client.get_object.assert_called_once_with(
-            Bucket="example", Key="../private", IfMatch='"123"', Range="bytes=0-3"
-        )
+        self.assertEqual(client.writer.getvalue().count(name.encode()), 1)
         with self.assertRaises(FileNotFoundError):
             view.getattr("/../private")
 
-    def test_truncated_or_replaced_media_fails(self):
-        for content, tag in [(b"dat", '"123"'), (b"data", '"456"')]:
-            client = example_client()
-            client.get_object.return_value = {"ETag": tag, "Body": io.BytesIO(content)}
-            objects = engine.inventory(client)["objects"]
-            with self.assertRaises(OSError):
-                engine.ObjectView(client, objects).read(
-                    "/" + next(iter(objects)), 4, 0, 0
+    def test_reject_invalid_database_or_incomplete_stream(self):
+        bad = io.BytesIO(b'{"protocol":1,"databases":["postgres","../file"]}\n')
+        with self.assertRaises(ValueError):
+            bridge.Stream(io.BytesIO(), bad).databases(self.root / "postgres")
+        self.assertFalse((self.root / "postgres").exists())
+        for index, data in enumerate(
+            [
+                b'{"bytes":4}\nabc',
+                b'{"bytes":1}\nx{"sha256":"wrong"}\n',
+                b'{"bytes":-1}\n',
+            ]
+        ):
+            with self.assertRaises(ValueError):
+                bridge.Stream(io.BytesIO(), io.BytesIO(data)).dump(
+                    self.root / str(index)
                 )
+
+    def test_unsafe_object_name_rejected(self):
+        invalid = {
+            "objects": {
+                "../file": {
+                    "key": "a",
+                    "bucket": "b",
+                    "etag": "x",
+                    "size": 0,
+                    "modified": "now",
+                }
+            },
+            "databases": ["postgres"],
+        }
+        stream = bridge.Stream(
+            io.BytesIO(), io.BytesIO(json.dumps(invalid).encode() + b"\n")
+        )
+        with self.assertRaises(ValueError):
+            stream.manifest(["postgres"])
 
     def test_sqlite_wal_recovered(self):
         db = self.root / "source.db"
@@ -93,47 +130,16 @@ class RecoveryTests(unittest.TestCase):
                 restored.execute("SELECT id FROM example").fetchone(), (23,)
             )
 
-    def test_database_dumps_binary_and_validate(self):
-        data = b"PGDMP\x00\xff\r\n"
-
-        def fake(*args, **kwargs):
-            if "psql" in args:
-                return b'["postgres","example"]'
-            if "pg_restore" in args:
-                self.assertEqual(kwargs["stdin"].read(), data)
-            else:
-                kwargs["stdout"].write(data)
-
-        with patch.object(engine, "run", side_effect=fake) as cmd:
-            engine.export_databases(self.root / "postgres")
-            self.assertEqual((self.root / "postgres/example.dump").read_bytes(), data)
-            self.assertEqual(
-                sum("pg_restore" in call.args for call in cmd.call_args_list), 2
-            )
-            self.assertTrue(
-                any("--globals-only" in call.args for call in cmd.call_args_list)
-            )
-
-    def test_reject_unsafe_or_connection_string_database(self):
-        with patch.object(engine, "run", return_value=b'["postgres","host=invalid"]'):
-            with self.assertRaises(ValueError):
-                engine.export_databases(self.root / "postgres")
-
-    def test_changing_inventory_aborts_before_archive(self):
-        client = example_client()
-        client.list_buckets.side_effect = [
-            {"Buckets": [{"Name": "example"}]},
-            {"Buckets": []},
-        ]
+    def test_bad_manifest_never_archived(self):
+        stream = Mock()
+        stream.manifest.side_effect = ValueError("bad manifest")
         with (
-            patch.object(engine, "silo", return_value=client),
-            patch.object(engine, "export_databases", return_value=["postgres"]),
             patch.object(engine, "export_platform"),
             patch.object(engine, "archive") as backup,
+            self.assertRaises(ValueError),
         ):
-            with self.assertRaisesRegex(ValueError, "Silo changed"):
-                engine.capture(self.root)
-            backup.assert_not_called()
+            engine.capture(self.root, stream)
+        backup.assert_not_called()
 
     def test_stable_but_missing_sources_require_review(self):
         prior = {
@@ -179,7 +185,7 @@ class RecoveryTests(unittest.TestCase):
     def test_rotating_checks_precede_retention(self):
         with patch.object(engine, "run") as cmd:
             for day in (10, 10, 16, 18, 27, 35, 55):
-                engine.maintain(self.root, day)
+                engine.maintain(self.root, day, RETENTION)
             calls = cmd.call_args_list
             self.assertEqual(
                 [c.args[2] for c in calls[::2]],
@@ -187,10 +193,14 @@ class RecoveryTests(unittest.TestCase):
             )
             self.assertIn(engine.COMPLETE, calls[1].args)
             self.assertIn("--prune", calls[1].args)
+            for period, count in RETENTION.items():
+                self.assertEqual(
+                    calls[1].args[calls[1].args.index("--keep-" + period) + 1], count
+                )
             cmd.reset_mock()
             cmd.side_effect = RuntimeError()
             with self.assertRaises(RuntimeError):
-                engine.maintain(self.root, 65)
+                engine.maintain(self.root, 65, RETENTION)
             cmd.assert_called_once()
 
     def test_missing_mount_never_writes(self):
@@ -220,26 +230,24 @@ class RecoveryTests(unittest.TestCase):
             },
         ):
             engine.run("restic", "init", "--repository-version", "2")
-            client = example_client(data)
 
             @contextmanager
-            def fixture_mount(path, objects):
+            def fixture_mount(path, objects, stream):
                 path.mkdir()
                 for name in objects:
                     file = path / name
-                    file.write_bytes(data)
+                    file.write_bytes(stream.read(name, 0, len(data)))
                     os.utime(file, (1000000, 1000000))
                 yield
 
             with (
-                patch.object(engine, "silo", return_value=client),
                 patch.object(engine, "object_mount", fixture_mount),
-                patch.object(engine, "export_databases", return_value=["postgres"]),
                 patch.object(engine, "export_platform"),
             ):
                 for name in ("first", "next"):
                     (self.root / name).mkdir()
-                    engine.capture(self.root / name)
+                    snap = engine.capture(self.root / name, fixture_stream(data))
+                    engine.run("restic", "tag", "--set", engine.COMPLETE, snap)
             points = json.loads(
                 engine.run("restic", "snapshots", "--json", "--tag", engine.COMPLETE)
             )
@@ -260,7 +268,7 @@ class RecoveryTests(unittest.TestCase):
                 self.assertEqual(
                     hashlib.sha256((export / file).read_bytes()).hexdigest(), digest
                 )
-            engine.maintain(self.root, 10)
+            engine.maintain(self.root, 10, RETENTION)
             password.write_text("wrong\n")
             with self.assertRaises(subprocess.CalledProcessError):
                 engine.run("restic", "snapshots")

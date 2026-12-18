@@ -3,7 +3,7 @@
 
 import errno
 import hashlib
-import ipaddress
+import backup_export
 import json
 import os
 from contextlib import closing, contextmanager
@@ -22,8 +22,6 @@ import time
 VOLUME = Path("/srv/home-platform-backup")
 CREDENTIALS = Path("/root/home-platform-credentials")
 SERVER = Path("/var/lib/rancher/k3s/server")
-KUBE = ["kubectl", "-n", "platform"]
-POSTGRES = [*KUBE, "exec", "deploy/postgres", "--"]
 COMPLETE = "platform-complete"
 PENDING = "platform-pending"
 
@@ -34,60 +32,6 @@ def run(*args, timeout=300, **kwargs):
     return subprocess.run(
         args, check=True, timeout=timeout, stderr=subprocess.DEVNULL, **kwargs
     ).stdout
-
-
-def silo():
-    import boto3
-    from botocore.config import Config
-
-    address = ipaddress.ip_address(
-        run(
-            *KUBE, "get", "service", "silo", "-o", "jsonpath={.spec.clusterIP}"
-        ).decode()
-    )
-    host = f"[{address}]" if address.version == 6 else str(address)
-    return boto3.client(
-        "s3",
-        endpoint_url=f"http://{host}:9000",
-        aws_access_key_id=(CREDENTIALS / "MINIO_ROOT_USER").read_text().rstrip("\n"),
-        aws_secret_access_key=(CREDENTIALS / "MINIO_ROOT_PASSWORD")
-        .read_text()
-        .rstrip("\n"),
-        region_name="us-east-1",
-        config=Config(
-            s3={"addressing_style": "path"},
-            signature_version="s3v4",
-            proxies={},
-            connect_timeout=5,
-            read_timeout=60,
-            retries={"max_attempts": 3},
-        ),
-    )
-
-
-def inventory(client):
-    buckets = sorted(item["Name"] for item in client.list_buckets()["Buckets"])
-    objects = {}
-    pages = client.get_paginator("list_objects_v2")
-    for bucket in buckets:
-        for page in pages.paginate(Bucket=bucket):
-            for obj in page.get("Contents", []):
-                record = dict(
-                    bucket=bucket,
-                    key=obj["Key"],
-                    etag=obj["ETag"],
-                    size=obj["Size"],
-                    modified=obj["LastModified"].isoformat(),
-                )
-                # Never use an S3 key as a local path. A changed ETag gets a
-                # different path even for overwrites within the same second.
-                name = hashlib.sha256(
-                    json.dumps(record, sort_keys=True).encode()
-                ).hexdigest()
-                if name in objects:
-                    raise ValueError("duplicate object")
-                objects[name] = record
-    return {"buckets": buckets, "objects": objects}
 
 
 class ObjectView:
@@ -123,23 +67,16 @@ class ObjectView:
         previous, start, data = self.block
         if previous != path or offset < start or offset + size > start + len(data):
             end = min(obj["size"], offset + max(size, 4 * 1024 * 1024))
-            response = self.client.get_object(
-                Bucket=obj["bucket"],
-                Key=obj["key"],
-                IfMatch=obj["etag"],
-                Range=f"bytes={offset}-{end - 1}",
-            )
-            with closing(response["Body"]) as body:
-                data = body.read()
-            if len(data) != end - offset or response["ETag"] != obj["etag"]:
-                raise OSError(errno.EIO, "object changed")
+            data = self.client.read(path[1:], offset, end - offset)
+            if len(data) != end - offset:
+                raise OSError(errno.EIO, "short object stream")
             start = offset
             self.block = (path, start, data)
         return data[offset - start : offset - start + size]
 
 
 @contextmanager
-def object_mount(path, objects):
+def object_mount(path, objects, stream):
     from fusepy import FUSE, Operations
 
     class ReadOnlyView(ObjectView, Operations):
@@ -153,7 +90,7 @@ def object_mount(path, objects):
             with open(os.devnull, "w") as sink:
                 os.dup2(sink.fileno(), 2)
             FUSE(
-                ReadOnlyView(silo(), objects),
+                ReadOnlyView(stream, objects),
                 str(path),
                 foreground=True,
                 nothreads=True,
@@ -182,59 +119,6 @@ def object_mount(path, objects):
             except ProcessLookupError:
                 pass
             os.waitpid(pid, 0)
-
-
-def export_databases(directory):
-    directory.mkdir()
-    names = json.loads(
-        run(
-            *POSTGRES,
-            "psql",
-            "-XAt",
-            "-U",
-            "postgres",
-            "-d",
-            "postgres",
-            "-v",
-            "ON_ERROR_STOP=1",
-            "-c",
-            "SELECT json_agg(datname ORDER BY datname) FROM pg_database WHERE NOT datistemplate",
-        )
-    )
-    if "postgres" not in names:
-        raise ValueError("incomplete database inventory")
-    with (directory / "globals.sql").open("wb") as out:
-        run(*POSTGRES, "pg_dumpall", "-U", "postgres", "--globals-only", stdout=out)
-    for name in names:
-        if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_-]*", name):
-            raise ValueError("unsupported database name")
-        with (directory / f"{name}.dump").open("w+b") as dump:
-            run(
-                *POSTGRES,
-                "pg_dump",
-                "-U",
-                "postgres",
-                "-Fc",
-                "-Z0",
-                "-d",
-                name,
-                stdout=dump,
-                timeout=3600,
-            )
-            dump.seek(0)
-            # Consume all input including the data blocks, not just the TOC.
-            run(
-                *KUBE,
-                "exec",
-                "-i",
-                "deploy/postgres",
-                "--",
-                "pg_restore",
-                "--file=/dev/null",
-                stdin=dump,
-                timeout=3600,
-            )
-    return names
 
 
 def sqlite_copy(source, destination):
@@ -301,10 +185,10 @@ def archive(directory, objects):
             files[entry["name"]] = entry.get("size", 0)
     if files != {name: obj["size"] for name, obj in objects.items()}:
         raise ValueError("incomplete repository snapshot")
-    run("restic", "tag", "--set", COMPLETE, snapshot)
+    return snapshot
 
 
-def maintain(volume, today):
+def maintain(volume, today, retention):
     marker = volume / ".last-check"
     last, part = map(int, marker.read_text().split()) if marker.exists() else (0, 0)
     if today - last < 7:
@@ -319,11 +203,11 @@ def maintain(volume, today):
         "--group-by",
         "host",
         "--keep-daily",
-        "14",
+        retention["daily"],
         "--keep-weekly",
-        "8",
+        retention["weekly"],
         "--keep-monthly",
-        "6",
+        retention["monthly"],
         "--keep-tag",
         "reviewed-removal",
         "--prune",
@@ -360,37 +244,15 @@ def validate_sources(point):
         raise ValueError("inventory loss")
 
 
-def capture(directory):
+def capture(directory, stream):
     export = directory / "export"
     export.mkdir()
-    client = silo()
-    print("Inventorying Silo and exporting PostgreSQL", flush=True)
-    point = inventory(client)
-    point["utc"] = datetime.now(timezone.utc).isoformat()
-    point["databases"] = export_databases(export / "postgres")
+    print("Receiving validated application dumps", flush=True)
+    databases = stream.databases(export / "postgres")
     print("Capturing SQLite, credentials and platform configuration", flush=True)
     export_platform(export)
-    if inventory(client) != {k: point[k] for k in ("buckets", "objects")}:
-        raise ValueError("Silo changed during database capture")
+    point = stream.manifest(databases)
     validate_sources(point)
-    for item in point["objects"].values():
-        headers = client.head_object(
-            Bucket=item["bucket"], Key=item["key"], IfMatch=item["etag"]
-        )
-        if headers["ETag"] != item["etag"] or headers["ContentLength"] != item["size"]:
-            raise ValueError("object changed after inventory")
-        item["headers"] = {
-            key: headers[key]
-            for key in (
-                "ContentType",
-                "ContentEncoding",
-                "ContentDisposition",
-                "CacheControl",
-                "ContentLanguage",
-                "Metadata",
-            )
-            if key in headers
-        }
     (export / "manifest.json").write_text(json.dumps(point, sort_keys=True))
     with (export / "SHA256SUMS").open("w") as hashes:
         for path in sorted(export.rglob("*")):
@@ -399,12 +261,12 @@ def capture(directory):
                 and not path.is_symlink()
                 and path.is_file()
             ):
-                with path.open("rb") as stream:
-                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                with path.open("rb") as source:
+                    digest = hashlib.file_digest(source, "sha256").hexdigest()
                 hashes.write(f"{digest}  {path.relative_to(export)}\n")
     print("Saving compressed encrypted snapshot", flush=True)
-    with object_mount(directory / "objects", point["objects"]):
-        archive(directory, point["objects"])
+    with object_mount(directory / "objects", point["objects"], stream):
+        return archive(directory, point["objects"])
 
 
 def main():
@@ -416,9 +278,14 @@ def main():
     # Restrict all staging and restic scratch files to the encrypted filesystem.
     os.environ.update(TMPDIR=str(VOLUME), RESTIC_CACHE_DIR=str(VOLUME / ".cache"))
     run("restic", "cat", "config")
+    print("Checking the chart's exporter template and retention", flush=True)
+    request, retention = backup_export.settings()
     with tempfile.TemporaryDirectory(dir=VOLUME, prefix=".capture-") as temp:
-        capture(Path(temp))
-    maintain(VOLUME, datetime.now(timezone.utc).date().toordinal())
+        with backup_export.worker(request) as stream:
+            snapshot = capture(Path(temp), stream)
+    # A failed exec, torn-down stream or failed Pod cleanup cannot promote a point.
+    run("restic", "tag", "--set", COMPLETE, snapshot)
+    maintain(VOLUME, datetime.now(timezone.utc).date().toordinal(), retention)
     print("Backup complete", flush=True)
 
 

@@ -43,7 +43,7 @@ class GuardApi(FakeApi):
 class BackupChart(unittest.TestCase):
     chart = CHART
 
-    def render(self, *settings, valid=True):
+    def render(self, *settings, valid=True, all_resources=False):
         result = subprocess.run(
             [
                 "helm",
@@ -66,11 +66,10 @@ class BackupChart(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             return result.stderr
         self.assertEqual(result.returncode, 0, result.stderr)
-        return {
-            obj["kind"]: obj
-            for obj in yaml.safe_load_all(result.stdout)
-            if obj and obj["metadata"]["name"] == NAME
-        }
+        docs = [obj for obj in yaml.safe_load_all(result.stdout) if obj]
+        if all_resources:
+            return {(obj["kind"], obj["metadata"]["name"]): obj for obj in docs}
+        return {obj["kind"]: obj for obj in docs if obj["metadata"]["name"] == NAME}
 
     def test_schedule_is_opt_in_and_runs_without_host_or_network_access(self):
         self.assertFalse(self.render("--set", "backup.enabled=false"))
@@ -100,6 +99,118 @@ class BackupChart(unittest.TestCase):
         self.assertTrue(pod["securityContext"]["runAsNonRoot"])
         self.assertEqual(set(pod["volumes"][0]), {"name", "downwardAPI"})
         self.assertIn(watch.RESULT, str(pod["volumes"]))
+
+    def test_exporter_has_no_credentials_or_standing_workload(self):
+        name = NAME + "-export"
+        disabled = self.render("--set", "backup.enabled=false", all_resources=True)
+        self.assertNotIn(name, str(disabled))
+        docs = self.render(all_resources=True)
+        self.assertEqual(
+            {kind for kind, n in docs if n == name}, {"PodTemplate", "NetworkPolicy"}
+        )
+        template = docs["PodTemplate", name]
+        guard = "platform-protect-backup-export"
+        policy = docs[POLICY, guard]["spec"]
+        self.assertEqual(policy["failurePolicy"], "Fail")
+        self.assertIn("system:masters", policy["validations"][0]["expression"])
+        self.assertIn(name, policy["matchConditions"][0]["expression"])
+        self.assertIn(
+            "podtemplates", policy["matchConstraints"]["resourceRules"][0]["resources"]
+        )
+        self.assertIn(
+            "pods/exec", policy["matchConstraints"]["resourceRules"][1]["resources"]
+        )
+        self.assertEqual(
+            docs[POLICY + "Binding", guard]["spec"],
+            {"policyName": guard, "validationActions": ["Deny"]},
+        )
+        self.assertEqual(template["metadata"]["namespace"], "platform")
+        self.assertEqual(
+            template["template"]["metadata"]["annotations"],
+            {
+                "home-platform.hehmde.dev/keep-daily": "14",
+                "home-platform.hehmde.dev/keep-weekly": "8",
+                "home-platform.hehmde.dev/keep-monthly": "6",
+            },
+        )
+        spec = template["template"]["spec"]
+        self.assertFalse(spec["automountServiceAccountToken"])
+        self.assertFalse(spec["enableServiceLinks"])
+        self.assertNotIn("volumes", spec)
+        self.assertEqual(spec["imagePullSecrets"], [{"name": "ghcr-pull"}])
+        self.assertEqual(spec["activeDeadlineSeconds"], 86400)
+        self.assertEqual(spec["restartPolicy"], "Never")
+        self.assertEqual(spec["securityContext"]["runAsUser"], 65532)
+        self.assertEqual(spec["securityContext"]["runAsGroup"], 65532)
+        (container,) = spec["containers"]
+        self.assertEqual(container["name"], "export")
+        self.assertEqual(container["command"], ["sleep", "infinity"])
+        self.assertRegex(
+            container["image"],
+            r"^ghcr\.io/hehmde-lab/home-platform/backup@sha256:[0-9a-f]{64}$",
+        )
+        self.assertFalse(container["image"].endswith("0" * 64))
+        self.assertFalse({"volumeMounts", "env", "envFrom"} & container.keys())
+        self.assertEqual(
+            container["securityContext"],
+            {
+                "allowPrivilegeEscalation": False,
+                "readOnlyRootFilesystem": True,
+                "capabilities": {"drop": ["ALL"]},
+            },
+        )
+        selector = {"matchLabels": {"app.kubernetes.io/name": name}}
+        self.assertEqual(
+            template["template"]["metadata"]["labels"], selector["matchLabels"]
+        )
+        policy = docs["NetworkPolicy", name]
+        self.assertEqual(policy["metadata"]["namespace"], "platform")
+        egress = []
+        for svc, port in (("postgres", 5432), ("silo", 9000)):
+            target = {"matchLabels": {"app.kubernetes.io/name": svc}}
+            ports = [{"protocol": "TCP", "port": port}]
+            egress.append({"to": [{"podSelector": target}], "ports": ports})
+            ingress = docs["NetworkPolicy", svc + "-clients"]["spec"]
+            self.assertEqual(ingress["podSelector"], target)
+            self.assertIn({"podSelector": selector}, ingress["ingress"][0]["from"])
+            self.assertEqual(ingress["ingress"][0]["ports"], ports)
+        self.assertEqual(
+            policy["spec"],
+            {
+                "podSelector": selector,
+                "policyTypes": ["Ingress", "Egress"],
+                "egress": egress,
+            },
+        )
+
+    def test_backup_settings_and_invalid_inputs(self):
+        docs = self.render(
+            "--set",
+            "backup.schedule=10 2 * * *,backup.retention.weekly=12",
+            all_resources=True,
+        )
+        self.assertEqual(docs["CronJob", NAME]["spec"]["schedule"], "10 2 * * *")
+        attrs = docs["PodTemplate", NAME + "-export"]["template"]["metadata"][
+            "annotations"
+        ]
+        self.assertEqual(attrs["home-platform.hehmde.dev/keep-weekly"], "12")
+        for option in (
+            "backup.image=ghcr.io/hehmde-lab/home-platform/backup:latest",
+            "backup.image=ghcr.io/hehmde-lab/home-platform/atlas@sha256:" + "b" * 64,
+            "backup.schedule=TZ=UTC 10 2 * * *",
+            "backup.retention.daily=0",
+            "backup.retention.monthly=3651",
+            "backup.retention.weekly=-1",
+            "backup.retention.daily=2.5",
+            "silo.enabled=false",
+            "postgres.enabled=false",
+            "silo.service.s3Port=9010",
+            "postgres.name=other",
+            "networkPolicy.enabled=false",
+            "networkPolicy.defaultDenyIngress=false",
+        ):
+            with self.subTest(option=option):
+                self.render("--set", option, valid=False)
 
     def test_only_installed_unmodified_guard_enables_atlas(self):
         settings = [

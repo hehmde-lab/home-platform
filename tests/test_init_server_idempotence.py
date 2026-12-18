@@ -228,7 +228,7 @@ class InitServerTests(unittest.TestCase):
         self.assertFalse((self.root / "trace").exists())
 
     def test_backup_enrollment_requires_opt_in_and_never_repeats_on_update(self):
-        for name in ("backup-volume", "backup-run", "backup-watch"):
+        for name in ("backup-volume", "backup-run", "backup-watch", "backup_export"):
             (self.root / "scripts" / f"{name}.py").write_text("# stub")
         self.stub("dpkg", "exit 0")
         self.stub("python3", 'shift; echo "backup $*" >> "$TRACE"')
@@ -252,9 +252,7 @@ class InitServerTests(unittest.TestCase):
             for line in (self.root / "trace").read_text().splitlines()
             if line.startswith("backup ")
         ]
-        self.assertEqual(
-            commands, ["backup install " + " ".join(args), "backup install"]
-        )
+        self.assertEqual(commands, ["backup install " + " ".join(args), "backup check"])
 
 
 if __name__ == "__main__":

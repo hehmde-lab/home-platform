@@ -177,6 +177,7 @@ def install(args):
         "home-platform-backup-attach.service",
     ]
     files = {name: (source / (name + ".py")).read_text() for name in scripts}
+    files["backup_export.py"] = (source / "backup_export.py").read_text()
     units = {name: (source / name).read_text() for name in services}
     if args:
         if (
@@ -288,6 +289,8 @@ def main(args):
             install(args[1:])
             return 0
         device, uuid, repository = configuration()
+        if args == ["check"]:
+            return 0
         if not device.exists():
             return UNPLUGGED
         if output("cryptsetup", "luksUUID", device) != uuid:

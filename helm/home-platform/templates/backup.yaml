@@ -3,6 +3,9 @@
 {{- end }}
 {{- if .Values.backup.enabled }}
 {{- if ne .Release.Namespace "platform" }}{{ fail "backup requires a platform release in platform" }}{{ end }}
+{{- if not (and (kindIs "string" .Values.backup.schedule) (regexMatch "^[a-zA-Z0-9*/,-]+( +[a-zA-Z0-9*/,-]+){4}$" .Values.backup.schedule)) }}
+{{- fail "backup.schedule requires a five-field UTC cron expression" }}
+{{- end }}
 {{- $name := "home-platform-backup" }}
 {{- $atlas := .Values.atlas }}
 {{- $discover := or (and (eq (toJson $atlas.namespaces) `"auto"`) $atlas.discoverAllByDefault)
@@ -31,7 +34,7 @@ metadata:
   annotations: { home-platform.hehmde.dev/manual-run: "true" }
   {{- end }}
 spec:
-  schedule: "30 0 * * *"
+  schedule: {{ .Values.backup.schedule | quote }}
   timeZone: Etc/UTC
   concurrencyPolicy: Forbid
   startingDeadlineSeconds: 3600

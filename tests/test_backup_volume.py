@@ -169,6 +169,7 @@ class BackupVolume(unittest.TestCase):
         writes = self.enterContext(patch.object(Path, "write_text", autospec=True))
         host.install([])
         files = {item.args[0].name: item.args[1] for item in writes.call_args_list}
+        self.assertIn("backup_export.py", files)
         rule = files["99-home-platform-backup.rules"]
         for part in (
             'ACTION=="add|change"',

@@ -21,6 +21,9 @@ platform:
   imagePullSecrets: []
 backup:
   enabled: false
+  schedule: "30 0 * * *" # UTC
+  retention: { daily: 14, weekly: 8, monthly: 6 }
+  image: ghcr.io/hehmde-lab/home-platform/backup@sha256:7575a5047ae02080dba6c826f067467b18211e8e7832a5e09e06e86ed978c029
   # First install the admission guard without granting Job creation.
   prepareGuard: false
 storage:

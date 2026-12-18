@@ -1,0 +1,104 @@
+{{- if .Values.backup.enabled }}
+{{- $backup := .Values.backup }}
+{{- $postgres := .Values.postgres }}
+{{- $silo := .Values.silo }}
+{{- range $enabled := list $postgres.enabled $silo.enabled .Values.networkPolicy.enabled .Values.networkPolicy.defaultDenyIngress }}
+{{- if not (kindIs "bool" $enabled) }}{{ fail "backup requires boolean service and NetworkPolicy flags" }}{{ end }}
+{{- end }}
+{{- if not (and (eq .Values.platform.namespace.name "platform")
+    $postgres.enabled (eq $postgres.name "postgres") (eq (toString $postgres.service.port) "5432")
+    $silo.enabled (eq $silo.name "silo") (eq (toString $silo.service.s3Port) "9000")
+    .Values.networkPolicy.enabled .Values.networkPolicy.defaultDenyIngress) }}
+{{- fail "backup requires postgres:5432, silo:9000 and default-deny NetworkPolicies in platform" }}
+{{- end }}
+{{- if not (and (kindIs "string" $backup.image) (regexMatch "^ghcr[.]io/hehmde-lab/home-platform/backup@sha256:[0-9a-f]{64}$" $backup.image)) }}
+{{- fail "backup.image must pin the published Home Platform backup image by digest" }}
+{{- end }}
+{{- if not (kindIs "map" $backup.retention) }}{{ fail "backup.retention must be a map" }}{{ end }}
+{{- if ne (len $backup.retention) 3 }}{{ fail "backup.retention requires daily, weekly and monthly counts" }}{{ end }}
+{{- if ne (index .Values.storage.nodeSelector "home-platform/storage" | default "") "true" }}
+{{- fail "backup requires the home-platform/storage node selector" }}
+{{- end }}
+apiVersion: v1
+kind: PodTemplate
+metadata:
+  name: home-platform-backup-export
+  namespace: platform
+template:
+  metadata:
+    labels: { app.kubernetes.io/name: home-platform-backup-export }
+    annotations:
+      {{- range $period := list "daily" "weekly" "monthly" }}
+      {{- $count := index $backup.retention $period }}
+      {{- if not (and (regexMatch "^[1-9][0-9]{0,3}$" (toJson $count)) (le (int $count) 3650)) }}
+      {{- fail (printf "backup.retention.%s must be an integer from 1 to 3650" $period) }}
+      {{- end }}
+      home-platform.hehmde.dev/keep-{{ $period }}: {{ $count | quote }}
+      {{- end }}
+  spec:
+    restartPolicy: Never
+    activeDeadlineSeconds: 86400
+    automountServiceAccountToken: false
+    enableServiceLinks: false
+    nodeSelector: {{ .Values.storage.nodeSelector | toJson }}
+    imagePullSecrets: [{ name: ghcr-pull }]
+    securityContext:
+      runAsNonRoot: true
+      runAsUser: 65532
+      runAsGroup: 65532
+      seccompProfile: { type: RuntimeDefault }
+    containers:
+      - name: export
+        image: {{ $backup.image | quote }}
+        imagePullPolicy: IfNotPresent
+        command: ["sleep", "infinity"]
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities: { drop: [ALL] }
+          readOnlyRootFilesystem: true
+        resources:
+          requests: { cpu: 50m, memory: 128Mi }
+          limits: { cpu: "1", memory: 512Mi }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: home-platform-backup-export, namespace: platform }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: home-platform-backup-export } }
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - podSelector: { matchLabels: { app.kubernetes.io/name: postgres } }
+      ports: [{ protocol: TCP, port: 5432 }]
+    - to:
+        - podSelector: { matchLabels: { app.kubernetes.io/name: silo } }
+      ports: [{ protocol: TCP, port: 9000 }]
+---
+# Protect the export definition and temporary Pods even before gateway activation.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: { name: platform-protect-backup-export }
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - { apiGroups: [""], apiVersions: [v1], operations: [CREATE, UPDATE, DELETE], resources: [podtemplates, pods, pods/ephemeralcontainers] }
+      - { apiGroups: [""], apiVersions: [v1], operations: [CONNECT], resources: [pods/exec, pods/attach, pods/portforward, pods/proxy] }
+  matchConditions:
+    - name: reserved-exporter
+      expression: >-
+        request.namespace == 'platform' &&
+        (request.resource.resource == 'podtemplates' ?
+          request.name == 'home-platform-backup-export' :
+          request.name.startsWith('home-platform-backup-export-'))
+  validations:
+    - expression: {{ printf "request.userInfo.groups.exists(g, g in %s)" (toJson .Values.authorization.gatewayAdminGroups) | quote }}
+      message: Only platform administrators may manage or connect to the backup exporter
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: { name: platform-protect-backup-export }
+spec:
+  policyName: platform-protect-backup-export
+  validationActions: [Deny]
+{{- end }}

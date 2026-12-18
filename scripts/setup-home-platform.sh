@@ -79,6 +79,8 @@ initialize_host() {
   [[ -r "$SCRIPT_DIR/init-server.sh" ]] || fail 'Server initialization script missing.'
   [[ -r "$SCRIPT_DIR/platform-release.py" ]] || fail 'Platform release helper missing.'
   bash "$SCRIPT_DIR/init-server.sh"
+  backup_enabled=false
+  if [[ -f /etc/home-platform/backup/drive.json ]]; then backup_enabled=true; fi
   export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
   export HELM_REGISTRY_CONFIG=/root/.config/helm/registry/config.json
   [[ -r $KUBECONFIG ]] || fail 'K3s kubeconfig missing; initialize the server first.'
@@ -108,11 +110,13 @@ resolve_platform_chart() {
   echo "Using platform chart version $chart_version from commit $chart_source."
 
   chart_values=$(helm show values "$PLATFORM_CHART" --version "$chart_version")
-  backup_enabled=false
-  if [[ -f /etc/home-platform/backup/drive.json ]]; then
+  if $backup_enabled; then
+    [[ $architecture == aarch64 ]] || fail 'The managed backup export image requires ARM64.'
     grep -Eq '^  prepareGuard: false[[:space:]]*$' <<<"$chart_values" ||
       fail 'Published chart lacks backup support. Check chart publication before setup.'
-    backup_enabled=true
+    backup_image=$(awk '/^backup:/ {in_backup=1; next} /^[^ ]/ {in_backup=0} in_backup && /^  image:/ {print $2}' <<<"$chart_values")
+    [[ $backup_image =~ ^ghcr[.]io/hehmde-lab/home-platform/backup@sha256:[a-f0-9]{64}$ ]] ||
+      fail 'Published chart lacks a pinned backup exporter. Keep the installed host helper until a compatible chart is published.'
   fi
   if ! grep -Eq '^[[:space:]]+sharedGatewayProvider: false[[:space:]]*$' <<<"$chart_values"; then
     fail 'Cannot verify shared gateway provider support in the published platform chart.'
@@ -323,7 +327,7 @@ apply_stage() {
     if [[ $default_manual_runs == true ]]; then args+=(--set atlas.manualRunsEnabled=true); fi
   fi
   if $backup_enabled; then
-    args+=(--set backup.enabled=true)
+    args+=(--set-string "backup.image=$backup_image" --set backup.enabled=true)
     local guard
     guard=$(kubectl get validatingadmissionpolicybinding home-platform-backup --ignore-not-found -o name)
     if [[ -z $guard ]]; then
@@ -398,7 +402,11 @@ main() {
   echo 'Platform and Tailscale operator deployments rolled out; verify the operator node in the Tailscale console.'
   if $backup_enabled; then
     kubectl -n home-platform-backup get cronjob home-platform-backup -o name
-    echo 'Backup scheduled for 00:30 UTC. Verify a recovery point and keep /etc/home-platform/backup securely offline.'
+    local installed_image
+    installed_image=$(kubectl -n platform get podtemplate home-platform-backup-export -o jsonpath='{.template.spec.containers[0].image}')
+    [[ $installed_image == "$backup_image" ]] || fail 'Backup exporter mismatch. Host helper unchanged.'
+    python3 "$SCRIPT_DIR/backup-volume.py" install
+    echo 'Backup schedule installed. Verify a recovery point and keep /etc/home-platform/backup securely offline.'
   fi
   echo "Back up $CREDENTIALS_DIR securely outside this server; it contains administrator credentials."
 }
