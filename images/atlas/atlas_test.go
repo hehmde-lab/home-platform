@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -86,6 +88,41 @@ func TestDiscoveryFailure(t *testing.T) {
 		c := cluster{host: "https://cluster", client: client, namespaces: []string{"team"}}
 		if _, err := c.discover(context.Background()); err == nil {
 			t.Fatal("failed list reported as empty cluster")
+		}
+	}
+}
+
+func TestDashboardIcon(t *testing.T) {
+	handler := new(store).handler(strings.Repeat("a", 64), false, nil)
+	const path = "/atlas/.well-known/app-icon.png"
+	for _, method := range []string{"GET", "HEAD"} {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(method, path, nil))
+		if w.Code != 200 || w.Header().Get("Content-Type") != "image/png" ||
+			w.Header().Get("X-Content-Type-Options") != "nosniff" || w.Header().Get("Cache-Control") != "no-store" ||
+			w.Header().Get("Content-Security-Policy") != "default-src 'none'; sandbox" {
+			t.Fatalf("unexpected icon response: %d %v", w.Code, w.Header())
+		}
+		if method == "HEAD" {
+			if w.Body.Len() != 0 {
+				t.Fatal("HEAD returned the icon body")
+			}
+			continue
+		}
+		img, err := png.Decode(bytes.NewReader(w.Body.Bytes()))
+		if err != nil || img.Bounds().Dx() != 96 || img.Bounds().Dy() != 96 || w.Body.Len() > 32768 {
+			t.Fatalf("invalid dashboard PNG: %v", err)
+		}
+	}
+	for _, tc := range []struct{ method, path string }{
+		{"POST", path}, {"GET", path + "/"}, {"GET", path + "/../../api/graph"},
+		{"GET", "/atlas/%2ewell-known/app-icon.png"}, {"GET", "/atlas/mark.svg"},
+		{"GET", "/atlas/platform-icon.png"}, {"GET", "/atlas/.well-known/"}, {"POST", "/atlas/api/runs"},
+	} {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, nil))
+		if w.Code != 403 {
+			t.Errorf("%s %s returned %d", tc.method, tc.path, w.Code)
 		}
 	}
 }

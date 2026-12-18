@@ -17,6 +17,8 @@ Open [the demo](http://127.0.0.1:3000/atlas/). This mode binds only to IPv4 loop
 
 ## Discovery
 
+Atlas embeds a 96 × 96 PNG of [its mark](web/mark.svg). The dashboard can load `/atlas/.well-known/app-icon.png` with GET or HEAD before sign-in. The map omits this exact static route from the Atlas lock indicator. The UI, inventory, event stream and manual runs still require the administrator identity.
+
 The map places ingress classes, Traefik and the Authentik server together under **Access**. **Applications** shows releases, Atlas and routed standalone workloads. Expand a release to inspect its components. **Storage** shows PostgreSQL and Silo. Open **Infrastructure** for supporting workloads such as the Authentik worker, gateway helpers and cluster services. Search includes all four sections.
 
 An application can supply its own [project icon](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/platform-contract.md#application-icons). Atlas reads the `home-platform.hehmde.dev/app-icon-path` annotation on component Deployments and accepts only a same-origin `/<base>/.well-known/app-icon.png` path. Missing and failed icons use a generic mark. The icon route belongs to the gateway helper and does not determine application protection.

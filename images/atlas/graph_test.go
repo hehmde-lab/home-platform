@@ -71,6 +71,39 @@ func TestRoutePairs(t *testing.T) {
 	}
 }
 
+func TestAtlasIconIsNotAnApplicationRoute(t *testing.T) {
+	var inv inventory
+	for data, dst := range map[string]any{
+		`[{"metadata":{"name":"platform-atlas","namespace":"platform"},"spec":{"template":{"metadata":{"labels":{"app":"platform-atlas"}}}}}]`: &inv.deployments,
+		`[{"metadata":{"name":"platform-atlas","namespace":"platform"},"spec":{"selector":{"app":"platform-atlas"}}}]`:                         &inv.services,
+	} {
+		if err := json.Unmarshal([]byte(data), dst); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const icon = `[{"metadata":{"namespace":"platform","name":"platform-app-icon","annotations":{
+		"traefik.ingress.kubernetes.io/router.middlewares":"platform-platform-app-icon@kubernetescrd"}},
+		"spec":{"ingressClassName":"traefik","rules":[{"http":{"paths":[{"path":"/atlas/.well-known/app-icon.png",
+		"pathType":"Exact","backend":{"service":{"name":"platform-atlas","port":{"number":8080}}}}]}}]}}]`
+	for _, tc := range []struct{ from, to string }{
+		{"", ""}, {"Exact", "Prefix"}, {"app-icon.png", "other"}, {"8080", "8000"},
+		{"platform-app-icon@", "unexpected@"}, {"platform-app-icon", "another-ingress"},
+	} {
+		input := strings.Replace(icon, tc.from, tc.to, 1)
+		if err := json.Unmarshal([]byte(input), &inv.ingresses); err != nil {
+			t.Fatal(err)
+		}
+		edges := inv.build().Edges
+		if tc.from == "" {
+			if len(edges) != 0 {
+				t.Fatal("the exact static icon route changed the Atlas lock")
+			}
+		} else if len(edges) != 1 || edges[0].Authentik {
+			t.Fatalf("expected an unprotected route for %s: %+v", tc.to, edges)
+		}
+	}
+}
+
 func TestAuthentikRoutes(t *testing.T) {
 	const forward = "platform-platform-forward-auth@kubernetescrd"
 	const atlas = "platform-atlas-auth@kubernetescrd"

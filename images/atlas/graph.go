@@ -222,6 +222,13 @@ func (i inventory) build() graph {
 				evidence += " · " + detail
 			}
 			for _, to := range targets {
+				// This static asset is not an entry point into the application.
+				if ingress == "platform/platform-app-icon" && class == "traefik" &&
+					to == "platform/platform-atlas" && svc == to && b.Service.Port.Number == 8080 &&
+					detail == "Exact "+atlasIconPath &&
+					ing.Annotations["traefik.ingress.kubernetes.io/router.middlewares"] == "platform-platform-app-icon@kubernetescrd" {
+					continue
+				}
 				add(edge{From: source, To: to, Kind: "Route", Label: path, Evidence: evidence, Authentik: authentik})
 			}
 		}

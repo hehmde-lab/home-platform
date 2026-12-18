@@ -75,6 +75,8 @@ func (s *store) events(w http.ResponseWriter, r *http.Request) {
 
 var uidFormat = regexp.MustCompile("^[a-f0-9]{64}$")
 
+const atlasIconPath = "/atlas/.well-known/app-icon.png"
+
 func (s *store) handler(uid string, demo bool, c *cluster) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /atlas", func(w http.ResponseWriter, r *http.Request) {
@@ -110,6 +112,14 @@ func protect(mux http.Handler, uid string, demo bool) http.Handler {
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
 		if r.URL.Path == "/healthz" && r.Method == "GET" {
 			w.WriteHeader(204)
+			return
+		}
+		// The dashboard can fetch only this embedded file without a session.
+		if r.URL.EscapedPath() == atlasIconPath && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+			w.Header().Set("Content-Type", "image/png")
+			http.ServeFileFS(w, r, assets, "web/platform-icon.png")
 			return
 		}
 		values := r.Header.Values("X-Authentik-Uid")
