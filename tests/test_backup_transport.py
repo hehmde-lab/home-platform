@@ -47,6 +47,76 @@ class TransportTests(unittest.TestCase):
         self.api = self.enterContext(
             patch.object(bridge, "kube", return_value=self.resource)
         )
+        self.lookup = self.enterContext(
+            patch.object(bridge, "lookup", return_value=None)
+        )
+        self.enterContext(patch.object(bridge.time, "sleep"))
+
+    def test_supports_only_the_rendered_idle_command_and_previous_chart(self):
+        container = self.resource["template"]["spec"]["containers"][0]
+        self.assertEqual(container["command"], bridge.IDLE_COMMAND)
+        for command in (bridge.IDLE_COMMAND, ["sleep", "infinity"]):
+            container["command"] = command
+            pod, _ = bridge.settings()
+            self.assertEqual(pod["spec"]["containers"][0]["command"], command)
+        container["command"] = bridge.IDLE_COMMAND[:-1] + ["import os"]
+        with self.assertRaises(ValueError):
+            bridge.settings()
+
+    def test_cleanup_completes_only_a_confirmed_terminal_deletion(self):
+        pod, _ = bridge.settings()
+        name = pod["metadata"]["name"]
+        pod["metadata"]["uid"] = "fixture"
+        pod["status"] = {"phase": "Succeeded"}
+        deleting = deepcopy(pod)
+        deleting["metadata"]["deletionTimestamp"] = "now"
+        running = deleting | {"status": {"phase": "Running"}}
+        for phase in ("Succeeded", "Failed"):
+            deleting["status"]["phase"] = phase
+            self.lookup.side_effect = [pod, running, deleting, deleting, None]
+            with patch.object(subprocess, "run") as cleanup:
+                bridge.remove(name, "fixture")
+                first, last = [
+                    json.loads(c.kwargs["input"]) for c in cleanup.call_args_list
+                ]
+                self.assertNotIn("gracePeriodSeconds", first)
+                self.assertEqual(first["preconditions"], {"uid": "fixture"})
+                self.assertEqual(last, first | {"gracePeriodSeconds": 0})
+
+    def test_reap_confirms_terminal_pod_and_never_forces_running_or_replacement(self):
+        pod, _ = bridge.settings()
+        pod["metadata"].update(uid="fixture", deletionTimestamp="now")
+        self.api.return_value = {"items": [pod]}
+        self.lookup.return_value = pod | {"status": {"phase": "Running"}}
+        with patch.object(subprocess, "run") as cleanup:
+            with patch.object(bridge.time, "monotonic", side_effect=[0, 1, 61]):
+                with self.assertRaisesRegex(TimeoutError, "deletion"):
+                    bridge.reap()
+            replacement = deepcopy(pod)
+            replacement["metadata"]["uid"] = "other"
+            replacement["status"] = {"phase": "Failed"}
+            self.lookup.return_value = replacement
+            bridge.reap()
+            cleanup.assert_not_called()
+            self.lookup.side_effect = [pod | {"status": {"phase": "Failed"}}, None]
+            bridge.reap()
+            cleanup.assert_called_once()
+            self.assertEqual(
+                json.loads(cleanup.call_args.kwargs["input"])["gracePeriodSeconds"], 0
+            )
+
+    def test_cleanup_tolerates_only_a_confirmed_concurrent_delete(self):
+        pod, _ = bridge.settings()
+        name = pod["metadata"]["name"]
+        pod["metadata"]["uid"] = "fixture"
+        with patch.object(
+            subprocess, "run", side_effect=subprocess.CalledProcessError(1, "delete")
+        ):
+            self.lookup.return_value = pod
+            with self.assertRaises(subprocess.CalledProcessError):
+                bridge.remove(name, "fixture")
+            self.lookup.return_value = None
+            bridge.remove(name, "fixture")
 
     def test_settings_restrict_the_request_to_known_fields(self):
         pod, policy = bridge.settings()
@@ -99,13 +169,15 @@ class TransportTests(unittest.TestCase):
 
     def test_replacement_or_mutation_cannot_receive_credentials(self):
         pod, _ = bridge.settings()
-        for label in ("changed uid", "injected sidecar", "wrong pin"):
+        for label in ("changed uid", "injected sidecar", "wrong pin", "legacy command"):
             actual = deepcopy(pod)
             actual["metadata"]["uid"] = "fixture"
             if label == "changed uid":
                 actual["metadata"]["uid"] = "replacement"
             elif label == "wrong pin":
                 actual["spec"]["containers"][0]["image"] = bridge.IMAGE
+            elif label == "legacy command":
+                actual["spec"]["containers"][0]["command"] = ["sleep", "infinity"]
             else:
                 actual["spec"]["containers"].append({"name": "sidecar"})
             self.api.side_effect = [

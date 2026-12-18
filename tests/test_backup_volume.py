@@ -154,8 +154,19 @@ class BackupVolume(unittest.TestCase):
         self.assertNotIn(str(device), command)
         self.run.assert_not_called()
         locking.flock.side_effect = BlockingIOError
-        with self.assertRaises(BlockingIOError):
-            host.main(["install"])
+        self.child.reset_mock()
+        self.output.reset_mock()
+        with patch("builtins.print") as log:
+            self.assertEqual(host.main(["attach"]), 0)
+            self.assertIn("busy", log.call_args.args[0])
+        for args in ([], ["install"]):
+            with self.assertRaises(BlockingIOError):
+                host.main(args)
+        locking.flock.side_effect = PermissionError
+        with self.assertRaises(PermissionError):
+            host.main(["attach"])
+        self.child.assert_not_called()
+        self.output.assert_not_called()
         self.run.assert_not_called()
 
     def test_install_while_absent_handles_delayed_media_and_repeated_change(self):

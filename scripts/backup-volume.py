@@ -284,13 +284,19 @@ def main(args):
         KUBECONFIG="/etc/rancher/k3s/k3s.yaml",
     )
     with open("/run/home-platform-backup.lock", "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            # Unlocking the disk can emit another udev change for the same
+            # connection. Only the attach oneshot can discard a busy event.
+            if args != ["attach"]:
+                raise
+            print("Backup volume busy. Skipping drive event.")
+            return 0
         if args[:1] == ["install"]:
             install(args[1:])
             return 0
         device, uuid, repository = configuration()
-        if args == ["check"]:
-            return 0
         if not device.exists():
             return UNPLUGGED
         if output("cryptsetup", "luksUUID", device) != uuid:

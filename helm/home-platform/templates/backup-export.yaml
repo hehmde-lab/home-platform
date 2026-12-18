@@ -51,7 +51,11 @@ template:
       - name: export
         image: {{ $backup.image | quote }}
         imagePullPolicy: IfNotPresent
-        command: ["sleep", "infinity"]
+        # PID 1 must handle SIGTERM while the host runs the export via exec.
+        command:
+          - /usr/bin/python3
+          - -c
+          - "import signal, sys; signal.signal(signal.SIGTERM, lambda *_: sys.exit(0)); signal.pause()"
         securityContext:
           allowPrivilegeEscalation: false
           capabilities: { drop: [ALL] }

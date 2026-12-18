@@ -177,12 +177,6 @@ if [[ $backup == true ]]; then
     echo 'Restic 0.18.0 or later is required.' >&2
     exit 1
   }
-  # Only enrollment installs here. Keep the current runner until managed setup
-  # verifies that its replacement has a compatible live export template.
-  if (($#)); then
-    python3 "$SCRIPT_DIR/backup-volume.py" install "$@"
-  else
-    python3 "$SCRIPT_DIR/backup-volume.py" check
-  fi
+  python3 "$SCRIPT_DIR/backup-volume.py" install "$@"
 fi
 echo 'Server initialization complete.'

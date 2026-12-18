@@ -116,7 +116,7 @@ resolve_platform_chart() {
       fail 'Published chart lacks backup support. Check chart publication before setup.'
     backup_image=$(awk '/^backup:/ {in_backup=1; next} /^[^ ]/ {in_backup=0} in_backup && /^  image:/ {print $2}' <<<"$chart_values")
     [[ $backup_image =~ ^ghcr[.]io/hehmde-lab/home-platform/backup@sha256:[a-f0-9]{64}$ ]] ||
-      fail 'Published chart lacks a pinned backup exporter. Keep the installed host helper until a compatible chart is published.'
+      fail 'Published chart lacks a pinned backup exporter. Check chart publication before setup.'
   fi
   if ! grep -Eq '^[[:space:]]+sharedGatewayProvider: false[[:space:]]*$' <<<"$chart_values"; then
     fail 'Cannot verify shared gateway provider support in the published platform chart.'
@@ -404,8 +404,7 @@ main() {
     kubectl -n home-platform-backup get cronjob home-platform-backup -o name
     local installed_image
     installed_image=$(kubectl -n platform get podtemplate home-platform-backup-export -o jsonpath='{.template.spec.containers[0].image}')
-    [[ $installed_image == "$backup_image" ]] || fail 'Backup exporter mismatch. Host helper unchanged.'
-    python3 "$SCRIPT_DIR/backup-volume.py" install
+    [[ $installed_image == "$backup_image" ]] || fail 'Live backup exporter image differs from the selected chart.'
     echo 'Backup schedule installed. Verify a recovery point and keep /etc/home-platform/backup securely offline.'
   fi
   echo "Back up $CREDENTIALS_DIR securely outside this server; it contains administrator credentials."

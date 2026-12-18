@@ -244,11 +244,10 @@ class SetupOciTests(unittest.TestCase):
         )
         self.assertIn("get cronjob home-platform-backup", trace)
         self.assertIn("--set-string backup.image=" + BACKUP_IMAGE, trace)
-        self.assertLess(
-            trace.index("get podtemplate"), trace.index("backup-volume install")
-        )
+        self.assertIn("get podtemplate", trace)
+        self.assertNotIn("backup-volume install", trace)
 
-    def test_incompatible_or_failed_upgrade_leaves_installed_backup_helper_intact(self):
+    def test_incompatible_or_failed_upgrade_never_reports_backup_ready(self):
         (self.root / "drive.json").touch()
         for settings in (
             {"TEST_BACKUP_IMAGE": ""},
@@ -262,6 +261,7 @@ class SetupOciTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertTrue(trace.startswith("init-server "))
                 self.assertNotIn("backup-volume install", trace)
+                self.assertNotIn("Backup schedule installed", result.stdout)
 
     def test_enrolled_platform_only_rerun_preserves_existing_guard_and_gateway(self):
         (self.root / "drive.json").touch()

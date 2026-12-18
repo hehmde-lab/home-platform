@@ -144,7 +144,8 @@ class BackupChart(unittest.TestCase):
         self.assertEqual(spec["securityContext"]["runAsGroup"], 65532)
         (container,) = spec["containers"]
         self.assertEqual(container["name"], "export")
-        self.assertEqual(container["command"], ["sleep", "infinity"])
+        self.assertEqual(container["command"][:2], ["/usr/bin/python3", "-c"])
+        self.assertIn("signal.SIGTERM", container["command"][2])
         self.assertRegex(
             container["image"],
             r"^ghcr\.io/hehmde-lab/home-platform/backup@sha256:[0-9a-f]{64}$",

@@ -252,7 +252,9 @@ class InitServerTests(unittest.TestCase):
             for line in (self.root / "trace").read_text().splitlines()
             if line.startswith("backup ")
         ]
-        self.assertEqual(commands, ["backup install " + " ".join(args), "backup check"])
+        self.assertEqual(
+            commands, ["backup install " + " ".join(args), "backup install"]
+        )
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@ import re
 import secrets
 import signal
 import subprocess
+import time
 
 KUBE = ["kubectl", "-n", "platform"]
 NAME = "home-platform-backup-export"
@@ -16,6 +17,11 @@ LABEL = {"app.kubernetes.io/name": NAME}
 IMAGE = r"ghcr\.io/hehmde-lab/home-platform/backup@sha256:[0-9a-f]{64}"
 PERIODS = ("daily", "weekly", "monthly")
 CREDENTIALS = Path("/root/home-platform-credentials")
+IDLE_COMMAND = [
+    "/usr/bin/python3",
+    "-c",
+    "import signal, sys; signal.signal(signal.SIGTERM, lambda *_: sys.exit(0)); signal.pause()",
+]
 
 
 def kube(*args, **kwargs):
@@ -55,7 +61,8 @@ def check_spec(spec, image):
         not re.fullmatch(IMAGE, image)
         or container["image"] != image
         or container["name"] != "export"
-        or container["command"] != ["sleep", "infinity"]
+        # The host is upgraded first. Allow only the exact old or new command.
+        or container["command"] not in (IDLE_COMMAND, ["sleep", "infinity"])
         or any(
             container.get(k)
             for k in (
@@ -174,10 +181,14 @@ def connection():
     )
 
 
-def remove(name, uid):
-    # A replacement with the same name must survive cleanup.
-    if not re.fullmatch(NAME + "-[0-9a-f]{24}", name) or not uid:
-        raise ValueError("invalid cleanup identity")
+def delete_pod(name, uid, *, terminal=False):
+    options = {
+        "apiVersion": "v1",
+        "kind": "DeleteOptions",
+        "preconditions": {"uid": uid},
+    }
+    if terminal:
+        options["gracePeriodSeconds"] = 0
     subprocess.run(
         [
             *KUBE,
@@ -187,14 +198,63 @@ def remove(name, uid):
             "-f",
             "-",
         ],
-        input=json.dumps(
-            {"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": {"uid": uid}}
-        ).encode(),
+        input=json.dumps(options).encode(),
         check=True,
         timeout=30,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
+
+
+def lookup(name):
+    response = subprocess.check_output(
+        [
+            *KUBE,
+            "get",
+            "pod",
+            name,
+            "--ignore-not-found",
+            "--request-timeout=5s",
+            "-o",
+            "json",
+        ],
+        timeout=10,
+    )
+    return json.loads(response) if response.strip() else None
+
+
+def remove(name, uid, *, deleting=False):
+    # The platform's admission policies can block kubelet's final DELETE.
+    # Never shorten the grace period of an active or replacement Pod.
+    if not re.fullmatch(NAME + "-[0-9a-f]{24}", name) or not uid:
+        raise ValueError("invalid cleanup identity")
+    deadline = time.monotonic() + 60
+    finalized = False
+    submit = not deleting
+    while time.monotonic() < deadline:
+        if submit:
+            try:
+                delete_pod(name, uid, terminal=finalized)
+            except subprocess.CalledProcessError:
+                # A concurrent delete may have completed between requests.
+                pod = lookup(name)
+                if pod and pod["metadata"]["uid"] == uid:
+                    raise
+                return
+            submit = False
+        pod = lookup(name)
+        if pod is None or pod["metadata"]["uid"] != uid:
+            return
+        if (
+            not finalized
+            and pod["metadata"].get("deletionTimestamp")
+            and pod.get("status", {}).get("phase") in ("Succeeded", "Failed")
+        ):
+            finalized = True
+            submit = True
+            continue
+        time.sleep(1)
+    raise TimeoutError("exporter Pod deletion did not complete")
 
 
 def reap():
@@ -203,12 +263,12 @@ def reap():
     pods = kube("get", "pods", "-l", "app.kubernetes.io/name=" + NAME)
     for pod in pods["items"]:
         meta = pod["metadata"]
-        if (
-            not meta.get("deletionTimestamp")
-            and meta.get("labels") == LABEL
-            and re.fullmatch(NAME + "-[0-9a-f]{24}", meta["name"])
+        if meta.get("labels") == LABEL and re.fullmatch(
+            NAME + "-[0-9a-f]{24}", meta["name"]
         ):
-            remove(meta["name"], meta["uid"])
+            remove(
+                meta["name"], meta["uid"], deleting=bool(meta.get("deletionTimestamp"))
+            )
 
 
 @contextmanager
@@ -229,7 +289,10 @@ def worker(request):
             or ready["metadata"].get("deletionTimestamp")
         ):
             raise ValueError("exporter identity changed")
-        check_spec(ready["spec"], request["spec"]["containers"][0]["image"])
+        expected = request["spec"]["containers"][0]
+        check_spec(ready["spec"], expected["image"])
+        if ready["spec"]["containers"][0]["command"] != expected["command"]:
+            raise ValueError("exporter command changed")
         with subprocess.Popen(
             [
                 *KUBE,

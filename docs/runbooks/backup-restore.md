@@ -49,10 +49,8 @@ the disk and keys before recovery. Never delete the directory to retry a wipe.
 ## Install or upgrade the exporter
 
 1. On an existing platform, verify an independent backup and rehearse recovery
-   before upgrading. If the old host-only helper is installed, run
-   `sudo /usr/local/libexec/home-platform/backup-volume` with the disk attached
-   **before upgrading**. Otherwise use the [manual procedure](#capture-a-consistent-recovery-point).
-   A newly installed split helper needs the new chart before its first run.
+   before upgrading. Use the [manual procedure](#capture-a-consistent-recovery-point)
+   if the scheduled backup is unavailable.
 2. With no active backup, follow the [platform upgrade procedure](../platform-chart.md).
    Check that `platform/ghcr-pull` can pull the private backup package and
    that the root-only files `POSTGRES_PASSWORD`, `MINIO_ROOT_USER` and
@@ -61,9 +59,12 @@ the disk and keys before recovery. Never delete the directory to retry a wipe.
    On an existing configured gateway run
    `sudo bash scripts/setup-home-platform.sh --platform-only` from the updated
    checkout. For a fresh installation follow [normal setup](debian-bootstrap.md).
-   An enrolled disk can be disconnected during the upgrade. Setup checks
-   the live PodTemplate against the selected chart before replacing the
-   helper. Enrollment, keys, the Restic repository and prior snapshots survive.
+   An enrolled disk can be disconnected during the upgrade. Setup runs
+   `init-server.sh` to update the host scripts, watcher and drive trigger,
+   then upgrades the chart and checks the live exporter image and CronJob.
+   When upgrading from a release without the exporter template, complete
+   both stages before requesting another backup.
+   Enrollment, keys, the Restic repository and prior snapshots survive.
 3. Check `sudo k3s kubectl -n platform get podtemplate home-platform-backup-export`.
    Connect the drive or use Atlas **Run now**. Inspect the Job and the host
    journal, then restore and compare the new recovery point in isolation.
@@ -91,7 +92,10 @@ permission to submit the exact Job template. Open Atlas as administrator and
 run **home-platform-backup** from the schedules view. A disk already attached
 during installation can be started this way. Connecting the enrolled disk
 requests a fresh Job, including when the USB bridge initially reports no media.
-The host serializes requests. Two closely timed triggers can run in succession.
+When unlocking the drive generates another device event, the attach service
+skips it while the volume lock is held. The watcher serializes Jobs that
+were already submitted. If you connected the disk during host setup, check
+for a successful Job afterward and use **Run now** if needed.
 
 ```bash
 sudo k3s kubectl -n home-platform-backup get cronjob,jobs,pods
@@ -117,6 +121,11 @@ The watcher has a private mount namespace, so checking host mounts alone
 is insufficient. After an interruption, inspect stale locks, staging
 directories and pending snapshots before retrying. Never force unmount
 or remove a repository lock while work is active.
+
+The host waits for the temporary exporter Pod to disappear before marking
+the snapshot complete. If the cluster blocks the node's final deletion, the
+host finishes deletion only for the same Pod UID in a terminal phase. The
+next run checks for abandoned exporter Pods before starting a new one.
 
 ## Capture and retention
 
