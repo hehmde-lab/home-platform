@@ -31,7 +31,7 @@ connections before narrowing any rules and preserve administrator access.
 
 Interactive [setup](debian-bootstrap.md#2-install-the-platform) asks for the gateway domain once per run unless you supply the name in advance. On an existing installation, press Enter to keep the displayed domain.
 
-Running `scripts/setup-home-platform.sh` without a stage flag performs all three stages below **without confirmation**, including publication to the tailnet. Each stage rechecks K3s encryption, registry and reconciler Secrets, the managed release and its identity. A failed check stops the run and leaves completed stages in place.
+Running `sudo bash scripts/setup-home-platform.sh` without a stage flag performs all three stages below **without confirmation**, including publication to the tailnet. Each stage rechecks K3s encryption, registry and reconciler Secrets, the managed release and its identity. A failed check stops the run and leaves completed stages in place.
 
 Full setup sets the chart acknowledgements for isolation, identity policy and gateway ownership. It cannot test LAN reachability, MFA, account recovery or tailnet access for you. To check those before publication, start with `--platform-only` and run the stages separately.
 
@@ -55,9 +55,10 @@ All applications share one Tailscale ingress. Withdrawing it affects every app a
 
 ## Isolate Traefik before publishing
 
-A platform administrator stages these changes in the
-[platform chart](../platform-chart.md). Review existing access paths and
-ownership first. Switching Traefik to ClusterIP can interrupt other LAN routes.
+Full setup applies the [platform chart](../platform-chart.md) settings below
+for isolation and publication. Use them to review the changes or verify a
+deliberately staged rollout. Review existing access paths and ownership first.
+Switching Traefik to ClusterIP can interrupt other LAN routes.
 
 1. With `authorization.enabled` false, set `authorization.tailscale.enabled`,
    `httpsIngress` and `isolationManaged` to true in the Tailscale section.

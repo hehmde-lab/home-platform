@@ -46,14 +46,20 @@ these credentials available for hidden prompts in a private terminal.
 
 ## 2. Install the platform
 
-**The default command isolates Traefik and publishes
-the gateway to the tailnet without stopping for confirmation.** This can interrupt
-LAN access. Review [private access](tailscale-access.md) before running it.
-Use `--platform-only` and the individual stage commands if you need to test
-isolation, MFA or recovery before publication.
+Run [platform setup](../../scripts/setup-home-platform.sh) once for the full
+installation, without stage flags, feature opt-ins or opt-outs. It calls the
+host initializer and installs the managed services and host units itself.
+**This isolates Traefik and publishes the gateway to the tailnet without
+stopping for confirmation.** Review [private access](tailscale-access.md)
+first because this can interrupt LAN access.
 
 ```bash
 sudo bash scripts/setup-home-platform.sh
+```
+
+Check host readiness after setup.
+
+```bash
 sudo k3s secrets-encrypt status
 sudo k3s kubectl get nodes -l home-platform/storage=true -o wide
 sudo helm version --short
@@ -71,7 +77,9 @@ To skip the prompt, pass a short name with `--gateway-name home` or set
 requires a name for a new gateway and reuses an existing domain automatically.
 Missing credentials still require a private terminal.
 
-To install or upgrade the platform without advancing the gateway stages, run
+For maintenance or a deliberate pause to test isolation, MFA or recovery
+before publication, use the [individual stages](tailscale-access.md#managed-setup).
+To preserve the current gateway stage, run
 `sudo bash scripts/setup-home-platform.sh --platform-only` instead. This mode
 preserves an already published gateway and checks its managed proxy approval.
 

@@ -14,6 +14,14 @@ Start with the [repository map](README.md) and [team instructions](https://githu
 
 For a change affecting an application, read its own `AGENTS.md`, README and relevant deployment values in that repository. Check both sides of the platform contract.
 
+## Setup entry points
+
+- Full platform setup runs through [setup-home-platform.sh](scripts/setup-home-platform.sh) with no stage flags, feature opt-ins, opt-outs or follow-up installers. Keep host preparation and platform services in that default path.
+- Use [setup-application.sh](scripts/setup-application.sh) for every application installation and update, including provisioning, registration and activation. Keep app-specific choices in the application's values.
+- When implementing a feature that needs setup, integrate it into the responsible script in the same change. Verify fresh setup and reruns, including failure handling. Extend missing support there instead of assigning operators another command or a manual Helm step.
+
+Keep prerequisites, safety checks and explicit maintenance, migration or recovery choices separate from the standard setup procedure.
+
 ## Change rules
 
 - Keep host configuration, K3s, storage, shared PostgreSQL and Silo, ingress controllers, TLS administration, operator credentials, reusable charts, provisioning, monitoring and recovery procedures with the platform. The `agent-team` repository owns shared onboarding standards.

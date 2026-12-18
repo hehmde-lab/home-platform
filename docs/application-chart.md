@@ -1,6 +1,6 @@
 # Application chart
 
-Install one `application` release per app using its own non-secret `platform-values.yaml`. A trusted operator reviews the full release because it can create Jobs, policies and registration resources outside the app namespace.
+Use [`scripts/setup-application.sh`](../scripts/setup-application.sh) for every application installation and update. It manages one `application` release per app using its own non-secret `platform-values.yaml`. A trusted operator reviews the full release because it can create Jobs, policies and registration resources outside the app namespace.
 
 [Default values](../helm/application/values.yaml) · [Templates](../helm/application/templates) · [Naming conventions](../helm/application/README.md) · [Complete example and installation](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/application-onboarding.md)
 
@@ -8,7 +8,7 @@ Install one `application` release per app using its own non-secret `platform-val
 
 The [sample values file](examples/application-values.yaml) defines an API with PostgreSQL, a private Silo bucket and a non-secret log setting.
 
-An empty values file creates no workloads. Save the following as `../example-app/platform-values.yaml` relative to the `home-platform` checkout. The release name supplies the application name in the default image path. Pin a reviewed digest before installation.
+For a local rendering check, save the following as `../example-app/platform-values.yaml` relative to the `home-platform` checkout. An empty values file creates no workloads. The release name supplies the application name in the default image path. Pin a reviewed digest before installation.
 
 ```yaml
 components:
@@ -56,6 +56,8 @@ The release creates a platform ServiceAccount, app Role and RoleBinding, access 
 Use `infrastructure.runProvisionJobs: false` only for a reviewed handoff of existing resources. It skips credential and service Jobs while keeping permissions and policies. Confirm the Secret, database, account, grants, bucket and quota already match.
 
 ## Choose routing
+
+Application setup uses the shared gateway. The standalone options below describe chart capabilities. They are outside the managed setup flow.
 
 - **Shared gateway** — `gateway.registration.enabled` installs the app blueprint and admission guards. Keep `gateway.routesEnabled` false while verifying import, access policy and outpost assignment. The release selects a protected slot and retains it across upgrades. Each app uses its own path on the portal host. Activation requires live checks and a separate upgrade. See [gateway requirements](../helm/home-platform/AUTHORIZATION.md).
 - **Standalone Tailscale** — `tailscaleIngress` targets one Service. Supply its name and port, the Ingress name, tags, hostname and matching MagicDNS FQDN. For a named entry in `configMaps`, `endpointKey` sets the HTTPS origin or `endpointListKey` appends it to an existing comma-separated list.
@@ -107,6 +109,8 @@ For signed URLs, the issuing component requests both `media` and `gateway` in `c
 **Changing routes.** The new chart accepts a list under `gateway.routes`. Move entries out of the old `paths` map, remove legacy UI, API and media fields, and leave `gateway.routesEnabled` to setup. Follow the [upgrade order](../helm/home-platform/AUTHORIZATION.md#upgrading-the-gateway-reconciler). For any route change, register with routes closed, verify the new portal entry and permissions, then activate. Plan downtime for active routes. Update clients and bookmarks because old paths do not redirect.
 
 ## Deploy a protected application
+
+Use the same script for [routine deployments](#deploy-in-one-invocation) and [staged registration and activation](#register-and-activate) when access must be reviewed before opening routes.
 
 Copy the complete [scripts directory](../scripts/) from a trusted Home Platform revision as described in [onboarding](https://github.com/hehmde-lab/agent-team/blob/main/docs/organization/application-onboarding.md#copy-setup-files-to-the-server). The server needs no local chart files. Run [application setup](../scripts/setup-application.sh) on the server from inside the copied directory.
 
@@ -196,7 +200,7 @@ gateway:
     - { path: /api/reports, component: reports, type: api }
 ```
 
-Keep registration enabled so a direct Helm install closes ingress during registration. Setup supplies the origin and controls reconciliation and route activation. For an offline render only, pass `--set gateway.registration.enabled=false --set-string gateway.origin=https://portal.example.ts.net` and omit bootstrap from the test input. Inspect the [standard environment names](../helm/application/README.md#component-configuration). Change the application and declaration together when migrating from legacy ConfigMap key mappings. The [migration procedure](../helm/home-platform/AUTHORIZATION.md#migrate-from-per-application-providers) applies to existing per-app providers.
+Keep registration enabled so the chart closes ingress during registration. Application setup supplies the origin and controls reconciliation and route activation. For an offline render only, pass `--set gateway.registration.enabled=false --set-string gateway.origin=https://portal.example.ts.net` and omit bootstrap from the test input. Inspect the [standard environment names](../helm/application/README.md#component-configuration). Change the application and declaration together when migrating from legacy ConfigMap key mappings. The [migration procedure](../helm/home-platform/AUTHORIZATION.md#migrate-from-per-application-providers) applies to existing per-app providers.
 
 ### Register and activate
 

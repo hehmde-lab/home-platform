@@ -1,6 +1,6 @@
 # Shared platform chart
 
-Install one `home-platform` release in `platform`. It supplies storage, PostgreSQL, Silo and access controls. The [application chart](application-chart.md) installs app workloads and requests access to shared services.
+Use [platform setup](runbooks/debian-bootstrap.md#2-install-the-platform) for the full installation. The script manages one `home-platform` release in `platform` and the host services it needs. The [application setup script](../scripts/setup-application.sh) manages each [application release](application-chart.md).
 
 [Default values](../helm/home-platform/values.yaml) · [Templates](../helm/home-platform/templates) · [Managed installation](runbooks/debian-bootstrap.md)
 
@@ -59,7 +59,7 @@ For direct Helm installs, the defaults leave `atlas.useManagedImage` off and `at
 
 ### One upgrade on a prepared gateway
 
-Use this path when the [private gateway checks](runbooks/tailscale-access.md) are complete and the existing platform release has managed Traefik isolation, Tailscale HTTPS and Authentik authorization configured. Confirm the outpost admits the platform administrator, the retained `platform-bootstrap` identity is correct and no other route claims `/atlas` or its subpaths. Every app on the hostname must be trusted because scripts on another path share its browser origin. Confirm the platform can pull the private image and follow the [upgrade precautions](#install-and-upgrade).
+Use this maintenance procedure only for a deliberate Atlas image or routing override. Full setup already installs managed Atlas on ARM64. Complete the [private gateway checks](runbooks/tailscale-access.md) and verify the existing release has managed Traefik isolation, Tailscale HTTPS and Authentik authorization configured. Confirm the outpost admits the platform administrator, the retained `platform-bootstrap` identity is correct and no other route claims `/atlas` or its subpaths. Every app on the hostname must be trusted because scripts on another path share its browser origin. Confirm the platform can pull the private image and follow the [upgrade precautions](#install-and-upgrade).
 
 Set `CHART_VERSION` to a reviewed version containing Atlas and `ATLAS_IMAGE` to the full image reference from the release, such as `ghcr.io/hehmde-lab/home-platform/atlas@sha256:<digest>`. With a connected administrator context and GHCR access, install Atlas and its protected route together.
 
@@ -210,7 +210,7 @@ Check the paths, image pins, Secret references, admission rules and egress desti
 
 ## Install and upgrade
 
-1. Follow [Debian setup](runbooks/debian-bootstrap.md) to prepare encrypted K3s, storage, registry access and Tailscale. Running `sudo bash scripts/setup-home-platform.sh` proceeds through [gateway publication](runbooks/tailscale-access.md#managed-setup) without prompting for confirmation. Use `--platform-only` to perform the gateway stages separately. Setup selects the latest published private OCI chart, validates the version and source commit, and uses that version throughout the run.
+1. Follow [Debian setup](runbooks/debian-bootstrap.md) to prepare encrypted K3s, storage, registry access and Tailscale. Running `sudo bash scripts/setup-home-platform.sh` proceeds through [gateway publication](runbooks/tailscale-access.md#managed-setup) without prompting for confirmation. Setup selects the latest published private OCI chart, validates the version and source commit, and uses that version throughout the run.
 2. On first installation the script deploys the data services and operator, discovers the tailnet domain and upgrades the release with Authentik bootstrap. It waits for Jobs and checks server, worker and operator rollouts. Verify bound claims and [administrator identity](#administrator-identity) before onboarding.
 3. For a managed upgrade, review the target chart against the installed manifest and values. Verify [backups](runbooks/backup-restore.md), rehearse recovery and schedule downtime. Use `sudo bash scripts/setup-home-platform.sh --platform-only` to preserve the current gateway stage. Setup merges saved values over new defaults and preserves the existing identity origin.
 
