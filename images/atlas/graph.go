@@ -162,7 +162,7 @@ func (i inventory) build() graph {
 	backends := map[string][]string{}
 	var targets []policyTarget
 	for _, cron := range i.cronjobs {
-		n := scheduledWorkload(cron, i.jobs)
+		n := i.scheduledWorkload(cron)
 		nodes[n.ID] = n
 		targets = append(targets, policyTarget{n.ID, n.Namespace, cron.Spec.JobTemplate.Spec.Template.Labels})
 	}

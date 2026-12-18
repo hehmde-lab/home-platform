@@ -85,7 +85,10 @@ func TestRunner(t *testing.T) {
 					return nil, nil
 				}
 			})}
-			c := cluster{"https://cluster", client, []string{"team"}}
+			c := cluster{host: "https://cluster", client: client, namespaces: []string{"team"}}
+			if err := c.enableManualRuns(origin); err != nil {
+				t.Fatal(err)
+			}
 			input := valid
 			if tc.name == "other namespace" {
 				input.Namespace = "another"
@@ -114,7 +117,7 @@ func TestRunner(t *testing.T) {
 				req.Header.Del("X-Atlas-Action")
 			}
 			w := httptest.NewRecorder()
-			c.runner(uid, origin).ServeHTTP(w, req)
+			new(store).handler(uid, false, &c).ServeHTTP(w, req)
 			if w.Code != tc.want || strings.Contains(w.Body.String(), "sensitive") {
 				t.Fatalf("status=%d, response=%s", w.Code, w.Body)
 			}
@@ -136,6 +139,65 @@ func TestRunner(t *testing.T) {
 	}
 }
 
+func TestCombinedRoutes(t *testing.T) {
+	uid := strings.Repeat("a", 64)
+	s := new(store)
+	s.current.Store(&snapshot{Graph: example()})
+	for _, tc := range []struct {
+		name          string
+		enabled, demo bool
+		want          int
+	}{
+		{"disabled", false, false, 404},
+		{"demo", true, true, 404},
+		{"enabled", true, false, 400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := new(cluster)
+			if tc.enabled {
+				if err := c.enableManualRuns("https://example.test"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h := s.handler(uid, tc.demo, c)
+			check := func(method, path, user string, want int) {
+				t.Helper()
+				r := httptest.NewRequest(method, path, nil)
+				r.Header.Set("Origin", "https://example.test")
+				r.Header.Set("Content-Type", "application/json")
+				r.Header.Set("X-Atlas-Action", "run")
+				if user != "" {
+					r.Header.Set("X-Authentik-Uid", user)
+				}
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, r)
+				if w.Code != want {
+					t.Fatalf("%s %s got %d want %d", method, path, w.Code, want)
+				}
+			}
+			check("GET", "/atlas/api/graph", uid, 200)
+			// An empty body reaches validation only on the combined admin server.
+			check("POST", "/atlas/api/runs", uid, tc.want)
+			if !tc.demo {
+				check("GET", "/atlas/api/graph", "", 403)
+				check("POST", "/atlas/api/runs", "", 403)
+			}
+			if tc.enabled && !tc.demo {
+				check("GET", "/atlas/api/runs", uid, 405)
+			}
+		})
+	}
+}
+
+func TestInvalidManualOrigin(t *testing.T) {
+	for _, origin := range []string{"", "http://example.test", "https://", "https://example.test/path", "https://user@example.test"} {
+		c := new(cluster)
+		if c.enableManualRuns(origin) == nil || c.manualOrigin != "" {
+			t.Errorf("accepted %q", origin)
+		}
+	}
+}
+
 func TestRunHistory(t *testing.T) {
 	c := fixtureCron()
 	initial := summarize(c, nil)
@@ -147,12 +209,12 @@ func TestRunHistory(t *testing.T) {
 	if s.Active || len(s.Runs) != 1 || s.Runs[0].Trigger != "Manual" || s.Runs[0].State != "Succeeded" || s.Revision == initial.Revision || s.Revision == "" {
 		t.Fatal(s)
 	}
-	t.Setenv("ATLAS_MANUAL_RUNS", "false")
-	if scheduledWorkload(c, nil).Cron.Revision != "" {
+	inv := inventory{}
+	if inv.scheduledWorkload(c).Cron.Revision != "" {
 		t.Fatal("manual controls enabled by default")
 	}
-	t.Setenv("ATLAS_MANUAL_RUNS", "true")
-	if scheduledWorkload(c, nil).Cron.Revision == "" {
+	inv.manualRuns = true
+	if inv.scheduledWorkload(c).Cron.Revision == "" {
 		t.Fatal("approved control missing")
 	}
 }

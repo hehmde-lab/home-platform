@@ -5,9 +5,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"slices"
 	"time"
 
@@ -20,10 +22,18 @@ type runRequest struct {
 	Namespace, Name, Revision string
 }
 
-func (c *cluster) runner(uid, origin string) http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /atlas/api/runs", func(w http.ResponseWriter, r *http.Request) {
-		if origin == "" || len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != origin ||
+func (c *cluster) enableManualRuns(origin string) error {
+	u, err := url.Parse(origin)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || origin != "https://"+u.Host {
+		return errors.New("invalid ATLAS_ORIGIN")
+	}
+	c.manualOrigin = origin
+	return nil
+}
+
+func (c *cluster) manualRun(uid string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != c.manualOrigin ||
 			r.Header.Get("X-Atlas-Action") != "run" || r.Header.Get("Content-Type") != "application/json" {
 			http.Error(w, "request denied", 403)
 			return
@@ -48,8 +58,7 @@ func (c *cluster) runner(uid, origin string) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		json.NewEncoder(w).Encode(struct{ Name string }{name})
-	})
-	return protect(mux, uid, false)
+	}
 }
 
 func (c *cluster) start(ctx context.Context, target runRequest) (string, int) {

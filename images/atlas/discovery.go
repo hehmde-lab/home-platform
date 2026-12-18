@@ -18,6 +18,7 @@ import (
 )
 
 type inventory struct {
+	manualRuns  bool
 	cronjobs    []batch.CronJob
 	jobs        []jobSummary
 	deployments []apps.Deployment
@@ -27,9 +28,10 @@ type inventory struct {
 }
 
 type cluster struct {
-	host       string
-	client     *http.Client
-	namespaces []string
+	manualOrigin string
+	host         string
+	client       *http.Client
+	namespaces   []string
 }
 
 func inCluster(scope string) (*cluster, error) {
@@ -53,7 +55,7 @@ func inCluster(scope string) (*cluster, error) {
 		return nil, err
 	}
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &cluster{cfg.Host, client, namespaces}, nil
+	return &cluster{host: cfg.Host, client: client, namespaces: namespaces}, nil
 }
 
 // Decode only one page at a time. No Kubernetes objects are served to the UI.
@@ -94,7 +96,7 @@ func list[T any](ctx context.Context, c *cluster, base, ns, resource string, out
 }
 
 func (c *cluster) discover(ctx context.Context) (graph, error) {
-	var inv inventory
+	inv := inventory{manualRuns: c.manualOrigin != ""}
 	for _, ns := range c.namespaces {
 		if err := list(ctx, c, "/apis/apps/v1", ns, "deployments", &inv.deployments); err != nil {
 			return graph{}, err

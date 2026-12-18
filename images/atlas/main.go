@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"net/url"
 	"os"
 	"regexp"
 	"sync/atomic"
@@ -76,7 +75,7 @@ func (s *store) events(w http.ResponseWriter, r *http.Request) {
 
 var uidFormat = regexp.MustCompile("^[a-f0-9]{64}$")
 
-func (s *store) handler(uid string, demo bool) http.Handler {
+func (s *store) handler(uid string, demo bool, c *cluster) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /atlas", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/atlas/", http.StatusTemporaryRedirect)
@@ -91,6 +90,9 @@ func (s *store) handler(uid string, demo bool) http.Handler {
 		json.NewEncoder(w).Encode(snap)
 	})
 	mux.HandleFunc("GET /atlas/api/events", s.events)
+	if !demo && c != nil && c.manualOrigin != "" {
+		mux.HandleFunc("POST /atlas/api/runs", c.manualRun(uid))
+	}
 	for _, name := range []string{"index.html", "style.css", "topology.js", "app.js", "schedules.js", "mark.svg", "traefik.svg", "tailscale.svg", "postgres.svg", "authentik.svg"} {
 		path := "/atlas/" + name
 		if name == "index.html" {
@@ -120,37 +122,31 @@ func protect(mux http.Handler, uid string, demo bool) http.Handler {
 }
 func main() {
 	demo := flag.Bool("demo", false, "serve sample data on loopback only")
-	runner := flag.Bool("runner", false, "serve only manual execution requests")
 	flag.Parse()
 	s := new(store)
 	addr := ":8080"
 	uid := os.Getenv("ATLAS_ADMIN_UID")
-	handler := s.handler(uid, *demo)
+	var c *cluster
 	if *demo {
-		if *runner {
-			log.Fatal("runner cannot operate in demo mode")
-		}
 		addr = "127.0.0.1:3000"
 		s.current.Store(&snapshot{example(), time.Now().UTC()})
 	} else {
 		if !uidFormat.MatchString(uid) {
 			log.Fatal("invalid or missing ATLAS_ADMIN_UID")
 		}
-		c, err := inCluster(os.Getenv("ATLAS_NAMESPACES"))
+		var err error
+		c, err = inCluster(os.Getenv("ATLAS_NAMESPACES"))
 		if err != nil {
 			log.Fatal(err)
 		}
-		if *runner {
-			origin := os.Getenv("ATLAS_ORIGIN")
-			u, err := url.Parse(origin)
-			if err != nil || u.Scheme != "https" || u.Hostname() == "" || origin != "https://"+u.Host {
-				log.Fatal("invalid ATLAS_ORIGIN")
+		if os.Getenv("ATLAS_MANUAL_RUNS") == "true" {
+			if err := c.enableManualRuns(os.Getenv("ATLAS_ORIGIN")); err != nil {
+				log.Fatal(err)
 			}
-			handler = c.runner(uid, origin)
-		} else {
-			go s.refresh(c)
 		}
+		go s.refresh(c)
 	}
+	handler := s.handler(uid, *demo, c)
 	server := http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 75 * time.Second, IdleTimeout: 90 * time.Second}
 	log.Printf("Atlas listening on %s/atlas/", addr)
 	log.Fatal(server.ListenAndServe())

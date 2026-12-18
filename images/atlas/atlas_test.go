@@ -49,7 +49,7 @@ func TestDiscovery(t *testing.T) {
 		}
 		return reply(200, `{"items":[`+value+`]}`), nil
 	})}
-	c := cluster{"https://cluster", client, []string{""}}
+	c := cluster{host: "https://cluster", client: client, namespaces: []string{""}}
 	g, err := c.discover(context.Background())
 	if err != nil || len(g.Nodes) != 4 || len(g.Edges) != 2 {
 		t.Fatalf("%+v %v", g, err)
@@ -83,7 +83,7 @@ func TestDiscoveryFailure(t *testing.T) {
 			}
 			return reply(status, "{}"), nil
 		})}
-		c := cluster{"https://cluster", client, []string{"team"}}
+		c := cluster{host: "https://cluster", client: client, namespaces: []string{"team"}}
 		if _, err := c.discover(context.Background()); err == nil {
 			t.Fatal("failed list reported as empty cluster")
 		}
@@ -93,7 +93,7 @@ func TestDiscoveryFailure(t *testing.T) {
 func TestAccess(t *testing.T) {
 	s := new(store)
 	uid := strings.Repeat("a", 64)
-	handler := s.handler(uid, false)
+	handler := s.handler(uid, false, nil)
 	check := func(path string, headers []string, status int) {
 		t.Helper()
 		req := httptest.NewRequest("GET", path, nil)

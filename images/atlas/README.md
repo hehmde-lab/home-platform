@@ -1,6 +1,6 @@
 # Atlas
 
-Atlas serves a read-only architecture map at `/atlas/` and redirects `/atlas` there. Go embeds the HTML, CSS, JavaScript and SVG assets in one executable. The UI requires no frontend build, external requests, database or persistent volume.
+Atlas serves the administrator's architecture map and optional CronJob controls at `/atlas/` and redirects `/atlas` there. Go embeds the HTML, CSS, JavaScript and SVG assets in one executable. The UI requires no frontend build, external requests, database or persistent volume.
 
 ## Local preview
 
@@ -37,7 +37,9 @@ Atlas combines an exact base path and its trailing-slash prefix into one route w
 
 Open a scheduled component and confirm **Run now** to start one extra Job. The action requires [platform and application opt-in](../../docs/platform-chart.md#manual-runs). Suspended and busy components have no action. Check the recent runs after an inventory refresh. A successful Job indicates that the process finished successfully. It can include a worker that found nothing to process.
 
-The map service stays read-only. The same binary with `-runner` serves only the protected `POST /atlas/api/runs` action and its health probe. It checks the administrator UID, exact HTTPS origin, JSON content type and an explicit action header. The request carries the namespace, CronJob name and observed revision. The runner reads current Kubernetes state, checks eligibility and derives one deterministic Job name from the source UID, resource version and retained runs. Concurrent submissions of the same revision conflict. No template overrides are accepted. The runner logs a pseudonymous actor, target, Job name and HTTP result. Job history expires independently of the audit log.
+One Atlas process serves the map and `POST /atlas/api/runs` through the same administrator UID check. The action is available only when `ATLAS_MANUAL_RUNS=true` with a valid HTTPS `ATLAS_ORIGIN` in cluster mode. Atlas checks the exact origin, JSON content type and an explicit action header. Demo mode never registers the action.
+
+The request carries the namespace, CronJob name and observed revision. Atlas reads current Kubernetes state, checks eligibility and derives one deterministic Job name from the source UID, resource version and retained runs. Concurrent submissions of the same revision conflict. No template overrides are accepted. Atlas logs a pseudonymous actor, target, Job name and HTTP result. Job history expires independently of the audit log.
 
 The Authentik lock shows **Yes** when every visible Ingress route to an application references the platform’s Authentik middleware on Traefik. Atlas recognizes the namespace’s `platform-forward-auth` reference and the platform’s `atlas-auth` reference. **No** means one or more routes lack that reference. Select a component to check individual routes. Apps without resolved routes have no indicator. Atlas does not inspect middleware definitions or test sign-in. Other access controls may still apply.
 

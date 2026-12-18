@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"fmt"
-	"os"
 	"slices"
 
 	batch "k8s.io/api/batch/v1"
@@ -99,9 +98,9 @@ func summarize(c batch.CronJob, jobs []jobSummary) *schedule {
 	return s
 }
 
-func scheduledWorkload(c batch.CronJob, jobs []jobSummary) node {
-	n := node{ID: "@cronjob/" + c.Namespace + "/" + c.Name, Name: c.Name, Namespace: c.Namespace, Kind: "CronJob", Cron: summarize(c, jobs)}
-	if os.Getenv("ATLAS_MANUAL_RUNS") != "true" {
+func (i inventory) scheduledWorkload(c batch.CronJob) node {
+	n := node{ID: "@cronjob/" + c.Namespace + "/" + c.Name, Name: c.Name, Namespace: c.Namespace, Kind: "CronJob", Cron: summarize(c, i.jobs)}
+	if !i.manualRuns {
 		n.Cron.Revision = ""
 	}
 	app, instance, part := c.Labels[prefix+"name"], c.Labels[prefix+"instance"], c.Labels[prefix+"component"]
