@@ -27,6 +27,8 @@ with patch.object(sys, "path", [str(pathlib.Path(spec.origin).parent), *sys.path
 
 NAME = "home-platform-backup"
 POLICY = "ValidatingAdmissionPolicy"
+EXPORTER = "ghcr.io/hehmde-lab/home-platform/backup"
+RESOLVED = EXPORTER + "@sha256:" + "a" * 64
 
 
 class GuardApi(FakeApi):
@@ -59,7 +61,7 @@ class BackupChart(unittest.TestCase):
                 "-f",
                 "-",
                 "--set",
-                "backup.enabled=true",
+                "backup.enabled=true,backup.resolvedImage=" + RESOLVED,
                 *settings,
             ],
             input=yaml.safe_dump(VALUES),
@@ -150,11 +152,8 @@ class BackupChart(unittest.TestCase):
         self.assertEqual(container["name"], "export")
         self.assertEqual(container["command"][:2], ["/usr/bin/python3", "-c"])
         self.assertIn("signal.SIGTERM", container["command"][2])
-        self.assertRegex(
-            container["image"],
-            r"^ghcr\.io/hehmde-lab/home-platform/backup@sha256:[0-9a-f]{64}$",
-        )
-        self.assertFalse(container["image"].endswith("0" * 64))
+        self.assertEqual(container["image"], RESOLVED)
+        self.assertEqual(container["imagePullPolicy"], "IfNotPresent")
         self.assertFalse({"volumeMounts", "env", "envFrom"} & container.keys())
         self.assertEqual(
             container["securityContext"],
@@ -188,6 +187,25 @@ class BackupChart(unittest.TestCase):
             },
         )
 
+    def test_exporter_requires_resolution_and_preserves_explicit_pin(self):
+        defaults = yaml.safe_load((CHART / "values.yaml").read_text())["backup"]
+        self.assertEqual(defaults["image"], EXPORTER + ":latest")
+        self.assertEqual(defaults["resolvedImage"], "")
+        self.assertIn(
+            "scripts/setup-home-platform.sh",
+            self.render("--set", "backup.resolvedImage=", valid=False),
+        )
+        pin = EXPORTER + "@sha256:" + "b" * 64
+        for resolution in ("", RESOLVED):
+            with self.subTest(resolution=resolution):
+                docs = self.render(
+                    "--set",
+                    f"backup.image={pin},backup.resolvedImage={resolution}",
+                    all_resources=True,
+                )
+                pod = docs["PodTemplate", NAME + "-export"]["template"]["spec"]
+                self.assertEqual(pod["containers"][0]["image"], pin)
+
     def test_backup_settings_and_invalid_inputs(self):
         docs = self.render(
             "--set",
@@ -200,7 +218,12 @@ class BackupChart(unittest.TestCase):
         ]
         self.assertEqual(attrs["home-platform.hehmde.dev/keep-weekly"], "12")
         for option in (
-            "backup.image=ghcr.io/hehmde-lab/home-platform/backup:latest",
+            "backup.image=ghcr.io/other/backup:latest",
+            "backup.image=" + EXPORTER + ":candidate",
+            "backup.resolvedImage=" + EXPORTER + ":latest",
+            "backup.resolvedImage=" + EXPORTER + "@sha256:abc",
+            "backup.resolvedImage=" + RESOLVED.replace("/backup@", "/atlas@"),
+            "backup.resolvedImage=true",
             "backup.image=ghcr.io/hehmde-lab/home-platform/atlas@sha256:" + "b" * 64,
             "backup.schedule=TZ=UTC 10 2 * * *",
             "backup.retention.daily=0",

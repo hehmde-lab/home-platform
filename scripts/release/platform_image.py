@@ -1,4 +1,4 @@
-"""Resolve the promoted Atlas tag using setup's Helm registry login."""
+"""Resolve promoted Home Platform images using setup's Helm registry login."""
 
 import base64
 import http.client
@@ -9,7 +9,7 @@ import sys
 from contextlib import closing
 
 REGISTRY = "ghcr.io"
-REPOSITORY = "hehmde-lab/home-platform/atlas"
+IMAGES = ("atlas", "backup", "kubectl", "mc")
 ACCEPT = ", ".join(
     (
         "application/vnd.oci.image.index.v1+json",
@@ -20,7 +20,7 @@ ACCEPT = ", ".join(
 )
 
 
-def resolve(config):
+def resolve(config, repository):
     auth = config["auths"][REGISTRY]["auth"]
     if not isinstance(auth, str) or b":" not in base64.b64decode(auth, validate=True):
         raise ValueError("Invalid Helm login")
@@ -29,19 +29,19 @@ def resolve(config):
     with closing(http.client.HTTPSConnection(REGISTRY, timeout=20)) as conn:
         conn.request(
             "GET",
-            f"/token?service={REGISTRY}&scope=repository:{REPOSITORY}:pull",
+            f"/token?service={REGISTRY}&scope=repository:{repository}:pull",
             headers={"Authorization": f"Basic {auth}"},
         )
         with conn.getresponse() as response:
             if response.status != 200:
-                raise ValueError("Atlas token request failed")
+                raise ValueError("Image token request failed")
             token = json.loads(response.read(65536))["token"]
             if not isinstance(token, str) or not re.fullmatch(r"[!-~]+", token):
                 raise ValueError("Invalid registry token")
 
         conn.request(
             "HEAD",
-            f"/v2/{REPOSITORY}/manifests/latest",
+            f"/v2/{repository}/manifests/latest",
             headers={"Authorization": f"Bearer {token}", "Accept": ACCEPT},
         )
         with conn.getresponse() as response:
@@ -49,22 +49,26 @@ def resolve(config):
             if response.status != 200 or not re.fullmatch(
                 r"sha256:[a-f0-9]{64}", digest
             ):
-                raise ValueError("Invalid Atlas manifest response")
-            return f"{REGISTRY}/{REPOSITORY}@{digest}"
+                raise ValueError("Invalid manifest response")
+            return digest
 
 
-def main():
+def latest_digest(image):
+    if image not in IMAGES:
+        raise ValueError("Unknown Home Platform image")
     try:
         with open(os.environ["HELM_REGISTRY_CONFIG"], encoding="utf-8") as file:
-            image = resolve(json.load(file))
+            return resolve(json.load(file), f"hehmde-lab/home-platform/{image}")
     except (http.client.HTTPException, OSError, KeyError, TypeError, ValueError):
         # Registry errors and login data may contain credentials.
         sys.exit(
-            "Cannot resolve Atlas :latest from GHCR. Check connectivity and the "
-            "Helm registry login's read:packages access to home-platform/atlas."
+            f"Cannot resolve {image}:latest from GHCR. Check connectivity and the "
+            f"Helm registry login's read:packages access to home-platform/{image}."
         )
-    print(image)
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) != 2 or sys.argv[1] not in IMAGES:
+        sys.exit("Expected a Home Platform image name")
+    name = sys.argv[1]
+    print(f"{REGISTRY}/hehmde-lab/home-platform/{name}@{latest_digest(name)}")

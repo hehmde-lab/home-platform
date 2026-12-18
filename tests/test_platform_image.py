@@ -1,9 +1,7 @@
 """Check the private registry boundary without sending network requests."""
 
 import base64
-import contextlib
 import http.client
-import io
 import json
 import os
 from pathlib import Path
@@ -11,9 +9,9 @@ import runpy
 import unittest
 from unittest.mock import MagicMock, mock_open, patch
 
-main = runpy.run_path(
-    str(Path(__file__).resolve().parents[1] / "scripts/release/atlas-image.py")
-)["main"]
+latest_digest = runpy.run_path(
+    str(Path(__file__).resolve().parents[1] / "scripts/release/platform_image.py")
+)["latest_digest"]
 LOGIN = base64.b64encode(b"fixture:private-password").decode()
 CONFIG = {"auths": {"ghcr.io": {"auth": LOGIN}}}
 DIGEST = "sha256:" + "9" * 64
@@ -27,28 +25,21 @@ def response(status=200, body=b'{"token":"private-bearer"}', digest=DIGEST):
     return result
 
 
-class AtlasImageTest(unittest.TestCase):
+class PlatformImageTest(unittest.TestCase):
     def setUp(self):
         factory = self.enterContext(patch("http.client.HTTPSConnection"))
         self.factory = factory
         self.conn = factory.return_value
         self.enterContext(patch.dict(os.environ, HELM_REGISTRY_CONFIG="registry.json"))
 
-    def run_resolver(self, config=CONFIG):
-        output = io.StringIO()
-        with (
-            patch("builtins.open", mock_open(read_data=json.dumps(config))),
-            contextlib.redirect_stdout(output),
-        ):
-            main()
-        return output.getvalue().strip()
+    def run_resolver(self, config=CONFIG, image="atlas"):
+        with patch("builtins.open", mock_open(read_data=json.dumps(config))):
+            return latest_digest(image)
 
     def test_exchange_scoped_login_for_latest_manifest_digest(self):
         manifest = response()
         self.conn.getresponse.side_effect = [response(), manifest]
-        self.assertEqual(
-            self.run_resolver(), "ghcr.io/hehmde-lab/home-platform/atlas@" + DIGEST
-        )
+        self.assertEqual(self.run_resolver(), DIGEST)
         self.factory.assert_called_once_with("ghcr.io", timeout=20)
         auth, head = self.conn.request.call_args_list
         self.assertEqual(
@@ -67,6 +58,30 @@ class AtlasImageTest(unittest.TestCase):
         self.assertIn("application/vnd.oci.image.index.v1+json", headers["Accept"])
         manifest.getheader.assert_called_once_with("Docker-Content-Digest", "")
         self.conn.close.assert_called_once()
+
+    def test_platform_packages_use_separate_pull_scopes(self):
+        for name in ("backup", "mc", "kubectl"):
+            with self.subTest(name=name):
+                self.conn.reset_mock()
+                self.conn.getresponse.side_effect = [response(), response()]
+                self.assertEqual(self.run_resolver(image=name), DIGEST)
+                auth, manifest = self.conn.request.call_args_list
+                self.assertEqual(
+                    auth.args[1],
+                    f"/token?service=ghcr.io&scope=repository:hehmde-lab/home-platform/{name}:pull",
+                )
+                self.assertEqual(
+                    manifest.args[1],
+                    f"/v2/hehmde-lab/home-platform/{name}/manifests/latest",
+                )
+
+    def test_unknown_repository_never_reads_registry_login(self):
+        with patch("builtins.open") as read:
+            for name in ("", "example", "../mc", "backup:push", "mc&scope=extra"):
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    latest_digest(name)
+            read.assert_not_called()
+        self.factory.assert_not_called()
 
     def test_no_redirect_fallback_or_credential_disclosure(self):
         for responses in (

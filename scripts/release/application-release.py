@@ -255,6 +255,28 @@ def registry_secret(settings, manifest):
     return name
 
 
+def select_provision_images(tools, tmp):
+    """Pin only the default helpers used by this registration's provisioning Jobs."""
+    if not tools.get("jobs"):
+        return
+    overrides = {}
+    for name, section, key, needed in (
+        ("kubectl", "tooling", "kubectlImage", tools["database"] or tools["media"]),
+        ("mc", "silo", "clientImage", tools["media"]),
+    ):
+        image = tools[name]
+        if (
+            needed
+            and image.get("repository") == f"ghcr.io/hehmde-lab/home-platform/{name}"
+            and image.get("tag") == "latest"
+        ):
+            from platform_image import latest_digest
+
+            overrides[section] = {key: {"tag": latest_digest(name)}}
+    if overrides:
+        (tmp / "provision-images.json").write_text(json.dumps(overrides))
+
+
 def write_icon(output, data):
     if data is not None:
         if not 0 < len(data) <= 32768:
@@ -374,6 +396,7 @@ def main():
         settings = preflight_settings(sys.stdin.read())
         print(registry_secret(settings, manifest))
         select_icon(settings, Path(tmp))
+        select_provision_images(settings.get("tools", {}), Path(tmp))
         return
     if command == "local-icon":
         local_icon(*args)

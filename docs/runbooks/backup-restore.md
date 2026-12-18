@@ -52,7 +52,7 @@ the disk and keys before recovery. Never delete the directory to retry a wipe.
    before upgrading. Use the [manual procedure](#capture-a-consistent-recovery-point)
    if the scheduled backup is unavailable.
 2. With no active backup, follow the [platform upgrade procedure](../platform-chart.md).
-   Check that `platform/ghcr-pull` can pull the private backup package and
+   Check that the host Helm login and `platform/ghcr-pull` can read the private backup package and
    that the root-only files `POSTGRES_PASSWORD`, `MINIO_ROOT_USER` and
    `MINIO_ROOT_PASSWORD` in `/root/home-platform-credentials` match the
    current service credentials. Keep them synchronized during rotation.
@@ -71,11 +71,17 @@ the disk and keys before recovery. Never delete the directory to retry a wipe.
    On failure retain the disk and keys. Use the paired previous scripts and
    chart for rollback. Never repeat disk enrollment to repair an upgrade.
 
-The export protocol is versioned. On compatible releases, changing the
-[image pin and policy](../platform-chart.md) in the chart updates subsequent
-runs without editing the host scripts. The host validates positive retention
-counts and checks the approved repository and digest format on every run.
-The chart defaults for an enrolled host are equivalent to this override.
+The export protocol is versioned. Setup resolves `ghcr.io/hehmde-lab/home-platform/backup:latest`
+once per run. The PodTemplate keeps that digest until the next upgrade.
+The host validates positive retention counts and checks the approved repository
+and digest format before sending credentials. Direct Helm installs with backup
+enabled must supply a digest. Managed setup supplies it automatically.
+
+Older setup versions saved the chart's default digest as `backup.image`.
+When it matches the original chart, setup resumes tracking `latest`. A different
+saved digest remains pinned. To keep a specific build, set `backup.image` to
+its full digest reference. Setup preserves the schedule and retention settings.
+An enrolled host uses these defaults.
 
 ```yaml
 backup:

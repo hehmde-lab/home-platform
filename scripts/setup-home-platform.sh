@@ -8,6 +8,8 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 PLATFORM_CHART='oci://ghcr.io/hehmde-lab/home-platform/charts/home-platform'
 ATLAS_LATEST='ghcr.io/hehmde-lab/home-platform/atlas:latest'
 ATLAS_DIGEST='^ghcr[.]io/hehmde-lab/home-platform/atlas@sha256:[a-f0-9]{64}$'
+BACKUP_LATEST='ghcr.io/hehmde-lab/home-platform/backup:latest'
+BACKUP_DIGEST='^ghcr[.]io/hehmde-lab/home-platform/backup@sha256:[a-f0-9]{64}$'
 . "$SCRIPT_DIR/lib/k3s-encryption-check.sh"
 . "$SCRIPT_DIR/lib/platform-credentials.sh"
 
@@ -95,11 +97,16 @@ initialize_host() {
   architecture=$(uname -m)
 }
 
+chart_section() {
+  awk -v header="$1:" '/^[^ #]/ {selected=($1==header)} selected'
+}
+
 atlas_chart_default() {
-  local image
-  image=$(awk '$1 == "managedImage:" {print $2}' <<<"$1")
+  local image atlas
+  atlas=$(chart_section atlas <<<"$1")
+  image=$(awk '$1 == "managedImage:" {print $2}' <<<"$atlas")
   if [[ $image == "$ATLAS_LATEST" ]]; then
-    grep -Eq '^  resolvedImage: ""[[:space:]]*$' <<<"$1" ||
+    grep -Eq '^  resolvedImage: ""[[:space:]]*$' <<<"$atlas" ||
       fail 'Published Atlas chart cannot accept a resolved image.'
   elif [[ ! $image =~ $ATLAS_DIGEST ]]; then
     fail 'Cannot verify the managed Atlas image.'
@@ -111,6 +118,8 @@ resolve_platform_chart() {
   local path chart_metadata chart_values
   atlas_image=
   resolved_image=
+  backup_image=
+  backup_args=()
   for path in /root/.config /root/.config/helm /root/.config/helm/registry "$HELM_REGISTRY_CONFIG"; do
     [[ ! -L $path ]] || fail "Refusing symlinked Helm config path: $path"
   done
@@ -127,14 +136,7 @@ resolve_platform_chart() {
   echo "Using platform chart version $chart_version from commit $chart_source."
 
   chart_values=$(helm show values "$PLATFORM_CHART" --version "$chart_version")
-  if $backup_enabled; then
-    [[ $architecture == aarch64 ]] || fail 'The managed backup export image requires ARM64.'
-    grep -Eq '^  prepareGuard: false[[:space:]]*$' <<<"$chart_values" ||
-      fail 'Published chart lacks backup support. Check chart publication before setup.'
-    backup_image=$(awk '/^backup:/ {in_backup=1; next} /^[^ ]/ {in_backup=0} in_backup && /^  image:/ {print $2}' <<<"$chart_values")
-    [[ $backup_image =~ ^ghcr[.]io/hehmde-lab/home-platform/backup@sha256:[a-f0-9]{64}$ ]] ||
-      fail 'Published chart lacks a pinned backup exporter. Check chart publication before setup.'
-  fi
+  backup_defaults=$(chart_section backup <<<"$chart_values")
   if ! grep -Eq '^[[:space:]]+sharedGatewayProvider: false[[:space:]]*$' <<<"$chart_values"; then
     fail 'Cannot verify shared gateway provider support in the published platform chart.'
   fi
@@ -294,23 +296,61 @@ prepare_atlas_upgrade() {
   previous_image=
 }
 
+published_values() {
+  local version=$1 source=$2 metadata
+  metadata=$(helm show chart "$PLATFORM_CHART" --version "$version") || return 1
+  [[ $(awk '/^version:/ {gsub(/"/, "", $2); print $2}' <<<"$metadata") == "$version" &&
+  $(awk '/^appVersion:/ {gsub(/"/, "", $2); print $2}' <<<"$metadata") == "$source" ]] ||
+    fail 'Home Platform chart identity differs from the published release.'
+  helm show values "$PLATFORM_CHART" --version "$version"
+}
+
 failed_atlas_image() {
-  local revision=$1 version=$2 source=$3 metadata defaults image=$atlas_image
+  local revision=$1 version=$2 source=$3 defaults image=$atlas_image
   # The latest chart may have advanced after the failed attempt. Verify that
   # attempt against its own published chart, not today's tag or default.
   if [[ $version != "$chart_version" ]]; then
-    metadata=$(helm show chart "$PLATFORM_CHART" --version "$version") || return 1
-    [[ $(awk '/^version:/ {gsub(/"/, "", $2); print $2}' <<<"$metadata") == "$version" &&
-    $(awk '/^appVersion:/ {gsub(/"/, "", $2); print $2}' <<<"$metadata") == "$source" ]] ||
-      fail 'Failed Home Platform chart identity differs from the published release.'
-    defaults=$(helm show values "$PLATFORM_CHART" --version "$version") || return 1
+    defaults=$(published_values "$version" "$source") || return 1
     image=$(atlas_chart_default "$defaults") || return 1
   fi
   platform_values "$revision" | python3 "$SCRIPT_DIR/release/platform-release.py" failed-image "$image"
 }
 
+resolve_backup_image() {
+  local pin=${state[backup_pin]:-} default identity version source previous
+  [[ $architecture == aarch64 ]] || fail 'The managed backup export image requires ARM64.'
+  grep -Eq '^  prepareGuard: false[[:space:]]*$' <<<"$backup_defaults" ||
+    fail 'Published chart lacks backup support. Check chart publication before setup.'
+  default=$(awk '/^  image:/ {print $2}' <<<"$backup_defaults")
+  if [[ $default == "$BACKUP_LATEST" ]]; then
+    grep -Eq '^  resolvedImage: ""[[:space:]]*$' <<<"$backup_defaults" ||
+      fail 'Published backup chart cannot accept a resolved image.'
+  elif [[ ! $default =~ $BACKUP_DIGEST ]]; then
+    fail 'Cannot verify the published backup image.'
+  fi
+
+  # Older setup saved the chart default as an override. Only migrate that
+  # exact value, using the deployed chart even during failed Atlas recovery.
+  if [[ -n $pin && ${state[legacy_backup]:-false} == true ]]; then
+    identity=$(python3 "$SCRIPT_DIR/release/platform-release.py" deployed-chart "$chart_version" <<<"$1")
+    read -r version source <<<"$identity"
+    previous=$(published_values "$version" "$source" | chart_section backup | awk '/^  image:/ {print $2}')
+    [[ $previous =~ $BACKUP_DIGEST ]] || fail 'Cannot verify the previous backup image.'
+    if [[ $pin == "$previous" ]]; then pin=; fi
+  fi
+  if [[ -z $pin && $default == "$BACKUP_LATEST" ]]; then
+    backup_image=$(python3 "$SCRIPT_DIR/release/platform_image.py" backup)
+    [[ $backup_image =~ $BACKUP_DIGEST ]] || fail 'Invalid resolved backup image.'
+    backup_args=(--set-string "backup.image=$BACKUP_LATEST" --set-string "backup.resolvedImage=$backup_image")
+  else
+    backup_image=${pin:-$default}
+    backup_args=(--set-string "backup.image=$backup_image")
+  fi
+  echo "Using backup image $backup_image."
+}
+
 inspect_installation() {
-  local requested=$1 marker snapshot key value condition failed revision=''
+  local requested=$1 marker snapshot key value condition failed revision='' history=''
   local failure failed_version failed_source failed_image='' selected=$atlas_image
   marker=$(kubectl -n platform get configmap home-platform-fresh-install --ignore-not-found -o name)
   upgrading=false
@@ -322,8 +362,8 @@ inspect_installation() {
   if [[ -n $failure ]]; then
     repair_mode=required
     read -r failed failed_version failed_source <<<"$failure"
-    revision=$(helm history home-platform --namespace platform --max 2 -o json |
-      python3 "$SCRIPT_DIR/release/platform-release.py" history "$failed_version" "$failed_source" "$failed")
+    history=$(helm history home-platform --namespace platform --max 2 -o json)
+    revision=$(python3 "$SCRIPT_DIR/release/platform-release.py" history "$failed_version" "$failed_source" "$failed" <<<"$history")
     failed_image=$(failed_atlas_image "$failed" "$failed_version" "$failed_source")
   fi
   check_storage
@@ -351,9 +391,12 @@ inspect_installation() {
   fi
   # Resolve once for the whole run. Passing the digest alone does not install
   # Atlas before its administrator identity is available.
+  if [[ -z $backup_image && ($backup_enabled == true || ${state[backup]:-false} == true) ]]; then
+    resolve_backup_image "${history:-$release_listing}"
+  fi
   if [[ $atlas_image == "$ATLAS_LATEST" && ${state[managed]:-true} == true ]]; then
     if [[ -z $resolved_image ]]; then
-      resolved_image=$(python3 "$SCRIPT_DIR/release/atlas-image.py")
+      resolved_image=$(python3 "$SCRIPT_DIR/release/platform_image.py" atlas)
       [[ $resolved_image =~ $ATLAS_DIGEST ]] || fail 'Invalid resolved Atlas image.'
       echo "Using Atlas image $resolved_image."
     fi
@@ -419,6 +462,7 @@ prepare_installation() {
 upgrade_platform() {
   local args=(upgrade --install home-platform "$PLATFORM_CHART" --version "$chart_version" --namespace platform)
   if $upgrading; then args+=(--reset-then-reuse-values); fi
+  args+=("${backup_args[@]}")
   if [[ -n $resolved_image && ${state[managed]:-true} == true ]]; then
     args+=(--set-string "atlas.resolvedImage=$resolved_image")
     args+=(--set-string "atlas.resolvedIconImage=$resolved_image")
@@ -466,7 +510,7 @@ apply_stage() {
     if [[ $default_manual_runs == true ]]; then args+=(--set atlas.manualRunsEnabled=true); fi
   fi
   if $backup_enabled; then
-    args+=(--set-string "backup.image=$backup_image" --set backup.enabled=true)
+    args+=(--set backup.enabled=true)
     local guard
     guard=$(kubectl get validatingadmissionpolicybinding home-platform-backup --ignore-not-found -o name)
     if [[ -z $guard ]]; then
@@ -539,11 +583,11 @@ main() {
     echo 'Verify the assigned gateway address, DNS and TLS before enabling application routes.'
   fi
   echo 'Platform and Tailscale operator deployments rolled out; verify the operator node in the Tailscale console.'
-  if $backup_enabled; then
+  if [[ -n $backup_image ]]; then
     kubectl -n home-platform-backup get cronjob home-platform-backup -o name
     local installed_image
     installed_image=$(kubectl -n platform get podtemplate home-platform-backup-export -o jsonpath='{.template.spec.containers[0].image}')
-    [[ $installed_image == "$backup_image" ]] || fail 'Live backup exporter image differs from the selected chart.'
+    [[ $installed_image == "$backup_image" ]] || fail 'Live backup exporter image differs from the selected digest.'
     echo 'Backup schedule installed. Verify a recovery point and keep /etc/home-platform/backup securely offline.'
   fi
   configure_atlas_metrics

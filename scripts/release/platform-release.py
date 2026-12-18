@@ -6,6 +6,8 @@ import sys
 
 ATLAS_IMAGE = r"ghcr\.io/hehmde-lab/home-platform/atlas@sha256:[a-f0-9]{64}"
 ATLAS_LATEST = "ghcr.io/hehmde-lab/home-platform/atlas:latest"
+BACKUP_IMAGE = r"ghcr\.io/hehmde-lab/home-platform/backup@sha256:[a-f0-9]{64}"
+BACKUP_LATEST = "ghcr.io/hehmde-lab/home-platform/backup:latest"
 ATLAS_CONFLICT = (
     'Upgrade "home-platform" failed: conflict occurred while applying object '
     "platform/platform-atlas apps/v1, Kind=Deployment: Apply failed with 1 conflict: "
@@ -231,6 +233,19 @@ def flag(section, key, default=False):
     return value
 
 
+def backup_state(values, overrides):
+    backup = values.get("backup", {})
+    enabled = flag(backup, "enabled")
+    image = overrides.get("backup", {}).get("image", BACKUP_LATEST)
+    if image != BACKUP_LATEST and not re.fullmatch(BACKUP_IMAGE, image):
+        raise ValueError("Invalid backup image override.")
+    return {
+        "backup": enabled,
+        "backup_pin": "" if image == BACKUP_LATEST else image,
+        "legacy_backup": enabled and "resolvedImage" not in backup,
+    }
+
+
 def default_manual_runs(overrides, published_image):
     atlas = overrides.get("atlas", {})
     if not isinstance(atlas, dict):
@@ -301,6 +316,16 @@ def main():
         )
     elif sys.argv[1] == "history":
         print(recovery_revision(data, sys.argv[2], sys.argv[3], int(sys.argv[4])))
+    elif sys.argv[1] == "deployed-chart":
+        # First row of the verified release listing or two-revision history.
+        release = data[0]
+        check_version(release["chart"], sys.argv[2])
+        source = release.get("app_version", "")
+        if release.get("status") != "deployed" or not re.fullmatch(
+            "[a-f0-9]{40}", source
+        ):
+            raise ValueError("Cannot verify the deployed backup chart.")
+        print(release["chart"].removeprefix("home-platform-"), source)
     elif sys.argv[1] == "patch":
         patch = atlas_patch(data, sys.argv[2], required=sys.argv[3] != "optional")
         if patch:
@@ -310,6 +335,7 @@ def main():
     elif sys.argv[1] == "state":
         values, overrides = data
         state = identity_state(values, sys.argv[2])
+        state.update(backup_state(values, overrides))
         if sys.argv[3]:
             state["manual"] = default_manual_runs(overrides, sys.argv[3])
             state["managed"] = managed_selection(values, overrides)

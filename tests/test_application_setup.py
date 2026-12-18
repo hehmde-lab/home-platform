@@ -65,6 +65,17 @@ class ApplicationSetupTest(unittest.TestCase):
         self.values.parent.mkdir()
         self.values.write_text("{}")
         self.log = root / "upgrades"
+        self.resolutions = root / "resolutions"
+        (self.script.parent / "release/platform_image.py").write_text("""
+import os
+def latest_digest(name):
+    assert os.environ["HELM_REGISTRY_CONFIG"]
+    with open(os.environ["RESOLUTIONS"], "a") as trace:
+        print(name, file=trace)
+    if os.getenv("FAIL_RESOLVE") == name:
+        raise SystemExit("Cannot resolve provisioning image")
+    return "sha256:" + {"kubectl": "a", "mc": "b"}[name] * 64
+""")
         kubectl = root / "kubectl"
         kubectl.write_text("""#!/usr/bin/env python3
 import os, sys
@@ -140,6 +151,10 @@ elif args[0] == "get":
     print(json.dumps({"gateway":{"origin":os.environ["OLD_ORIGIN"], **routes}}))
 elif args[0] == "upgrade":
     files = [Path(args[i + 1]) for i, arg in enumerate(args) if arg == "-f"]
+    for path in files:
+        if path.name == "provision-images.json":
+            assert "--install" in args
+            assert json.loads(path.read_text()) == json.loads(os.environ["EXPECTED_TOOLS"])
     icons = [f for f in files if f.name == "icon.json"]
     if "CHECK_ICON" in os.environ and "--install" in args:
         assert len(icons) == 1
@@ -171,6 +186,7 @@ else:
             "PORTAL": self.portal("portal.sample.ts.net"),
             "OLD_ORIGIN": ORIGIN,
             "LOG": str(self.log),
+            "RESOLUTIONS": str(self.resolutions),
             "HELM": shutil.which("helm"),
             "SECRET_LOG": str(root / "secret-log"),
             "PATH": f"{root}:{os.environ['PATH']}",
@@ -233,6 +249,57 @@ else:
         self.assertNotIn("-f", opened)
         self.assertIn("gateway.routesEnabled=true", opened)
         self.assertIn("gateway.policyConfigured=true", opened)
+
+    def test_provision_images_follow_merged_values_once_per_deploy(self):
+        kubectl = {"tooling": {"kubectlImage": {"tag": "sha256:" + "a" * 64}}}
+        mc = {"silo": {"clientImage": {"tag": "sha256:" + "b" * 64}}}
+        override = self.log.parent / "tools.yaml"
+        self.values.write_text(
+            "infrastructure: {database: {enabled: true}, media: {enabled: true}}"
+        )
+        for settings, images, expected in (
+            ({}, ["kubectl", "mc"], kubectl | mc),
+            ({"infrastructure": {"media": {"enabled": False}}}, ["kubectl"], kubectl),
+            (
+                {"infrastructure": {"database": {"enabled": False}}},
+                ["kubectl", "mc"],
+                kubectl | mc,
+            ),
+            ({"tooling": {"kubectlImage": {"tag": "sha256:" + "d" * 64}}}, ["mc"], mc),
+            (
+                {"silo": {"clientImage": {"repository": "example.org/mc"}}},
+                ["kubectl"],
+                kubectl,
+            ),
+            ({"infrastructure": {"runProvisionJobs": False}}, [], {}),
+        ):
+            with self.subTest(settings=settings):
+                self.resolutions.unlink(missing_ok=True)
+                override.write_text(json.dumps(settings))
+                closed, opened = self.invoke(
+                    "--overrides", str(override), EXPECTED_TOOLS=json.dumps(expected)
+                )
+                resolved = (
+                    self.resolutions.read_text().splitlines()
+                    if self.resolutions.exists()
+                    else []
+                )
+                self.assertEqual(resolved, images)
+                self.assertEqual(
+                    any(arg.endswith("provision-images.json") for arg in closed),
+                    bool(images),
+                )
+                self.assertIn("--reset-then-reuse-values", opened)
+                self.assertNotIn("-f", opened)
+
+    def test_provision_lookup_failure_precedes_cluster_writes(self):
+        self.values.write_text(
+            "registryPullSecret: {enabled: true}\ninfrastructure: {media: {enabled: true}}"
+        )
+        self.assertFalse(self.invoke("register", FAIL_RESOLVE="mc", success=False))
+        self.assertIn("Cannot resolve provisioning image", self.error)
+        self.assertFalse(self.log.with_suffix(".applied").exists())
+        self.assertFalse(self.helm_calls("upgrade"))
 
     def test_optional_icon_resolves_next_to_values_and_only_on_registration(self):
         icon = self.values.with_name("platform-icon.png")

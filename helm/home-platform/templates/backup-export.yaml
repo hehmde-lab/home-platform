@@ -11,8 +11,12 @@
     .Values.networkPolicy.enabled .Values.networkPolicy.defaultDenyIngress) }}
 {{- fail "backup requires postgres:5432, silo:9000 and default-deny NetworkPolicies in platform" }}
 {{- end }}
-{{- if not (and (kindIs "string" $backup.image) (regexMatch "^ghcr[.]io/hehmde-lab/home-platform/backup@sha256:[0-9a-f]{64}$" $backup.image)) }}
-{{- fail "backup.image must pin the published Home Platform backup image by digest" }}
+{{- $image := $backup.image }}
+{{- if and (kindIs "string" $image) (eq $image "ghcr.io/hehmde-lab/home-platform/backup:latest") }}
+{{- $image = $backup.resolvedImage }}
+{{- end }}
+{{- if not (and (kindIs "string" $image) (regexMatch "^ghcr[.]io/hehmde-lab/home-platform/backup@sha256:[0-9a-f]{64}$" $image)) }}
+{{- fail "Backup requires a published exporter digest. Run scripts/setup-home-platform.sh to resolve latest into backup.resolvedImage or pin backup.image to ghcr.io/hehmde-lab/home-platform/backup@sha256:<digest>." }}
 {{- end }}
 {{- if not (kindIs "map" $backup.retention) }}{{ fail "backup.retention must be a map" }}{{ end }}
 {{- if ne (len $backup.retention) 3 }}{{ fail "backup.retention requires daily, weekly and monthly counts" }}{{ end }}
@@ -49,7 +53,7 @@ template:
       seccompProfile: { type: RuntimeDefault }
     containers:
       - name: export
-        image: {{ $backup.image | quote }}
+        image: {{ $image | quote }}
         imagePullPolicy: IfNotPresent
         # PID 1 must handle SIGTERM while the host runs the export via exec.
         command:

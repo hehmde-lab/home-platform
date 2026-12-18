@@ -48,7 +48,7 @@ Before approving a quota, compare total bucket limits with actual free space, da
 
 ### Removable backups
 
-Scheduled, Atlas and USB requests share the [backup CronJob](runbooks/backup-restore.md). A dedicated restricted namespace isolates Atlas's permission to request a run. The chart defines the UTC schedule, retention policy and pinned [exporter image](images.md).
+Scheduled, Atlas and USB requests share the [backup CronJob](runbooks/backup-restore.md). A dedicated restricted namespace isolates Atlas's permission to request a run. The chart defines the UTC schedule and retention policy. Platform setup resolves the latest promoted [exporter image](images.md) and stores its digest in the PodTemplate.
 
 The Debian watcher serializes requests. With the enrolled disk unlocked it creates one temporary exporter Pod from the administrator-controlled template in `platform`. The exporter streams PostgreSQL dumps and Silo objects to the host through Kubernetes exec. It has no host mounts, API token or inbound service. Only the host takes the K3s snapshot, handles recovery files, operates the LUKS2 volume and writes Restic snapshots. Keep an independent copy of the keys offline.
 

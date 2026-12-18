@@ -4,7 +4,7 @@ The managed server uses upstream PostgreSQL, Silo and Authentik images. Home Pla
 
 ## Implemented
 
-[Platform defaults](../helm/home-platform/values.yaml) and [application defaults](../helm/application/values.yaml) define image selection. Managed setup uses the **published chart version** and resolves the Atlas release independently. Check the effective values before rollout.
+[Platform defaults](../helm/home-platform/values.yaml) and [application defaults](../helm/application/values.yaml) define image selection. Managed setup selects the published chart and resolves each required Home Platform image independently. Check the effective values before rollout.
 
 | Image | Where and why it runs |
 | --- | --- |
@@ -47,18 +47,21 @@ Adding, editing or deleting a file in a directory counts. Moving a file between 
 
 There is no weekly or manual full rebuild. Retry a failed image job from its original GitHub Actions run only if no newer build has superseded it. Rerunning an older job can move `latest` backwards. Review upstream security updates and change the affected Dockerfile or dependency pin to publish a new build.
 
-Atlas uses `ghcr.io/hehmde-lab/home-platform/atlas:latest`. The workflow promotes the scanned build to that tag. Review the `trivy-atlas` artifact and keep the exact dashboard icon endpoint covered by the Atlas build tests. A new image release needs no chart edit or republication.
+The workflow promotes each scanned build to `ghcr.io/hehmde-lab/home-platform/<image>:latest`. A new image release needs no chart edit or republication. Each setup script resolves the tools it needs once per run using the host Helm registry login. It records the selected digests in Helm so all stages use the same builds. Publishing a new image leaves running installations unchanged.
 
-[Managed ARM64 setup](platform-chart.md#atlas) resolves the tag once per run and records the digest in Helm. A running managed installation stays on that digest until the next setup. Keep the previous digest for rollback. To hold a specific release, set `atlas.image` to the full digest reference from the artifact's `image.txt`.
+| Setup script | Default images | How to retain a specific release |
+| --- | --- | --- |
+| [Platform](../scripts/setup-home-platform.sh) | Atlas on ARM64 and the backup exporter for enrolled or already enabled backups | Set `atlas.image` or `backup.image` to the full repository and digest reference from the corresponding artifact's `image.txt`. |
+| [Application](../scripts/setup-application.sh) | `kubectl` for database or media provisioning and `mc` for media provisioning | Set `tooling.kubectlImage.tag` or `silo.clientImage.tag` to the `sha256:…` digest. Custom repositories and tags retain their configured values. |
 
-For the backup exporter, build locally with `docker build --platform linux/arm64 ./images/backup`. Review the `trivy-backup` artifact and set `backup.image` to the full `ghcr.io/hehmde-lab/home-platform/backup@sha256:…` reference from `image.txt` in the [backup PodTemplate](runbooks/backup-restore.md). Publish the image before the chart update. A PodTemplate image update applies to future exports. Keep the matching host scripts and prior image digest for rollback.
+Review the matching `trivy-<image>` artifacts. Keep the exact dashboard icon endpoint covered by Atlas build tests. For the backup exporter, build locally with `docker build --platform linux/arm64 ./images/backup`. The [backup PodTemplate](runbooks/backup-restore.md#install-or-upgrade-the-exporter) stores the resolved digest for future exports. Keep the matching host scripts and prior digest for rollback.
 
 ## Select and update a build
 
 1. Verify architecture support for every image. The publishing workflows target `linux/arm64`. Server initialization also supports AMD64, which requires compatible images and reviewed chart overrides.
 2. Review upstream advisories separately from the helper scans. Trivy reports HIGH and CRITICAL findings. Their presence alone does not block promotion. A rebuild does not automatically advance upstream source pins.
 3. Confirm namespace-local pull credentials. For private images, the application chart can reference `ghcr-pull` in both the platform and app namespaces. Helm registry login is separate. See [chart conventions](../helm/application/README.md).
-4. Record old and new digests. The tools use `ghcr.io/hehmde-lab/home-platform/{mc,kubectl}` with `latest` and `Always` by default. A new Job can pull a different build under the same tag. For reproducibility set the helper's `tag` to the full `sha256:…` digest. App containers use `image.digest` instead.
+4. Record old and new digests. Direct Helm renders of the application chart use `latest` and `Always` for the provisioning tools by default. Managed registration resolves these tags before creating Jobs. App containers use `image.digest` separately.
 5. Test provisioning, identity checks and signed object operations in isolation. Verify a [recoverable backup](runbooks/backup-restore.md) and schedule downtime for shared server restarts.
 
 Keep prior images available. Rolling Helm back to a mutable tag can still select a newer build. Check storage and schema compatibility before reverting a server image.

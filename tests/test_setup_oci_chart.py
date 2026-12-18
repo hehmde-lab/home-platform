@@ -17,7 +17,9 @@ BASH = r"C:\Program Files\Git\bin\bash.exe" if os.name == "nt" else shutil.which
 SHA = "a" * 40
 ATLAS_LATEST = "ghcr.io/hehmde-lab/home-platform/atlas:latest"
 ATLAS_IMAGE = "ghcr.io/hehmde-lab/home-platform/atlas@sha256:" + "b" * 64
+BACKUP_LATEST = "ghcr.io/hehmde-lab/home-platform/backup:latest"
 BACKUP_IMAGE = "ghcr.io/hehmde-lab/home-platform/backup@sha256:" + "c" * 64
+OLD_BACKUP = "ghcr.io/hehmde-lab/home-platform/backup@sha256:" + "d" * 64
 
 
 class SetupOciTests(unittest.TestCase):
@@ -44,7 +46,12 @@ class SetupOciTests(unittest.TestCase):
           'version --short') echo v4.3.2 ;;
           'show values')
             echo 'backup:'
-            echo "  image: $TEST_BACKUP_IMAGE"
+            if [[ ${TEST_PREVIOUS_BACKUP:-} && $* == *'--version 0.43.1'* ]]; then
+              echo "  image: $TEST_PREVIOUS_BACKUP"
+            else
+              echo "  image: $TEST_BACKUP_IMAGE"
+              if [[ $TEST_BACKUP_IMAGE == *:latest && ! ${TEST_NO_BACKUP_RESOLUTION:-} ]]; then echo '  resolvedImage: ""'; fi
+            fi
             [[ ${TEST_NO_BACKUP:-} ]] || echo '  prepareGuard: false'
             echo '    registrationGuardUpgrade: false'
             echo 'atlas:'
@@ -63,6 +70,11 @@ class SetupOciTests(unittest.TestCase):
             [[ ${TEST_OLD_CHART:-} ]] || echo '    sharedGatewayProvider: false' ;;
           'show chart')
             [[ -f $AUTH_FILE ]] || exit 1
+            if [[ ${TEST_PREVIOUS_BACKUP:-} && $* == *'--version 0.43.1'* ]]; then
+              echo "appVersion: ${TEST_PREVIOUS_SOURCE:-dddddddddddddddddddddddddddddddddddddddd}"
+              echo 'version: 0.43.1'
+              exit 0
+            fi
             if [[ ${TEST_OLD_DIGEST:-} && $* == *'--version 0.45.1'* ]]; then
               echo "appVersion: ${TEST_OLD_SOURCE:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}"
               echo 'version: 0.45.1'
@@ -130,7 +142,7 @@ class SetupOciTests(unittest.TestCase):
         if [[ $* == '-n platform get configmap/atlas-host-metrics '* && ${TEST_NO_PUBLISHER:-} ]]; then exit 1; fi
         if [[ $* == 'get validatingadmissionpolicy platform-protect-application-registration '* ]]; then echo "${TEST_GUARD:-multi}"; fi
         if [[ $* == 'get validatingadmissionpolicybinding home-platform-backup '* && ${TEST_BACKUP_GUARD:-} ]]; then echo home-platform-backup; fi
-        if [[ $* == '-n platform get podtemplate home-platform-backup-export '* ]]; then echo "${TEST_INSTALLED_IMAGE:-$TEST_BACKUP_IMAGE}"; fi
+        if [[ $* == '-n platform get podtemplate home-platform-backup-export '* ]]; then echo "${TEST_INSTALLED_IMAGE:-$TEST_BACKUP_RESOLVED}"; fi
         if [[ $* == '-n platform get configmaps -o name' ]]; then
           [[ -z ${TEST_CONFIGMAP_ERROR:-} ]] || exit 1
           echo "${TEST_CONFIGMAPS:-}"
@@ -174,7 +186,13 @@ class SetupOciTests(unittest.TestCase):
         self.stub(
             "python3",
             '''if [[ $1 == -c || $1 == *platform-release.py ]]; then exec "$REAL_PYTHON" "$@"; fi
-        if [[ $1 == *atlas-image.py ]]; then
+        if [[ $1 == *platform_image.py && $2 == backup ]]; then
+          echo "resolve backup" >> "$TRACE"
+          [[ -n $HELM_REGISTRY_CONFIG && ! ${TEST_BACKUP_RESOLVE_FAIL:-} ]] || exit 1
+          echo "$TEST_BACKUP_RESOLVED"
+          exit 0
+        fi
+        if [[ $1 == *platform_image.py && $2 == atlas ]]; then
           echo "resolve Atlas" >> "$TRACE"
           [[ -n $HELM_REGISTRY_CONFIG && ! ${TEST_RESOLVE_FAIL:-} ]] || exit 1
           echo "$TEST_RESOLVED"
@@ -216,7 +234,7 @@ class SetupOciTests(unittest.TestCase):
         (self.root / "scripts/tailscale/tailscale-bootstrap.py").touch()
         (self.root / "scripts/tailscale/tailscale-domain.py").touch()
         (self.root / "scripts/tailscale/tailscale-approve-gateway.py").touch()
-        (self.root / "scripts/release/atlas-image.py").touch()
+        (self.root / "scripts/release/platform_image.py").touch()
         shutil.copy(
             ROOT / "scripts/release/platform-release.py", self.root / "scripts/release"
         )
@@ -301,6 +319,7 @@ class SetupOciTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(trace.startswith("init-server "))
         self.assertNotIn("backup.enabled", trace)
+        self.assertNotIn("resolve backup", trace)
 
     def test_host_metrics_install_refresh_and_opt_out(self):
         self.auth.touch()
@@ -390,7 +409,11 @@ class SetupOciTests(unittest.TestCase):
             trace.index("backup.enabled=true --set backup.prepareGuard=false"),
         )
         self.assertIn("get cronjob home-platform-backup", trace)
-        self.assertIn("--set-string backup.image=" + BACKUP_IMAGE, trace)
+        self.assertEqual(trace.count("resolve backup"), 1)
+        for line in trace.splitlines():
+            if line.startswith("helm upgrade"):
+                self.assertIn("--set-string backup.image=" + BACKUP_LATEST, line)
+                self.assertIn("--set-string backup.resolvedImage=" + BACKUP_IMAGE, line)
         self.assertIn("get podtemplate", trace)
         self.assertNotIn("backup-volume install", trace)
 
@@ -398,17 +421,25 @@ class SetupOciTests(unittest.TestCase):
         (self.root / "drive.json").touch()
         for settings in (
             {"TEST_BACKUP_IMAGE": ""},
-            {"TEST_BACKUP_IMAGE": "ghcr.io/hehmde-lab/home-platform/backup:latest"},
+            {"TEST_BACKUP_IMAGE": ATLAS_LATEST},
+            {"TEST_NO_BACKUP_RESOLUTION": "1"},
+            {"TEST_BACKUP_RESOLVE_FAIL": "1"},
+            {"TEST_BACKUP_RESOLVED": ATLAS_IMAGE},
             {"TEST_ARCH": "x86_64"},
             {"TEST_INSTALLED_IMAGE": ATLAS_IMAGE},
             {"TEST_UPGRADE_FAIL": "1"},
         ):
             with self.subTest(settings=settings):
+                self.trace.unlink(missing_ok=True)
                 result, trace = self.existing_gateway(enabled=True, **settings)
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertTrue(trace.startswith("init-server "))
                 self.assertNotIn("backup-volume install", trace)
                 self.assertNotIn("Backup schedule installed", result.stdout)
+                if not (
+                    {"TEST_INSTALLED_IMAGE", "TEST_UPGRADE_FAIL"} & settings.keys()
+                ):
+                    self.assertNotIn("helm upgrade", trace)
 
     def test_enrolled_platform_only_rerun_preserves_existing_guard_and_gateway(self):
         (self.root / "drive.json").touch()
@@ -427,6 +458,49 @@ class SetupOciTests(unittest.TestCase):
         self.assertIn("--reset-then-reuse-values", upgrade)
         self.assertIn("backup.enabled=true --set backup.prepareGuard=false", upgrade)
         self.assertNotIn("authorization.", upgrade)
+
+    def test_installed_backup_refreshes_without_reenrollment_and_respects_pins(self):
+        self.auth.touch()
+        for selected, expected in (
+            (BACKUP_LATEST, BACKUP_IMAGE),
+            (OLD_BACKUP, OLD_BACKUP),
+        ):
+            with self.subTest(selected=selected):
+                self.trace.unlink(missing_ok=True)
+                values = self.gateway_values(enabled=True, published=True)
+                values["backup"] = {
+                    "enabled": True,
+                    "image": selected,
+                    "resolvedImage": OLD_BACKUP,
+                }
+                result, trace = self.run_setup(
+                    TEST_EXISTING="1",
+                    TEST_VALUES=json.dumps(values),
+                    TEST_OVERRIDES=json.dumps({"backup": values["backup"]}),
+                    TEST_INSTALLED_IMAGE=expected,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("--set-string backup.image=" + selected, trace)
+                self.assertNotIn("backup.enabled=", trace)
+                self.assertIn("get podtemplate", trace)
+                if selected == BACKUP_LATEST:
+                    self.assertIn(
+                        "--set-string backup.resolvedImage=" + expected, trace
+                    )
+                    self.assertEqual(trace.count("resolve backup"), 1)
+                else:
+                    self.assertNotIn("resolve backup", trace)
+                    self.assertNotIn("backup.resolvedImage=", trace)
+
+    def test_legacy_backup_chart_keeps_its_pinned_exporter(self):
+        (self.root / "drive.json").touch()
+        result, trace = self.existing_gateway(
+            TEST_BACKUP_IMAGE=OLD_BACKUP, TEST_INSTALLED_IMAGE=OLD_BACKUP
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--set-string backup.image=" + OLD_BACKUP, trace)
+        self.assertNotIn("resolve backup", trace)
+        self.assertNotIn("backup.resolvedImage=", trace)
 
     def test_initializer_failure_stops_platform_setup(self):
         result, trace = self.run_setup(TEST_INIT_FAIL="true")
@@ -732,7 +806,8 @@ class SetupOciTests(unittest.TestCase):
             args = ("--platform-only",)
         env.setdefault("TEST_ATLAS_IMAGE", ATLAS_LATEST)
         env.setdefault("TEST_RESOLVED", ATLAS_IMAGE)
-        env.setdefault("TEST_BACKUP_IMAGE", BACKUP_IMAGE)
+        env.setdefault("TEST_BACKUP_IMAGE", BACKUP_LATEST)
+        env.setdefault("TEST_BACKUP_RESOLVED", BACKUP_IMAGE)
         env.setdefault("TEST_OVERRIDES", "{}")
         env.setdefault("HOME_PLATFORM_GATEWAY_NAME", "platform")
         env.setdefault(
@@ -1359,6 +1434,9 @@ class SetupOciTests(unittest.TestCase):
         current = json.loads(values(options.get("TEST_ATLAS_IMAGE", ATLAS_IMAGE)))
         if current["atlas"]["managedImage"] == ATLAS_LATEST:
             current["atlas"]["resolvedImage"] = ATLAS_IMAGE
+        previous_values = json.loads(values(IMAGE))
+        if options.get("TEST_PREVIOUS_BACKUP"):
+            previous_values["backup"] = {"enabled": True, "image": OLD_BACKUP}
         defaults = {
             "TEST_EXISTING": "1",
             "TEST_TARGET_VERSION": target,
@@ -1366,7 +1444,7 @@ class SetupOciTests(unittest.TestCase):
             "TEST_RELEASE": listing(conflict if failed else previous),
             "TEST_HISTORY": json.dumps([previous, conflict]),
             "TEST_UPGRADED": listing(upgraded),
-            "TEST_VALUES": values(IMAGE),
+            "TEST_VALUES": json.dumps(previous_values),
             "TEST_FAILED_VALUES": values(ATLAS_IMAGE),
             "TEST_NEW_VALUES": json.dumps(current),
             "TEST_OVERRIDES": '{"atlas":{"useManagedImage":true}}',
@@ -1416,6 +1494,46 @@ class SetupOciTests(unittest.TestCase):
         self.assertEqual(trace.count("resolve Atlas"), 1)
         self.assertEqual(trace.count("patch deployment platform-atlas"), 1)
         self.assertIn("--set-string atlas.resolvedImage=" + ATLAS_IMAGE, trace)
+
+    def test_backup_migration_uses_deployed_chart_during_atlas_recovery(self):
+        overrides = {
+            "atlas": {"useManagedImage": True},
+            "backup": {"image": OLD_BACKUP},
+        }
+        options = {
+            "TEST_TARGET_VERSION": "0.46.1",
+            "TEST_ATLAS_IMAGE": ATLAS_LATEST,
+            "TEST_OLD_DIGEST": ATLAS_IMAGE,
+            "TEST_PREVIOUS_BACKUP": OLD_BACKUP,
+            "TEST_OVERRIDES": json.dumps(overrides),
+        }
+        result, trace = self.atlas_transition(**options, TEST_PREVIOUS_SOURCE="a" * 40)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("helm upgrade", trace)
+        self.assertNotIn("patch deployment", trace)
+        self.trace.unlink()
+        result, trace = self.atlas_transition(**options)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--version 0.43.1", trace)
+        self.assertEqual(trace.count("resolve backup"), 1)
+        self.assertEqual(trace.count("resolve Atlas"), 1)
+        self.assertLess(trace.index("resolve backup"), trace.index("patch deployment"))
+        for line in trace.splitlines():
+            if line.startswith("helm upgrade"):
+                self.assertIn("--set-string backup.image=" + BACKUP_LATEST, line)
+                self.assertIn("--set-string backup.resolvedImage=" + BACKUP_IMAGE, line)
+
+    def test_legacy_backup_nondefault_pin_is_preserved(self):
+        result, trace = self.atlas_transition(
+            failed=False,
+            TEST_PREVIOUS_BACKUP=BACKUP_IMAGE,
+            TEST_OVERRIDES=json.dumps({"backup": {"image": OLD_BACKUP}}),
+            TEST_INSTALLED_IMAGE=OLD_BACKUP,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--set-string backup.image=" + OLD_BACKUP, trace)
+        self.assertNotIn("resolve backup", trace)
+        self.assertNotIn("backup.resolvedImage=", trace)
 
     def test_rerun_refreshes_resolved_image_even_with_same_chart(self):
         previous = {

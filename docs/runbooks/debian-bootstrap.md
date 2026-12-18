@@ -40,7 +40,7 @@ these credentials available for hidden prompts in a private terminal.
 
 | Purpose | What to prepare |
 | --- | --- |
-| Helm registry access | GitHub username and classic token with `read:packages`, access to the private chart and managed Atlas image, and any required SSO approval. Helm stores the login base64-encoded in root's protected registry config. |
+| Helm registry access | GitHub username and classic token with `read:packages`, access to the private chart and the [managed images](../images.md#publish-changed-images) used by setup, and any required SSO approval. Helm stores the login base64-encoded in root's protected registry config. |
 | Platform image pulls | Separate GHCR login with read access to the required images. Setup creates `platform/ghcr-pull` if missing. |
 | First Tailscale setup | Short-lived API token allowed to manage tag ownership, DNS, HTTPS and OAuth clients. Review the [tailnet changes](tailscale-access.md) first. |
 

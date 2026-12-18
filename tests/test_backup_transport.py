@@ -12,6 +12,8 @@ from unittest.mock import MagicMock, patch
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+EXPORTER = "ghcr.io/hehmde-lab/home-platform/backup"
+RESOLVED = EXPORTER + "@sha256:" + "a" * 64
 spec = importlib.util.spec_from_file_location(
     "bridge", ROOT / "scripts/backup/backup_export.py"
 )
@@ -31,7 +33,8 @@ class TransportTests(unittest.TestCase):
                 "-n",
                 "platform",
                 "--set",
-                "backup.enabled=true,backup.retention.daily=23",
+                "backup.enabled=true,backup.retention.daily=23,backup.resolvedImage="
+                + RESOLVED,
             ]
         )
         cls.template = next(
@@ -125,10 +128,7 @@ class TransportTests(unittest.TestCase):
             pod["metadata"]["name"], "^home-platform-backup-export-[a-f0-9]{24}$"
         )
         self.assertNotIn("annotations", pod["metadata"])
-        self.assertEqual(
-            pod["spec"]["containers"][0]["image"],
-            self.template["template"]["spec"]["containers"][0]["image"],
-        )
+        self.assertEqual(pod["spec"]["containers"][0]["image"], RESOLVED)
         self.assertNotIn("volumes", pod["spec"])
 
     def test_reject_untrusted_inputs_before_launch(self):
@@ -148,6 +148,7 @@ class TransportTests(unittest.TestCase):
         for mutation in (
             {"command": ["sh"]},
             {"image": "example:latest"},
+            {"image": EXPORTER + ":latest"},
             {"env": [{"name": "PYTHONPATH", "value": "/tmp"}]},
             {"securityContext": {"privileged": True}},
             {"args": ["unsafe"]},

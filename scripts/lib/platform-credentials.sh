@@ -2,12 +2,8 @@
 # Helm credentials stay on the operator's host, separate from cluster pull Secrets.
 CREDENTIALS_DIR=/root/home-platform-credentials
 
-login_to_ghcr() {
-  local username token path directory
-  [[ -t 0 ]] || {
-    echo 'A terminal is required for GitHub Packages login.' >&2
-    exit 1
-  }
+configure_helm_registry() {
+  local path
   # Respect the operator's Helm location, including non-root application setup.
   if [[ -z ${HELM_REGISTRY_CONFIG:-} ]]; then
     export HELM_REGISTRY_CONFIG=${HELM_CONFIG_HOME:-${XDG_CONFIG_HOME:-${HOME:?Missing Helm config location}/.config}/helm}/registry/config.json
@@ -17,6 +13,15 @@ login_to_ghcr() {
     [[ ! -L $path ]] || fail "Refusing symlinked Helm config path: $path"
     path=$(dirname -- "$path")
   done
+}
+
+login_to_ghcr() {
+  local username token directory
+  [[ -t 0 ]] || {
+    echo 'A terminal is required for GitHub Packages login.' >&2
+    exit 1
+  }
+  configure_helm_registry
   directory=$(dirname -- "$HELM_REGISTRY_CONFIG")
   mkdir -p -- "$directory"
   if [[ $directory == /root/.config/helm/registry ]]; then chmod 700 "$directory"; fi

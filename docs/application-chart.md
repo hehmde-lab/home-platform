@@ -53,7 +53,9 @@ Request `database` or `media` in each consuming component's `config.uses`. The c
 
 The release creates a platform ServiceAccount, app Role and RoleBinding, access policies and a Silo policy ConfigMap when needed. Revision-specific Jobs run alongside workloads. They create or check the restricted Secret, provision the requested services, validate database ownership and login, and apply bucket permissions and quota. The app runs migrations.
 
-Use `infrastructure.runProvisionJobs: false` only for a reviewed handoff of existing resources. It skips credential and service Jobs while keeping permissions and policies. Confirm the Secret, database, account, grants, bucket and quota already match.
+During `register` or `deploy`, application setup uses the host Helm registry login to resolve the latest promoted [provisioning images](images.md#publish-changed-images). Grant the login read access to `home-platform/kubectl` for either service and `home-platform/mc` for media. Each lookup runs once before cluster writes. Activation reuses the registered digests. Explicit image tags, digests and custom repositories take precedence over automatic selection.
+
+Use `infrastructure.runProvisionJobs: false` only for a reviewed handoff of existing resources. It skips credential and service Jobs and their image lookups while keeping permissions and policies. Confirm the Secret, database, account, grants, bucket and quota already match.
 
 ## Choose routing
 

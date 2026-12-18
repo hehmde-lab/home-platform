@@ -97,6 +97,7 @@ installed_release() {
 
 download_chart() {
   local pin identity registered_source=''
+  configure_helm_registry
   local args=(pull "$CHART" --destination "$tmp")
   registered_revision=
   if [[ $mode == activate ]]; then
@@ -305,12 +306,15 @@ inspect_inputs() {
   # Let Helm merge the same defaults without rendering any live lookups.
   local check=$tmp/check
   cat >"$check/templates/settings.yaml" <<'TEMPLATE'
+{{- $infra := .Values.infrastructure | default dict }}
+{{- $tools := dict "jobs" $infra.runProvisionJobs "database" (get ($infra.database | default dict) "enabled") "media" (get ($infra.media | default dict) "enabled")
+      "kubectl" (get (.Values.tooling | default dict) "kubectlImage") "mc" (get (.Values.silo | default dict) "clientImage") }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: preflight
 data:
-  setting: {{ dict "registry" .Values.registryPullSecret "components" (keys .Values.components) "icon" .Values.gateway.icon "iconPng" .Values.gateway.iconPng | toJson | b64enc | quote }}
+  setting: {{ dict "registry" .Values.registryPullSecret "components" (keys .Values.components) "icon" .Values.gateway.icon "iconPng" .Values.gateway.iconPng "tools" $tools | toJson | b64enc | quote }}
 TEMPLATE
   # Check the declared components before generated image overrides can add any.
   local manifest=
@@ -321,6 +325,7 @@ TEMPLATE
   registry_secret=$(helm template preflight "$check" -f "$tmp/implicit-icon.yaml" "${inputs[@]}" | release_check settings "$manifest" "$tmp")
   prepare_icon
   unset release_token
+  if [[ -f $tmp/provision-images.json ]]; then inputs+=(-f "$tmp/provision-images.json"); fi
   if [[ -n $release_repo ]]; then inputs+=(-f "$tmp/overrides.json"); fi
 }
 
