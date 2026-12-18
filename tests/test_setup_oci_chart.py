@@ -29,6 +29,9 @@ class SetupOciTests(unittest.TestCase):
         (self.root / "data/authentik-postgres").mkdir(parents=True)
         self.kubeconfig = self.root / "kubeconfig"
         self.kubeconfig.touch()
+        self.units = self.root / "units"
+        self.units.mkdir()
+        (self.root / "server-ca.crt").write_text("fixture")
         self.trace = self.root / "trace"
         self.auth = self.root / "auth"
         self.stub(
@@ -83,6 +86,11 @@ class SetupOciTests(unittest.TestCase):
             "kubectl",
             """echo "kubectl $*" >> "$TRACE"
         if env | grep -Eq 'fixture-registry-token|fixture-auth-token'; then exit 97; fi
+        if [[ $* == '-n platform get deployment platform-atlas --ignore-not-found '* ]]; then
+          [[ -z ${TEST_ATLAS_READ_ERROR:-} ]] || exit 1
+          echo "${TEST_ATLAS_DEPLOYED:-}"
+        fi
+        if [[ $* == '-n platform get configmap/atlas-host-metrics '* && ${TEST_NO_PUBLISHER:-} ]]; then exit 1; fi
         if [[ $* == 'get validatingadmissionpolicy platform-protect-application-registration '* ]]; then echo "${TEST_GUARD:-multi}"; fi
         if [[ $* == 'get validatingadmissionpolicybinding home-platform-backup '* && ${TEST_BACKUP_GUARD:-} ]]; then echo home-platform-backup; fi
         if [[ $* == '-n platform get podtemplate home-platform-backup-export '* ]]; then echo "${TEST_INSTALLED_IMAGE:-$TEST_BACKUP_IMAGE}"; fi
@@ -141,7 +149,19 @@ class SetupOciTests(unittest.TestCase):
         self.stub("openssl", "printf '0123456789abcdef0123456789abcdef\\n'")
         self.stub("k3s", "exit 0")
         self.stub("uname", 'echo "${TEST_ARCH:-aarch64}"')
-        self.stub("install", 'mkdir -p "${@: -1}"')
+        self.stub(
+            "install",
+            """if [[ $1 == -d ]]; then mkdir -p "${@: -1}"; exit; fi
+            [[ $1 == -m && $2 == 0644 && ${@: -1} == "$TEST_ROOT/"* ]] || exit 1
+            shift 2
+            cp "$@"
+            """,
+        )
+        self.stub(
+            "systemctl",
+            """echo "systemctl $*" >> "$TRACE"
+            [[ $* != "${TEST_SYSTEMCTL_FAIL:-}" ]]""",
+        )
         (self.root / "scripts/lib/k3s-encryption-check.sh").write_text(
             'require_k3s_secretbox() { [[ ! -f $AUTH_FILE.gateway ]] || touch "$AUTH_FILE.gateway_checked"; '
             "[[ -z ${TEST_CHANGE_ENCRYPTION:-} || ! -f $AUTH_FILE.gateway_checked ]]; }\n"
@@ -168,6 +188,12 @@ class SetupOciTests(unittest.TestCase):
                 ("/root/.config", self.root / "config"),
                 ("/root/home-platform-credentials", self.root / "credentials"),
                 ("/var/lib/platform", self.root / "data"),
+                (
+                    "/var/lib/rancher/k3s/server/tls/server-ca.crt",
+                    self.root / "server-ca.crt",
+                ),
+                ("/usr/local/lib/atlas-host-metrics", self.root / "collector"),
+                ("/etc/systemd/system", self.units),
             ):
                 source = source.replace(path, fixture.as_posix())
             (self.root / "scripts" / name).write_text(
@@ -231,6 +257,80 @@ class SetupOciTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(trace.startswith("init-server "))
         self.assertNotIn("backup.enabled", trace)
+
+    def test_host_metrics_install_refresh_and_opt_out(self):
+        self.auth.touch()
+        source = self.root / "scripts/metrics"
+        shutil.copytree(ROOT / "scripts/metrics", source)
+        setting = "home-platform:platform:true"
+        result, trace = self.run_setup(TEST_ATLAS_DEPLOYED=setting)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLess(trace.rindex("helm upgrade"), trace.index("systemctl"))
+        self.assertIn("ATLAS_METRICS", trace)
+        self.assertIn("serviceaccount/atlas-host-publisher", trace)
+        self.assertIn(
+            "systemctl daemon-reload\nsystemctl start atlas-host-metrics.service\n"
+            "systemctl enable --now atlas-host-metrics.timer",
+            trace,
+        )
+        for name in (
+            "atlas-host-token.service",
+            "atlas-host-metrics.service",
+            "atlas-host-metrics.timer",
+        ):
+            self.assertEqual(
+                (self.units / name).read_bytes(), (source / name).read_bytes()
+            )
+        collector = self.root / "collector/host_metrics.py"
+        self.assertEqual(
+            collector.read_bytes(), (source / "host_metrics.py").read_bytes()
+        )
+        collector.write_text("old")
+        self.trace.unlink()
+        result, trace = self.existing_gateway(TEST_ATLAS_DEPLOYED=setting)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            collector.read_bytes(), (source / "host_metrics.py").read_bytes()
+        )
+        self.assertNotIn("systemctl disable", trace)
+        for deployed in ("home-platform:platform:", "home-platform:platform:false", ""):
+            self.trace.unlink()
+            result, trace = self.existing_gateway(TEST_ATLAS_DEPLOYED=deployed)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("systemctl disable --now atlas-host-metrics.timer", trace)
+            self.assertIn(
+                "systemctl stop atlas-host-metrics.service atlas-host-token.service",
+                trace,
+            )
+            self.assertNotIn("systemctl start", trace)
+
+    def test_host_metrics_failure_does_not_enable_or_stop_timer(self):
+        shutil.copytree(ROOT / "scripts/metrics", self.root / "scripts/metrics")
+        (self.units / "atlas-host-metrics.timer").touch()
+        for options in (
+            {"TEST_UPGRADE_FAIL": "1"},
+            {"TEST_ATLAS_READ_ERROR": "1"},
+            {"TEST_ATLAS_DEPLOYED": "other:platform:true"},
+            {
+                "TEST_ATLAS_DEPLOYED": "home-platform:platform:true",
+                "TEST_NO_PUBLISHER": "1",
+            },
+            {
+                "TEST_ATLAS_DEPLOYED": "home-platform:platform:true",
+                "TEST_SYSTEMCTL_FAIL": "start atlas-host-metrics.service",
+            },
+        ):
+            with self.subTest(options=options):
+                self.trace.unlink(missing_ok=True)
+                result, trace = self.existing_gateway(**options)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("systemctl enable", trace)
+                self.assertNotIn("systemctl disable", trace)
+                self.assertNotIn("systemctl stop", trace)
+                if "TEST_SYSTEMCTL_FAIL" in options:
+                    self.assertIn("publication failed", result.stderr)
+                else:
+                    self.assertNotIn("systemctl", trace)
 
     def test_enrollment_requires_chart_support_and_stages_backup_guard(self):
         self.auth.touch()
@@ -297,9 +397,11 @@ class SetupOciTests(unittest.TestCase):
     def test_full_run_without_terminal_shares_one_ghcr_version_and_refreshes_state(
         self,
     ):
+        shutil.copytree(ROOT / "scripts/metrics", self.root / "scripts/metrics")
         result, trace = self.existing_gateway(
             isolated=False,
             full_setup=True,
+            TEST_ATLAS_DEPLOYED="home-platform:platform:true",
             HOME_PLATFORM_GATEWAY_NAME="",
             input_text="",
             TEST_NONINTERACTIVE="1",
@@ -345,6 +447,9 @@ class SetupOciTests(unittest.TestCase):
         self.assertIn("authorization.enabled=true", upgrades[2])
         self.assertIn("publishIngress=true", upgrades[3])
         self.assertEqual(trace.count("gateway approval"), 1)
+        self.assertEqual(trace.count("get deployment platform-atlas"), 1)
+        self.assertEqual(trace.count("systemctl start atlas-host-metrics.service"), 1)
+        self.assertLess(trace.rindex("helm upgrade"), trace.index("systemctl start"))
 
     def test_fresh_full_run_installs_operator_guard_and_slots_before_gateway(self):
         def values(**options):
@@ -505,6 +610,8 @@ class SetupOciTests(unittest.TestCase):
         result, trace = self.run_setup(TEST_ARCH="x86_64", TEST_NO_MANAGED_ATLAS="1")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("atlas.", trace)
+        self.assertNotIn("get deployment platform-atlas", trace)
+        self.assertNotIn("systemctl", trace)
 
     def test_chart_without_managed_atlas_stops_before_install(self):
         self.auth.touch()
@@ -538,6 +645,7 @@ class SetupOciTests(unittest.TestCase):
     ):
         env = dict(
             os.environ,
+            TEST_ROOT=self.root.as_posix(),
             TEST_BIN=(self.root / "bin").as_posix(),
             TRACE=self.trace.as_posix(),
             AUTH_FILE=self.auth.as_posix(),

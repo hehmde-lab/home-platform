@@ -130,13 +130,16 @@ scripts to install the schedule and exporter template. See
    Pods, ReplicaSets and PodMetrics in that scope by default. Review the
    [discovery scope](../platform-chart.md#discovery-and-access) before an upgrade.
    Explicit namespace lists and `atlas.metricsEnabled=false` survive upgrades.
-   For server readings, install the host collector separately after setup.
    With the managed image, setup enables [manual runs](../platform-chart.md#manual-runs)
    for the platform administrator unless `atlas.manualRunsEnabled` was explicitly
    set to `false`. Manual runs require the protected Atlas route and each application
    must approve its own CronJobs.
    Full setup advances through the [gateway stages](tailscale-access.md#managed-setup)
    automatically. Verify the resulting access, DNS and TLS before onboarding applications.
+4. On ARM64, after the final stage, setup installs or updates the [host collector](../platform-chart.md#atlas-metrics)
+   when Atlas monitoring is active. It runs the collector once and enables
+   the systemd timer. When Atlas or monitoring is disabled, setup stops and
+   disables an existing collector timer.
 
 ## 3. Verify the result
 
@@ -166,6 +169,11 @@ Next, [prepare private access](tailscale-access.md) and
 Running setup again can upgrade a managed release. Review chart changes and
 verify backups first. It carries existing values forward and keeps the
 identity origin. It does not migrate databases or compare all resource changes.
+
+If host metrics setup fails after Helm succeeds, check
+`sudo journalctl -u atlas-host-token -u atlas-host-metrics -n 20` and the
+[publisher permissions](../platform-chart.md#atlas-metrics). Fix the cause
+and rerun setup with `--platform-only` to preserve the gateway stage.
 
 If DNS discovery failed after the base release deployed, check the operator
 and its API permissions before retrying. For other failures, inspect Helm

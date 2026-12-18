@@ -107,16 +107,23 @@ use the new default unless the release explicitly sets `atlas.metricsEnabled=fal
 Review the [additional permissions](#discovery-and-access) before upgrading,
 especially with wildcard discovery. Check that any pinned image supports metrics.
 
+After the final Helm stage, [managed ARM64 setup](runbooks/debian-bootstrap.md)
+checks the installed Atlas Deployment and its Helm ownership. When monitoring
+is active, setup installs or updates the host collector, runs it once and
+enables `atlas-host-metrics.timer`.
+On an existing managed server, follow the [upgrade checks](#install-and-upgrade)
+and run `sudo bash scripts/setup-home-platform.sh --platform-only` to keep the
+current gateway stage. Direct Helm upgrades and setup on other architectures
+leave host units untouched.
+
+The root token service uses the local K3s kubeconfig to mint a ten-minute
+token at each refresh. The unprivileged collector receives only this token
+and the server CA. Its service account can patch the named ConfigMap. It
+connects to the local API over verified HTTPS at `127.0.0.1:6443`.
+
 1. Check `kubectl top pods -A --containers` on the target cluster. Workload
-   usage requires Metrics Server. Host readings require a separate collector.
-2. For host readings, run `sudo bash scripts/metrics/install.sh` on the managed Debian server
-   from the matching checkout. Repeat when upgrading the collector. This
-   installs and starts a systemd timer. A separate root unit uses the local
-   K3s kubeconfig to mint a ten-minute token at each refresh. The unprivileged
-   collector receives only this token and the server CA. Its service account
-   can patch the named ConfigMap. It connects to the local API over verified
-   HTTPS at `127.0.0.1:6443`.
-3. Check `sudo systemctl status atlas-host-metrics.timer` and
+   usage requires Metrics Server.
+2. Check `sudo systemctl status atlas-host-metrics.timer` and
    `sudo journalctl -u atlas-host-token -u atlas-host-metrics -n 20`.
    Compare Atlas against `kubectl top` and `df -B1` on the server. Verify
    the administrator can read `/atlas/api/metrics` and a second user cannot.
@@ -142,10 +149,16 @@ omitted and custom paths are unsupported. Keep private directory permissions
 intact. Readings older than two minutes expire.
 
 To opt out, pass `--set atlas.metricsEnabled=false` at install or upgrade.
-If the collector is installed, run `sudo bash scripts/metrics/install.sh --disable`
-on the host first. The upgrade removes the additional grants, service account
-and snapshot. Also disable the timer before removing Atlas or rolling back to
-an older chart.
+The chart removes the additional grants, service account and snapshot.
+Managed ARM64 setup stops and disables the existing timer when Atlas or
+monitoring is disabled. If using Helm directly, stop any installed collector
+before withdrawing monitoring, removing Atlas or rolling back to a chart
+without metrics.
+
+```bash
+sudo systemctl disable --now atlas-host-metrics.timer
+sudo systemctl stop atlas-host-metrics.service atlas-host-token.service
+```
 
 ### Manual runs
 

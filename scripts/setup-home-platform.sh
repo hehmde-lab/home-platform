@@ -133,7 +133,7 @@ resolve_platform_chart() {
       fail 'Cannot verify the managed Atlas image digest.'
     echo 'Managed Atlas defaults to administrator manual runs for opted-in CronJobs behind the protected gateway. An explicit atlas.manualRunsEnabled=false disables this.' >&2
     echo 'When enabled, Atlas will list Deployments, CronJobs, Jobs, Services, Ingresses and NetworkPolicies cluster-wide, including future namespaces. An explicit atlas.namespaces list overrides this default.' >&2
-    echo 'Atlas metrics default to listing Pods, ReplicaSets and PodMetrics in the same scope and reading platform/atlas-host-metrics. Set atlas.metricsEnabled=false to opt out. Host readings require separate installation of scripts/metrics/install.sh.' >&2
+    echo 'Atlas metrics default to listing Pods, ReplicaSets and PodMetrics in the same scope and reading platform/atlas-host-metrics. Setup manages the host collection timer. Set atlas.metricsEnabled=false to opt out.' >&2
   fi
 }
 
@@ -155,6 +155,41 @@ verify_platform() {
   kubectl -n platform rollout status deployment/platform-authentik-worker --timeout=10m
   secret_state platform platform-authentik-reconciler token Opaque ||
     fail 'Authentik reconciler Secret is missing or invalid; inspect bootstrap Job and recovery guidance.'
+}
+
+configure_atlas_metrics() {
+  [[ $architecture == aarch64 ]] || return 0
+  local deployed file source="$SCRIPT_DIR/metrics" units=/etc/systemd/system
+  # Follow the final Deployment, including stored opt-outs and older charts.
+  deployed=$(kubectl -n platform get deployment platform-atlas --ignore-not-found \
+    -o jsonpath='{.metadata.annotations.meta\.helm\.sh/release-name}{":"}{.metadata.annotations.meta\.helm\.sh/release-namespace}{":"}{.spec.template.spec.containers[?(@.name=="atlas")].env[?(@.name=="ATLAS_METRICS")].value}') ||
+    fail 'Cannot inspect Atlas metrics settings. Host timer unchanged.'
+  case $deployed in
+  home-platform:platform:true) ;;
+  '' | home-platform:platform: | home-platform:platform:false)
+    if [[ -f $units/atlas-host-metrics.timer ]]; then
+      systemctl disable --now atlas-host-metrics.timer
+      systemctl stop atlas-host-metrics.service atlas-host-token.service
+      echo 'Atlas host metrics timer disabled.'
+    fi
+    return 0
+    ;;
+  *) fail 'Unexpected Atlas release ownership or metrics setting. Host timer unchanged.' ;;
+  esac
+
+  for file in host_metrics.py atlas-host-token.service atlas-host-metrics.{service,timer}; do
+    [[ -s $source/$file ]] || fail "Missing metrics/$file. Copy the complete scripts directory."
+  done
+  [[ -s /var/lib/rancher/k3s/server/tls/server-ca.crt ]] || fail 'Missing K3s server CA for Atlas host metrics.'
+  kubectl -n platform get configmap/atlas-host-metrics serviceaccount/atlas-host-publisher -o name
+  install -d -m 0755 /usr/local/lib/atlas-host-metrics
+  install -m 0644 "$source/host_metrics.py" /usr/local/lib/atlas-host-metrics/
+  install -m 0644 "$source"/atlas-host-token.service "$source"/atlas-host-metrics.{service,timer} "$units/"
+  systemctl daemon-reload
+  systemctl start atlas-host-metrics.service ||
+    fail 'Atlas host metrics publication failed. Check the atlas-host-token and atlas-host-metrics journals.'
+  systemctl enable --now atlas-host-metrics.timer
+  echo 'Atlas host metrics published and timer enabled.'
 }
 
 check_storage() {
@@ -409,6 +444,7 @@ main() {
     [[ $installed_image == "$backup_image" ]] || fail 'Live backup exporter image differs from the selected chart.'
     echo 'Backup schedule installed. Verify a recovery point and keep /etc/home-platform/backup securely offline.'
   fi
+  configure_atlas_metrics
   echo "Back up $CREDENTIALS_DIR securely outside this server; it contains administrator credentials."
 }
 

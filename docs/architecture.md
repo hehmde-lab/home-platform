@@ -40,9 +40,9 @@ Each data service runs one replica with a `Recreate` strategy. A restart interru
 
 [Atlas monitoring](platform-chart.md#atlas-metrics) is enabled by default when
 Atlas is installed. It reads current PodMetrics and a single host snapshot.
-A separately installed Debian systemd timer publishes
-CPU, memory, uptime, thermal and filesystem readings through a dedicated
-ConfigMap. Atlas requires neither host mounts nor node proxy access.
+Managed ARM64 setup installs a Debian systemd timer that publishes CPU, memory,
+uptime, thermal and filesystem readings through a dedicated ConfigMap.
+Atlas requires neither host mounts nor node proxy access.
 
 Before approving a quota, compare total bucket limits with actual free space, database growth, temporary files and recovery needs. On the original 2 TB storage budget, the operating limits are 1,600 GB of aggregate bucket quotas and at least 200 GB free. Recalculate both for a different disk. Check bytes and inodes, investigate at 80% filesystem use and treat 90% as critical. These are operator checks. The charts do not enforce filesystem limits or send alerts.
 
