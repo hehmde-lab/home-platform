@@ -117,7 +117,7 @@ This command does not upgrade the platform release or publish the gateway.
    On ARM64, setup also installs [Atlas](../platform-chart.md#atlas) after
    identity bootstrap unless explicitly disabled. Verify the registry credentials
    can pull `ghcr.io/hehmde-lab/home-platform/atlas`. Managed discovery lists
-   Deployments, Services, Ingresses and NetworkPolicies across current and future
+   Deployments, CronJobs, Jobs, Services, Ingresses and NetworkPolicies across current and future
    namespaces. Review the [discovery scope](../platform-chart.md#atlas) before
    an upgrade. An explicit namespace list takes precedence.
    Full setup advances through the [gateway stages](tailscale-access.md#managed-setup)

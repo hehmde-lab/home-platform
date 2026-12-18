@@ -116,7 +116,7 @@ resolve_platform_chart() {
       ! grep -Eq '^[[:space:]]+discoverAllByDefault: false[[:space:]]*$' <<<"$chart_values"; then
       fail 'Cannot verify managed Atlas image and discovery support in the published platform chart.'
     fi
-    echo 'When enabled, Atlas will list Deployments, Services, Ingresses and NetworkPolicies cluster-wide, including future namespaces. An explicit atlas.namespaces list overrides this default.' >&2
+    echo 'When enabled, Atlas will list Deployments, CronJobs, Jobs, Services, Ingresses and NetworkPolicies cluster-wide, including future namespaces. An explicit atlas.namespaces list overrides this default.' >&2
   fi
 }
 

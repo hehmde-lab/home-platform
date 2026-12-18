@@ -135,6 +135,7 @@ class AtlasChartTest(unittest.TestCase):
     def test_strict_boolean_values(self):
         for key in [
             "atlas.enabled",
+            "atlas.manualRunsEnabled",
             "atlas.useManagedImage",
             "atlas.discoverAllByDefault",
             "authorization.enabled",
@@ -284,6 +285,85 @@ class AtlasChartTest(unittest.TestCase):
                 )
             )
 
+    def test_manual_runs_require_a_runner_capable_pin(self):
+        values = deepcopy(VALUES)
+        values["atlas"].update(useManagedImage=True, manualRunsEnabled=True, image="")
+        workloads = {
+            item["metadata"]["name"]: item["spec"]["template"]["spec"]["containers"][0]
+            for item in self.render(values)
+            if item["kind"] == "Deployment"
+        }
+        runner = workloads["platform-atlas-runner"]
+        self.assertEqual(runner["args"], ["-runner"])
+        self.assertEqual(runner["image"], workloads["platform-atlas"]["image"])
+        values["atlas"]["image"] = (
+            "ghcr.io/hehmde-lab/home-platform/atlas@sha256:a114ed6db6544477e2be13ece33c612261d6ef6fd6c41984737ea3db73d4f007"
+        )
+        self.assertIn("runner-capable atlas.image", self.render(values, valid=False))
+
+    def test_runner_is_isolated_and_requires_explicit_gateway_activation(self):
+        name = "platform-atlas-runner"
+        for settings in [
+            "atlas.manualRunsEnabled=false",
+            "atlas.manualRunsEnabled=true,atlas.routing=disabled",
+        ]:
+            docs = self.render(VALUES, "--set", settings)
+            self.assertFalse(any(d["metadata"]["name"] == name for d in docs))
+        docs = self.render(
+            VALUES, "--set", "atlas.manualRunsEnabled=true,atlas.namespaces={example}"
+        )
+        runner = {d["kind"]: d for d in docs if d["metadata"]["name"] == name}
+        self.assertEqual(
+            set(runner),
+            {"Deployment", "Service", "ServiceAccount", "Ingress", "NetworkPolicy"},
+        )
+        viewer = {
+            d["kind"]: d for d in docs if d["metadata"]["name"] == "platform-atlas"
+        }
+        pod = runner["Deployment"]["spec"]["template"]["spec"]
+        self.assertEqual(pod["serviceAccountName"], name)
+        container = pod["containers"][0]
+        self.assertEqual(container["args"], ["-runner"])
+        self.assertEqual(container["image"], IMAGE)
+        env = {e["name"]: e for e in container["env"]}
+        self.assertEqual(env["ATLAS_ORIGIN"]["value"], f"https://{HOST}")
+        self.assertEqual(env["ATLAS_NAMESPACES"]["value"], "example")
+        viewer_env = {
+            e["name"]: e
+            for e in viewer["Deployment"]["spec"]["template"]["spec"]["containers"][0][
+                "env"
+            ]
+        }
+        self.assertEqual(env["ATLAS_ADMIN_UID"], viewer_env["ATLAS_ADMIN_UID"])
+        self.assertEqual(viewer_env["ATLAS_MANUAL_RUNS"]["value"], "true")
+        for direction in ["ingress", "egress"]:
+            self.assertEqual(
+                runner["NetworkPolicy"]["spec"][direction],
+                viewer["NetworkPolicy"]["spec"][direction],
+            )
+        self.assertEqual(
+            runner["NetworkPolicy"]["spec"]["podSelector"]["matchLabels"], {"app": name}
+        )
+        route = runner["Ingress"]
+        key = "traefik.ingress.kubernetes.io/router."
+        self.assertEqual(
+            route["metadata"]["annotations"][key + "middlewares"],
+            viewer["Ingress"]["metadata"]["annotations"][key + "middlewares"],
+        )
+        self.assertGreater(
+            int(route["metadata"]["annotations"][key + "priority"]), 10000
+        )
+        self.assertEqual(
+            route["spec"]["rules"][0]["http"]["paths"],
+            [
+                {
+                    "path": "/atlas/api/runs",
+                    "pathType": "Exact",
+                    "backend": {"service": {"name": name, "port": {"number": 8080}}},
+                }
+            ],
+        )
+
     def test_authenticated_route_and_pinned_administrator(self):
         objects = {
             d["metadata"]["name"]: d["spec"]
@@ -393,6 +473,11 @@ class AtlasChartTest(unittest.TestCase):
                     {
                         "apiGroups": ["apps"],
                         "resources": ["deployments"],
+                        "verbs": ["list"],
+                    },
+                    {
+                        "apiGroups": ["batch"],
+                        "resources": ["cronjobs", "jobs"],
                         "verbs": ["list"],
                     },
                     {
