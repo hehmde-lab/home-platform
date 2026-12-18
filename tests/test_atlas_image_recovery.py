@@ -8,10 +8,12 @@ checks = runpy.run_path(
 )
 atlas_patch = checks["atlas_patch"]
 managed_image = checks["managed_image"]
+failed_image = checks["failed_image"]
 recovery_revision = checks["recovery_revision"]
 verify_release = checks["verify_release"]
 
 IMAGE = "ghcr.io/hehmde-lab/home-platform/atlas@sha256:" + "a" * 64
+LATEST = "ghcr.io/hehmde-lab/home-platform/atlas:latest"
 SOURCE = "b" * 40
 CONFLICT = (
     'Upgrade "home-platform" failed: conflict occurred while applying object '
@@ -174,7 +176,12 @@ class AtlasImageRecoveryTest(unittest.TestCase):
             "status": "failed",
         }
         self.assertEqual(
-            verify_release([release], "0.45.1", True, SOURCE, "aarch64"), "22"
+            verify_release([release], "0.45.1", True, SOURCE, "aarch64"),
+            f"22 0.45.1 {SOURCE}",
+        )
+        self.assertEqual(
+            verify_release([release], "0.46.1", True, "c" * 40, "aarch64"),
+            f"22 0.45.1 {SOURCE}",
         )
         for managed, arch, change in (
             (False, "aarch64", {}),
@@ -182,7 +189,8 @@ class AtlasImageRecoveryTest(unittest.TestCase):
             (True, "aarch64", {"name": "other"}),
             (True, "aarch64", {"status": "pending-upgrade"}),
             (True, "aarch64", {"app_version": "d" * 40}),
-            (True, "aarch64", {"chart": "home-platform-0.44.1"}),
+            (True, "aarch64", {"chart": "home-platform-0.46.1"}),
+            (True, "aarch64", {"chart": "other-0.44.1"}),
             (True, "aarch64", {"revision": "-1"}),
         ):
             with (
@@ -190,6 +198,68 @@ class AtlasImageRecoveryTest(unittest.TestCase):
                 self.assertRaises(ValueError),
             ):
                 verify_release([release | change], "0.45.1", managed, SOURCE, arch)
+
+    def test_guard_uses_last_effective_image_including_unresolved_helm_tag(self):
+        atlas = {"useManagedImage": True, "managedImage": LATEST}
+        values = {"atlas": atlas}
+        self.assertEqual(managed_image(values, {}), LATEST)
+        live = deployment(claim("Apply"), claim("Update"))
+        live["spec"]["template"]["spec"]["containers"][1]["image"] = LATEST
+        patch = atlas_patch(live, LATEST)
+        self.assertIn(
+            {
+                "op": "test",
+                "path": "/spec/template/spec/containers/1/image",
+                "value": LATEST,
+            },
+            patch,
+        )
+        with self.assertRaises(ValueError):
+            atlas_patch(live, IMAGE)
+        atlas["resolvedImage"] = IMAGE
+        self.assertEqual(
+            managed_image(values, {"atlas": {"resolvedImage": IMAGE}}), IMAGE
+        )
+        self.assertTrue(
+            checks["managed_selection"](values, {"atlas": {"resolvedImage": IMAGE}})
+        )
+        for pin in ({"managedImage": IMAGE}, {"image": IMAGE}, {"enabled": False}):
+            with self.subTest(pin=pin):
+                self.assertFalse(checks["managed_selection"](values, {"atlas": pin}))
+        for invalid in (LATEST, "untrusted:latest", "sha256:abc"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                atlas["resolvedImage"] = invalid
+                managed_image(values, {})
+
+    def test_failed_target_belongs_to_its_original_chart_and_revision(self):
+        old = {"atlas": {"useManagedImage": True, "managedImage": IMAGE}}
+        self.assertEqual(failed_image(old, {}, IMAGE), IMAGE)
+        new = {
+            "atlas": {
+                "useManagedImage": True,
+                "managedImage": LATEST,
+                "resolvedImage": IMAGE,
+            }
+        }
+        saved = {"atlas": {"resolvedImage": IMAGE}}
+        self.assertEqual(failed_image(new, saved, LATEST), IMAGE)
+        for values, overrides, published in (
+            (old, {}, LATEST),
+            (old, {}, IMAGE.replace("a" * 64, "d" * 64)),
+            (new, {}, LATEST),
+            (new, saved, IMAGE),
+            (
+                new,
+                {"atlas": {"resolvedImage": IMAGE.replace("a" * 64, "d" * 64)}},
+                LATEST,
+            ),
+            (new, {"atlas": {"resolvedImage": IMAGE, "image": IMAGE}}, LATEST),
+        ):
+            with (
+                self.subTest(published=published, overrides=overrides),
+                self.assertRaises(ValueError),
+            ):
+                failed_image(values, overrides, published)
 
     def test_failed_release_must_match_the_exact_conflict_and_published_chart(self):
         good = {

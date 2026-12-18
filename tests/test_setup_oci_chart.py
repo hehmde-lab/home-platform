@@ -15,6 +15,7 @@ from test_atlas_image_recovery import CONFLICT, IMAGE, claim, deployment
 ROOT = Path(__file__).resolve().parents[1]
 BASH = r"C:\Program Files\Git\bin\bash.exe" if os.name == "nt" else shutil.which("bash")
 SHA = "a" * 40
+ATLAS_LATEST = "ghcr.io/hehmde-lab/home-platform/atlas:latest"
 ATLAS_IMAGE = "ghcr.io/hehmde-lab/home-platform/atlas@sha256:" + "b" * 64
 BACKUP_IMAGE = "ghcr.io/hehmde-lab/home-platform/backup@sha256:" + "c" * 64
 
@@ -46,13 +47,27 @@ class SetupOciTests(unittest.TestCase):
             echo "  image: $TEST_BACKUP_IMAGE"
             [[ ${TEST_NO_BACKUP:-} ]] || echo '  prepareGuard: false'
             echo '    registrationGuardUpgrade: false'
+            echo 'atlas:'
             [[ ${TEST_NO_MANAGED_ATLAS:-} ]] || echo '  useManagedImage: false'
             [[ ${TEST_NO_ATLAS_DISCOVERY:-} ]] || echo '  discoverAllByDefault: false'
             [[ ${TEST_NO_ATLAS_RUNNER:-} ]] || echo '  manualRunsEnabled: false'
-            echo "  managedImage: $TEST_ATLAS_IMAGE"
+            if [[ ${TEST_OLD_DIGEST:-} && $* == *'--version 0.45.1'* ]]; then
+              echo "  managedImage: $TEST_OLD_DIGEST"
+            else
+              echo "  managedImage: $TEST_ATLAS_IMAGE"
+              if [[ $TEST_ATLAS_IMAGE == *:latest && ! ${TEST_NO_RESOLUTION:-} ]]; then
+                echo '  resolvedImage: ""'
+                echo '  resolvedIconImage: ""'
+              fi
+            fi
             [[ ${TEST_OLD_CHART:-} ]] || echo '    sharedGatewayProvider: false' ;;
           'show chart')
             [[ -f $AUTH_FILE ]] || exit 1
+            if [[ ${TEST_OLD_DIGEST:-} && $* == *'--version 0.45.1'* ]]; then
+              echo "appVersion: ${TEST_OLD_SOURCE:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}"
+              echo 'version: 0.45.1'
+              exit 0
+            fi
             echo 'appVersion: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
             if [[ ${TEST_BAD_CHART:-} ]]; then echo 'version: invalid'; else echo "version: ${TEST_TARGET_VERSION:-0.1.1}"; fi ;;
           'registry login')
@@ -81,7 +96,8 @@ class SetupOciTests(unittest.TestCase):
               echo "$TEST_OVERRIDES"
               exit 0
             fi
-            if [[ $* == *'--revision 22'* || ( ${TEST_UPGRADED:-} && -f $AUTH_FILE.installed ) ]]; then echo "$TEST_NEW_VALUES"
+            if [[ $* == *'--revision 22'* ]]; then echo "${TEST_FAILED_VALUES:-$TEST_NEW_VALUES}"
+            elif [[ ${TEST_UPGRADED:-} && -f $AUTH_FILE.installed ]]; then echo "$TEST_NEW_VALUES"
             elif [[ -f $AUTH_FILE.gateway ]]; then echo "$TEST_ACTIVE"
             elif [[ -f $AUTH_FILE.isolated ]]; then echo "$TEST_ISOLATED"
             else echo "$TEST_VALUES"; fi ;;
@@ -158,6 +174,12 @@ class SetupOciTests(unittest.TestCase):
         self.stub(
             "python3",
             '''if [[ $1 == -c || $1 == *platform-release.py ]]; then exec "$REAL_PYTHON" "$@"; fi
+        if [[ $1 == *atlas-image.py ]]; then
+          echo "resolve Atlas" >> "$TRACE"
+          [[ -n $HELM_REGISTRY_CONFIG && ! ${TEST_RESOLVE_FAIL:-} ]] || exit 1
+          echo "$TEST_RESOLVED"
+          exit 0
+        fi
         if [[ $1 == *backup-volume.py ]]; then echo "backup-volume $2" >> "$TRACE"; exit 0; fi
         if [[ $1 == *tailscale-domain.py ]]; then [[ ${TEST_DOMAIN_FAIL:-} ]] && exit 1; echo tail123.ts.net; exit 0; fi
         if [[ $1 == *tailscale-approve-gateway.py ]]; then
@@ -194,6 +216,7 @@ class SetupOciTests(unittest.TestCase):
         (self.root / "scripts/tailscale/tailscale-bootstrap.py").touch()
         (self.root / "scripts/tailscale/tailscale-domain.py").touch()
         (self.root / "scripts/tailscale/tailscale-approve-gateway.py").touch()
+        (self.root / "scripts/release/atlas-image.py").touch()
         shutil.copy(
             ROOT / "scripts/release/platform-release.py", self.root / "scripts/release"
         )
@@ -437,6 +460,7 @@ class SetupOciTests(unittest.TestCase):
         self.assertEqual(trace.count("init-server "), 1)
         self.assertEqual(trace.count("helm show chart "), 1)
         self.assertEqual(trace.count("helm show values "), 1)
+        self.assertEqual(trace.count("resolve Atlas"), 1)
         self.assertEqual(
             trace.count(
                 "helm get values home-platform --namespace platform --all -o json"
@@ -451,6 +475,7 @@ class SetupOciTests(unittest.TestCase):
         ]
         self.assertEqual(len(upgrades), 4)
         for line in upgrades:
+            self.assertIn("--set-string atlas.resolvedImage=" + ATLAS_IMAGE, line)
             self.assertIn("--set atlas.useManagedImage=true", line)
             self.assertIn("--set atlas.discoverAllByDefault=true", line)
             self.assertIn("--set atlas.manualRunsEnabled=true", line)
@@ -502,7 +527,10 @@ class SetupOciTests(unittest.TestCase):
             line for line in trace.splitlines() if line.startswith("helm upgrade")
         ]
         self.assertEqual(len(upgrades), 6)
+        self.assertEqual(trace.count("resolve Atlas"), 1)
         for line in upgrades:
+            self.assertIn("--set-string atlas.resolvedImage=" + ATLAS_IMAGE, line)
+            self.assertIn("--set-string atlas.resolvedIconImage=" + ATLAS_IMAGE, line)
             self.assertIn(
                 "oci://ghcr.io/hehmde-lab/home-platform/charts/home-platform --version 0.1.1",
                 line,
@@ -514,7 +542,8 @@ class SetupOciTests(unittest.TestCase):
         self.assertIn("applicationRegistrationGuardEnabled=true", upgrades[1])
         self.assertIn("applicationRegistrationSlotEnabled=true", upgrades[2])
         for line in upgrades[:2]:
-            self.assertNotIn("atlas.", line)
+            self.assertNotIn("atlas.useManagedImage", line)
+            self.assertNotIn("atlas.image=", line)
         for line in upgrades[2:]:
             self.assertIn("--set atlas.useManagedImage=true", line)
             self.assertIn("--set atlas.discoverAllByDefault=true", line)
@@ -601,7 +630,8 @@ class SetupOciTests(unittest.TestCase):
             with self.subTest(atlas=atlas):
                 self.trace.unlink(missing_ok=True)
                 result, trace = self.existing_gateway(
-                    TEST_OVERRIDES=json.dumps({"atlas": atlas})
+                    TEST_OVERRIDES=json.dumps({"atlas": atlas}),
+                    TEST_ATLAS_IMAGE=ATLAS_IMAGE,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("--reset-then-reuse-values", trace)
@@ -611,8 +641,24 @@ class SetupOciTests(unittest.TestCase):
                 )
                 self.assertNotIn("atlas.manualRunsEnabled=false", trace)
 
+    def test_latest_does_not_replace_pins_or_enable_disabled_atlas(self):
+        for atlas in ({"image": IMAGE}, {"managedImage": IMAGE}, {"enabled": False}):
+            with self.subTest(atlas=atlas):
+                self.trace.unlink(missing_ok=True)
+                result, trace = self.existing_gateway(
+                    TEST_OVERRIDES=json.dumps({"atlas": atlas}), TEST_RESOLVE_FAIL="1"
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("resolve Atlas", trace)
+                self.assertNotIn("atlas.resolvedImage=", trace)
+                self.assertNotIn("atlas.resolvedIconImage=", trace)
+                self.assertNotIn("atlas.image=", trace)
+
     def test_invalid_atlas_release_state_stops_before_upgrade(self):
         for options in [
+            {"TEST_RESOLVE_FAIL": "1"},
+            {"TEST_RESOLVED": "untrusted/atlas:latest"},
+            {"TEST_NO_RESOLUTION": "1"},
             {"TEST_NO_ATLAS_RUNNER": "1"},
             {"TEST_ATLAS_IMAGE": "latest"},
             {"TEST_OVERRIDE_FAILURE": "1"},
@@ -631,6 +677,7 @@ class SetupOciTests(unittest.TestCase):
         result, trace = self.run_setup(TEST_ARCH="x86_64", TEST_NO_MANAGED_ATLAS="1")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("atlas.", trace)
+        self.assertNotIn("resolve Atlas", trace)
         self.assertNotIn("get deployment platform-atlas", trace)
         self.assertNotIn("systemctl", trace)
 
@@ -683,7 +730,8 @@ class SetupOciTests(unittest.TestCase):
             )
         ):
             args = ("--platform-only",)
-        env.setdefault("TEST_ATLAS_IMAGE", ATLAS_IMAGE)
+        env.setdefault("TEST_ATLAS_IMAGE", ATLAS_LATEST)
+        env.setdefault("TEST_RESOLVED", ATLAS_IMAGE)
         env.setdefault("TEST_BACKUP_IMAGE", BACKUP_IMAGE)
         env.setdefault("TEST_OVERRIDES", "{}")
         env.setdefault("HOME_PLATFORM_GATEWAY_NAME", "platform")
@@ -1304,14 +1352,23 @@ class SetupOciTests(unittest.TestCase):
             }
             return json.dumps(data)
 
+        target = options.get("TEST_TARGET_VERSION", "0.45.1")
+        upgraded = dict(
+            conflict, chart="home-platform-" + target, status="deployed", revision=23
+        )
+        current = json.loads(values(options.get("TEST_ATLAS_IMAGE", ATLAS_IMAGE)))
+        if current["atlas"]["managedImage"] == ATLAS_LATEST:
+            current["atlas"]["resolvedImage"] = ATLAS_IMAGE
         defaults = {
             "TEST_EXISTING": "1",
-            "TEST_TARGET_VERSION": "0.45.1",
+            "TEST_TARGET_VERSION": target,
+            "TEST_ATLAS_IMAGE": ATLAS_IMAGE,
             "TEST_RELEASE": listing(conflict if failed else previous),
             "TEST_HISTORY": json.dumps([previous, conflict]),
-            "TEST_UPGRADED": listing(dict(conflict, status="deployed", revision=23)),
+            "TEST_UPGRADED": listing(upgraded),
             "TEST_VALUES": values(IMAGE),
-            "TEST_NEW_VALUES": values(ATLAS_IMAGE),
+            "TEST_FAILED_VALUES": values(ATLAS_IMAGE),
+            "TEST_NEW_VALUES": json.dumps(current),
             "TEST_OVERRIDES": '{"atlas":{"useManagedImage":true}}',
             "TEST_LIVE": json.dumps(deployment(claim("Apply"), claim("Update"))),
             "TEST_PATCHED": json.dumps(deployment(claim("Apply"))),
@@ -1339,6 +1396,45 @@ class SetupOciTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn(patch, trace)
 
+    def test_recover_pinned_chart_after_latest_chart_is_published(self):
+        options = {
+            "TEST_TARGET_VERSION": "0.46.1",
+            "TEST_ATLAS_IMAGE": ATLAS_LATEST,
+            "TEST_OLD_DIGEST": ATLAS_IMAGE,
+        }
+        for mismatch in ({"TEST_OLD_SOURCE": "f" * 40}, {"TEST_OLD_DIGEST": IMAGE}):
+            with self.subTest(mismatch=mismatch):
+                self.trace.unlink(missing_ok=True)
+                result, trace = self.atlas_transition(**(options | mismatch))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("patch deployment", trace)
+                self.assertNotIn("helm upgrade", trace)
+        self.trace.unlink()
+        result, trace = self.atlas_transition(**options)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--version 0.45.1", trace)
+        self.assertEqual(trace.count("resolve Atlas"), 1)
+        self.assertEqual(trace.count("patch deployment platform-atlas"), 1)
+        self.assertIn("--set-string atlas.resolvedImage=" + ATLAS_IMAGE, trace)
+
+    def test_rerun_refreshes_resolved_image_even_with_same_chart(self):
+        previous = {
+            "useManagedImage": True,
+            "resolvedImage": IMAGE,
+        }
+        values = self.gateway_values(enabled=True, published=True)
+        values["atlas"] = dict(previous, managedImage=ATLAS_LATEST, enabled=True)
+        result, trace = self.run_setup(
+            TEST_EXISTING="1",
+            TEST_VALUES=json.dumps(values),
+            TEST_OVERRIDES=json.dumps({"atlas": previous}),
+            TEST_LIVE=json.dumps(deployment(claim("Apply"))),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--set-string atlas.resolvedImage=" + ATLAS_IMAGE, trace)
+        self.assertNotIn(IMAGE, trace)
+        self.assertNotIn("patch deployment", trace)
+
     def test_deployed_atlas_transition_repairs_before_upgrade(self):
         result, trace = self.atlas_transition(failed=False)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1354,7 +1450,7 @@ class SetupOciTests(unittest.TestCase):
                 )
             },
             {"TEST_OVERRIDES": json.dumps({"atlas": {"image": IMAGE}})},
-            {"TEST_NEW_VALUES": "{}"},
+            {"TEST_FAILED_VALUES": "{}"},
             {"TEST_PATCH_FAIL": "1"},
             {"TEST_PATCHED": json.dumps(deployment(claim("Apply"), claim("Update")))},
         ):

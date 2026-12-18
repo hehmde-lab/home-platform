@@ -4,7 +4,7 @@ The managed server uses upstream PostgreSQL, Silo and Authentik images. Home Pla
 
 ## Implemented
 
-[Platform defaults](../helm/home-platform/values.yaml) and [application defaults](../helm/application/values.yaml) contain the exact image pins. The managed setup uses the **published chart version**. Check its effective values before rollout.
+[Platform defaults](../helm/home-platform/values.yaml) and [application defaults](../helm/application/values.yaml) define image selection. Managed setup uses the **published chart version** and resolves the Atlas release independently. Check the effective values before rollout.
 
 | Image | Where and why it runs |
 | --- | --- |
@@ -47,7 +47,9 @@ Adding, editing or deleting a file in a directory counts. Moving a file between 
 
 There is no weekly or manual full rebuild. Retry a failed image job from its original GitHub Actions run only if no newer build has superseded it. Rerunning an older job can move `latest` backwards. Review upstream security updates and change the affected Dockerfile or dependency pin to publish a new build.
 
-Review the `trivy-atlas` artifact and copy the full reference from its `image.txt` into `atlas.managedImage` in the [platform chart](../helm/home-platform/values.yaml). Verify the exact dashboard icon endpoint and set the [chart annotation](../helm/home-platform/Chart.yaml) `home-platform.hehmde.dev/atlas-icon-image` to the same reference. This identifies the verified build even when a release overrides the image in its values. Publish that chart after the image is available. [Managed ARM64 setup](platform-chart.md#atlas) uses the new digest on the next run unless the operator pinned `atlas.image`. Keep the previous digest for rollback. Publication leaves the running cluster unchanged.
+Atlas uses `ghcr.io/hehmde-lab/home-platform/atlas:latest`. The workflow promotes the scanned build to that tag. Review the `trivy-atlas` artifact and keep the exact dashboard icon endpoint covered by the Atlas build tests. A new image release needs no chart edit or republication.
+
+[Managed ARM64 setup](platform-chart.md#atlas) resolves the tag once per run and records the digest in Helm. A running managed installation stays on that digest until the next setup. Keep the previous digest for rollback. To hold a specific release, set `atlas.image` to the full digest reference from the artifact's `image.txt`.
 
 For the backup exporter, build locally with `docker build --platform linux/arm64 ./images/backup`. Review the `trivy-backup` artifact and set `backup.image` to the full `ghcr.io/hehmde-lab/home-platform/backup@sha256:…` reference from `image.txt` in the [backup PodTemplate](runbooks/backup-restore.md). Publish the image before the chart update. A PodTemplate image update applies to future exports. Keep the matching host scripts and prior image digest for rollback.
 

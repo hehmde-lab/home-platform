@@ -8,6 +8,8 @@ import yaml
 CHART = pathlib.Path(__file__).resolve().parents[1] / "helm" / "home-platform"
 HOST = "platform-gateway.example.ts.net"
 IMAGE = "ghcr.io/hehmde-lab/home-platform/atlas@sha256:" + "a" * 64
+LATEST = "ghcr.io/hehmde-lab/home-platform/atlas:latest"
+RESOLVED = "ghcr.io/hehmde-lab/home-platform/atlas@sha256:" + "b" * 64
 VALUES = {
     "identity": {
         "authentik": {
@@ -121,6 +123,18 @@ class AtlasChartTest(unittest.TestCase):
                 "isolated Tailscale",
             ),
             ("atlas.image=latest", "pinned by digest"),
+            ("atlas.image=" + LATEST, "pinned by digest"),
+            (
+                "atlas.image=,atlas.useManagedImage=true,atlas.managedImage=ghcr.io/other/atlas:latest",
+                "pinned by digest",
+            ),
+            ("atlas.resolvedImage=" + LATEST, "atlas.resolvedImage"),
+            (
+                "atlas.resolvedImage=" + IMAGE.replace("hehmde-lab", "other"),
+                "atlas.resolvedImage",
+            ),
+            ("atlas.resolvedImage=true", "atlas.resolvedImage"),
+            ("atlas.resolvedIconImage=" + LATEST, "atlas.resolvedIconImage"),
             ("atlas.namespaces=null", "nonempty list"),
             ("atlas.namespaces={*,other}", "wildcard"),
             ("atlas.namespaces={invalid.name}", "invalid Atlas namespace"),
@@ -169,21 +183,31 @@ class AtlasChartTest(unittest.TestCase):
                     routed,
                 )
 
-    def test_icon_route_matches_the_bootstrap_and_verified_image(self):
-        pin = yaml.safe_load((CHART / "values.yaml").read_text())["atlas"][
-            "managedImage"
-        ]
+    def test_icon_route_matches_bootstrap_for_managed_latest_or_explicit_opt_in(self):
         chart = yaml.safe_load((CHART / "Chart.yaml").read_text())
         path = "/atlas/.well-known/app-icon.png"
-        self.assertEqual(
-            chart["annotations"]["home-platform.hehmde.dev/atlas-icon-image"], pin
+        self.assertNotIn(
+            "home-platform.hehmde.dev/atlas-icon-image", chart.get("annotations", {})
         )
         managed = "atlas.image=,atlas.useManagedImage=true"
+        resolved = managed + ",atlas.resolvedImage=" + RESOLVED
+        confirmed = resolved + ",atlas.resolvedIconImage=" + RESOLVED
+        legacy = "ghcr.io/hehmde-lab/home-platform/atlas@sha256:a114ed6db6544477e2be13ece33c612261d6ef6fd6c41984737ea3db73d4f007"
         for setting, enabled in [
             (managed, True),
-            ("atlas.image=" + pin, True),
+            (resolved, False),
+            (confirmed, True),
+            (resolved + ",atlas.resolvedIconImage=" + IMAGE, False),
+            (
+                managed
+                + ",atlas.manualRunsEnabled=false,atlas.resolvedImage="
+                + legacy,
+                False,
+            ),
             ("atlas.image=" + IMAGE, False),
+            (confirmed + ",atlas.image=" + IMAGE, False),
             (managed + ",atlas.managedImage=" + IMAGE, False),
+            (confirmed + ",atlas.managedImage=" + IMAGE, False),
             ("atlas.customImageIconEnabled=true", True),
             (managed + ",atlas.routing=disabled", False),
             (managed + ",authorization.enabled=false", False),
@@ -397,10 +421,15 @@ class AtlasChartTest(unittest.TestCase):
         del values["atlas"]["image"]
         values["atlas"]["useManagedImage"] = True
         items = {d["kind"]: d for d in self.render(values, "--is-upgrade")}
-        pod = items["Deployment"]["spec"]["template"]["spec"]
+        template = items["Deployment"]["spec"]["template"]
+        pod = template["spec"]
+        self.assertEqual(pod["containers"][0]["image"], LATEST)
+        self.assertEqual(pod["containers"][0]["imagePullPolicy"], "Always")
         self.assertRegex(
-            pod["containers"][0]["image"],
-            r"^ghcr\.io/hehmde-lab/home-platform/atlas@sha256:[a-f0-9]{64}$",
+            template["metadata"]["annotations"][
+                "home-platform.hehmde.dev/atlas-revision"
+            ],
+            r"^[1-9][0-9]*$",
         )
         self.assertEqual(pod["imagePullSecrets"], [{"name": "ghcr-pull"}])
         self.assertIn(
@@ -427,6 +456,32 @@ class AtlasChartTest(unittest.TestCase):
             "pinned by digest",
             self.render(values, "--set", "atlas.managedImage=latest", valid=False),
         )
+
+    def test_digest_pins_override_setup_resolution_without_revision_rollout(self):
+        for image, managed, expected in [
+            ("", LATEST, RESOLVED),
+            ("", IMAGE, IMAGE),
+            (IMAGE, LATEST, IMAGE),
+            (IMAGE, RESOLVED, IMAGE),
+        ]:
+            with self.subTest(image=image, managed=managed):
+                values = deepcopy(VALUES)
+                values["atlas"].update(
+                    image=image,
+                    useManagedImage=True,
+                    managedImage=managed,
+                    resolvedImage=RESOLVED,
+                )
+                docs = self.render(values, "--is-upgrade")
+                deployment = next(d for d in docs if d["kind"] == "Deployment")
+                template = deployment["spec"]["template"]
+                (container,) = template["spec"]["containers"]
+                self.assertEqual(container["image"], expected)
+                self.assertEqual(container["imagePullPolicy"], "IfNotPresent")
+                self.assertNotIn(
+                    "home-platform.hehmde.dev/atlas-revision",
+                    template["metadata"].get("annotations", {}),
+                )
 
     def test_managed_setup_preserves_image_credentials_and_routing_overrides(self):
         values = deepcopy(VALUES)
@@ -545,6 +600,15 @@ class AtlasChartTest(unittest.TestCase):
                 )
                 self.render(values, "--set", "atlas.manualRunsEnabled=false")
                 self.render(values, "--set", "atlas.routing=disabled")
+                self.assertIn(
+                    "single-service Atlas image",
+                    self.render(
+                        values,
+                        "--set",
+                        "atlas.image=,atlas.resolvedImage=" + values["atlas"]["image"],
+                        valid=False,
+                    ),
+                )
 
     def test_manual_runs_use_one_protected_atlas_service_on_upgrade(self):
         managed = yaml.safe_load((CHART / "values.yaml").read_text())["atlas"]

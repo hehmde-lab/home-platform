@@ -6,6 +6,8 @@ umask 077
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 PLATFORM_CHART='oci://ghcr.io/hehmde-lab/home-platform/charts/home-platform'
+ATLAS_LATEST='ghcr.io/hehmde-lab/home-platform/atlas:latest'
+ATLAS_DIGEST='^ghcr[.]io/hehmde-lab/home-platform/atlas@sha256:[a-f0-9]{64}$'
 . "$SCRIPT_DIR/lib/k3s-encryption-check.sh"
 . "$SCRIPT_DIR/lib/platform-credentials.sh"
 
@@ -93,9 +95,22 @@ initialize_host() {
   architecture=$(uname -m)
 }
 
+atlas_chart_default() {
+  local image
+  image=$(awk '$1 == "managedImage:" {print $2}' <<<"$1")
+  if [[ $image == "$ATLAS_LATEST" ]]; then
+    grep -Eq '^  resolvedImage: ""[[:space:]]*$' <<<"$1" ||
+      fail 'Published Atlas chart cannot accept a resolved image.'
+  elif [[ ! $image =~ $ATLAS_DIGEST ]]; then
+    fail 'Cannot verify the managed Atlas image.'
+  fi
+  printf '%s\n' "$image"
+}
+
 resolve_platform_chart() {
   local path chart_metadata chart_values
   atlas_image=
+  resolved_image=
   for path in /root/.config /root/.config/helm /root/.config/helm/registry "$HELM_REGISTRY_CONFIG"; do
     [[ ! -L $path ]] || fail "Refusing symlinked Helm config path: $path"
   done
@@ -129,9 +144,7 @@ resolve_platform_chart() {
       ! grep -Eq '^[[:space:]]+manualRunsEnabled: false[[:space:]]*$' <<<"$chart_values"; then
       fail 'Cannot verify managed Atlas image, discovery and manual run support in the published platform chart.'
     fi
-    atlas_image=$(awk '$1 == "managedImage:" {print $2}' <<<"$chart_values")
-    [[ $atlas_image =~ ^ghcr[.]io/hehmde-lab/home-platform/atlas@sha256:[a-f0-9]{64}$ ]] ||
-      fail 'Cannot verify the managed Atlas image digest.'
+    atlas_image=$(atlas_chart_default "$chart_values")
     echo 'Managed Atlas defaults to administrator manual runs for opted-in CronJobs behind the protected gateway. An explicit atlas.manualRunsEnabled=false disables this.' >&2
     echo 'When enabled, Atlas will list Deployments, CronJobs, Jobs, Services, Ingresses and NetworkPolicies cluster-wide, including future namespaces. An explicit atlas.namespaces list overrides this default.' >&2
     echo 'Atlas metrics default to listing Pods, ReplicaSets and PodMetrics in the same scope and reading platform/atlas-host-metrics. Setup manages the host collection timer. Set atlas.metricsEnabled=false to opt out.' >&2
@@ -281,20 +294,37 @@ prepare_atlas_upgrade() {
   previous_image=
 }
 
+failed_atlas_image() {
+  local revision=$1 version=$2 source=$3 metadata defaults image=$atlas_image
+  # The latest chart may have advanced after the failed attempt. Verify that
+  # attempt against its own published chart, not today's tag or default.
+  if [[ $version != "$chart_version" ]]; then
+    metadata=$(helm show chart "$PLATFORM_CHART" --version "$version") || return 1
+    [[ $(awk '/^version:/ {gsub(/"/, "", $2); print $2}' <<<"$metadata") == "$version" &&
+    $(awk '/^appVersion:/ {gsub(/"/, "", $2); print $2}' <<<"$metadata") == "$source" ]] ||
+      fail 'Failed Home Platform chart identity differs from the published release.'
+    defaults=$(helm show values "$PLATFORM_CHART" --version "$version") || return 1
+    image=$(atlas_chart_default "$defaults") || return 1
+  fi
+  platform_values "$revision" | python3 "$SCRIPT_DIR/release/platform-release.py" failed-image "$image"
+}
+
 inspect_installation() {
   local requested=$1 marker snapshot key value condition failed revision=''
+  local failure failed_version failed_source failed_image='' selected=$atlas_image
   marker=$(kubectl -n platform get configmap home-platform-fresh-install --ignore-not-found -o name)
   upgrading=false
   if [[ -n $marker ]]; then upgrading=true; fi
   # Helm 4 lists all statuses. Inspection errors must never imply a fresh host.
   release_listing=$(platform_listing)
-  failed=$(python3 "$SCRIPT_DIR/release/platform-release.py" release "$chart_version" "$upgrading" "$chart_source" "$architecture" <<<"$release_listing")
+  failure=$(python3 "$SCRIPT_DIR/release/platform-release.py" release "$chart_version" "$upgrading" "$chart_source" "$architecture" <<<"$release_listing")
   repair_mode=optional
-  if [[ -n $failed ]]; then
+  if [[ -n $failure ]]; then
     repair_mode=required
+    read -r failed failed_version failed_source <<<"$failure"
     revision=$(helm history home-platform --namespace platform --max 2 -o json |
-      python3 "$SCRIPT_DIR/release/platform-release.py" history "$chart_version" "$chart_source" "$failed")
-    platform_values "$failed" | python3 "$SCRIPT_DIR/release/platform-release.py" failed-image "$atlas_image"
+      python3 "$SCRIPT_DIR/release/platform-release.py" history "$failed_version" "$failed_source" "$failed")
+    failed_image=$(failed_atlas_image "$failed" "$failed_version" "$failed_source")
   fi
   check_storage
   state=()
@@ -307,9 +337,7 @@ inspect_installation() {
     while IFS='=' read -r key value; do state[$key]=$value; done <<<"$snapshot"
     if [[ $architecture == aarch64 ]]; then
       default_manual_runs=${state[manual]}
-      if [[ -n ${state[image]} && ${state[image]} != "$atlas_image" ]]; then
-        previous_image=${state[image]}
-      elif [[ -n $failed ]]; then
+      if [[ -n $failure && (-z ${state[image]} || ${state[image]} == "$failed_image") ]]; then
         fail 'Failed release is not a managed Atlas image upgrade. Inspect Helm history.'
       fi
     fi
@@ -320,6 +348,19 @@ inspect_installation() {
     fi
   else
     state=([identity]=false [gateway]=false [slots]=false [isolated]=false [shared]=false [reconciler]=false [published]=false [origin]='')
+  fi
+  # Resolve once for the whole run. Passing the digest alone does not install
+  # Atlas before its administrator identity is available.
+  if [[ $atlas_image == "$ATLAS_LATEST" && ${state[managed]:-true} == true ]]; then
+    if [[ -z $resolved_image ]]; then
+      resolved_image=$(python3 "$SCRIPT_DIR/release/atlas-image.py")
+      [[ $resolved_image =~ $ATLAS_DIGEST ]] || fail 'Invalid resolved Atlas image.'
+      echo "Using Atlas image $resolved_image."
+    fi
+    selected=$resolved_image
+  fi
+  if [[ -n ${state[image]:-} && (${state[image]} != "$selected" || -n $failure) ]]; then
+    previous_image=${state[image]}
   fi
   case $requested in
   gateway)
@@ -378,6 +419,10 @@ prepare_installation() {
 upgrade_platform() {
   local args=(upgrade --install home-platform "$PLATFORM_CHART" --version "$chart_version" --namespace platform)
   if $upgrading; then args+=(--reset-then-reuse-values); fi
+  if [[ -n $resolved_image && ${state[managed]:-true} == true ]]; then
+    args+=(--set-string "atlas.resolvedImage=$resolved_image")
+    args+=(--set-string "atlas.resolvedIconImage=$resolved_image")
+  fi
   if [[ -n $previous_image ]]; then prepare_atlas_upgrade; fi
   helm "${args[@]}" --set tailscaleOperator.enabled=true "$@"
   upgrading=true

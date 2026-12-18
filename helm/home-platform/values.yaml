@@ -219,13 +219,17 @@ atlas:
   metricsEnabled: true
   # auto follows the isolated gateway, enabled requires it, disabled denies ingress.
   routing: auto
-  # An operator-supplied pin takes precedence over the managed ARM64 image.
+  # An operator-supplied digest takes precedence over the managed ARM64 image.
   image: ""
   # Opt in for a different image only after verifying the exact static icon endpoint.
   customImageIconEnabled: false
   # Managed setup selects this image after administrator bootstrap.
   useManagedImage: false
-  managedImage: ghcr.io/hehmde-lab/home-platform/atlas@sha256:7a6c755fc611921d3bc809a91df6d98001087016a0979b927d8030c18613a7df
+  managedImage: ghcr.io/hehmde-lab/home-platform/atlas:latest
+  # Managed setup resolves latest once per run. Leave empty for direct Helm installs.
+  resolvedImage: ""
+  # Setup confirms the managed image for the exact public icon endpoint.
+  resolvedIconImage: ""
   # auto uses [platform] for standalone installs and ["*"] for managed discovery.
   # An explicit nonempty list always takes precedence, including [platform].
   namespaces: auto

@@ -5,6 +5,7 @@ import re
 import sys
 
 ATLAS_IMAGE = r"ghcr\.io/hehmde-lab/home-platform/atlas@sha256:[a-f0-9]{64}"
+ATLAS_LATEST = "ghcr.io/hehmde-lab/home-platform/atlas:latest"
 ATLAS_CONFLICT = (
     'Upgrade "home-platform" failed: conflict occurred while applying object '
     "platform/platform-atlas apps/v1, Kind=Deployment: Apply failed with 1 conflict: "
@@ -52,18 +53,22 @@ def verify_release(releases, target, managed, source="", architecture=""):
     if release.get("status") == "deployed":
         check_version(release["chart"], target)
         return ""
+    failed_chart = release.get("chart", "")
+    failed_source = release.get("app_version", "")
     if (
         architecture != "aarch64"
         or release.get("status") != "failed"
-        or release.get("chart") != "home-platform-" + target
-        or release.get("app_version") != source
+        or not re.fullmatch(r"home-platform-0\.[1-9][0-9]*\.[1-9][0-9]*", failed_chart)
+        or not re.fullmatch("[a-f0-9]{40}", failed_source)
+        or (failed_chart == "home-platform-" + target and failed_source != source)
         or not re.fullmatch("[a-f0-9]{40}", source)
         or not re.fullmatch("[1-9][0-9]*", revision)
     ):
         raise ValueError(
             "Home Platform is not deployed; inspect the failed or pending release."
         )
-    return revision
+    check_version(failed_chart, target)
+    return f"{revision} {failed_chart.removeprefix('home-platform-')} {failed_source}"
 
 
 def recovery_revision(history, target, source, failed_revision):
@@ -87,20 +92,46 @@ def recovery_revision(history, target, source, failed_revision):
     return previous["revision"]
 
 
-def managed_image(values, overrides):
+def managed_selection(values, overrides):
     atlas = values.get("atlas", {})
     saved = overrides.get("atlas", {})
-    if (
-        not flag(atlas, "enabled", True)
-        or not flag(atlas, "useManagedImage")
-        or atlas.get("image", "") != ""
-        or saved.get("image", "") != ""
-        or "managedImage" in saved
-    ):
+    return (
+        flag(atlas, "enabled", True)
+        and flag(saved, "enabled", True)
+        and atlas.get("image", "") == ""
+        and saved.get("image", "") == ""
+        and saved.get("managedImage", ATLAS_LATEST) == ATLAS_LATEST
+    )
+
+
+def managed_image(values, overrides):
+    atlas = values.get("atlas", {})
+    if not managed_selection(values, overrides) or not flag(atlas, "useManagedImage"):
         return ""
     image = atlas.get("managedImage", "")
+    if image == ATLAS_LATEST:
+        image = atlas.get("resolvedImage", "")
+        if image == "":
+            return ATLAS_LATEST
     if not re.fullmatch(ATLAS_IMAGE, image):
         raise ValueError("Invalid managed Atlas image.")
+    return image
+
+
+def failed_image(values, overrides, chart_default):
+    """A floating chart records the digest selected for that specific setup."""
+    image = managed_image(values, overrides)
+    if (
+        not re.fullmatch(ATLAS_IMAGE, image)
+        or values["atlas"]["managedImage"] != chart_default
+        or (
+            chart_default == ATLAS_LATEST
+            and overrides.get("atlas", {}).get("resolvedImage") != image
+        )
+    ):
+        raise ValueError(
+            "Failed release does not target the published managed Atlas image."
+        )
     return image
 
 
@@ -149,7 +180,10 @@ def atlas_patch(deployment, expected_image, *, required=True):
     indices = [i for i, c in enumerate(containers) if c.get("name") == "atlas"]
     if (
         len(indices) != 1
-        or not re.fullmatch(ATLAS_IMAGE, expected_image)
+        or (
+            expected_image != ATLAS_LATEST
+            and not re.fullmatch(ATLAS_IMAGE, expected_image)
+        )
         or containers[indices[0]].get("image") != expected_image
     ):
         raise ValueError("Live Atlas image differs from the deployed managed image.")
@@ -272,15 +306,13 @@ def main():
         if patch:
             print(json.dumps(patch, separators=(",", ":")))
     elif sys.argv[1] == "failed-image":
-        if managed_image(*data) != sys.argv[2]:
-            raise ValueError(
-                "Failed release does not target the published managed Atlas image."
-            )
+        print(failed_image(*data, sys.argv[2]))
     elif sys.argv[1] == "state":
         values, overrides = data
         state = identity_state(values, sys.argv[2])
         if sys.argv[3]:
             state["manual"] = default_manual_runs(overrides, sys.argv[3])
+            state["managed"] = managed_selection(values, overrides)
             state["image"] = managed_image(values, overrides)
         # Bash reads fixed names and validated values as data, never as shell code.
         for key, value in state.items():

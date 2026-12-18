@@ -37,9 +37,20 @@
 {{- fail "Atlas requires the K3s Traefik selector" }}
 {{- end }}
 {{- end }}
+{{- $digest := "^ghcr[.]io/hehmde-lab/home-platform/atlas@sha256:[a-f0-9]{64}$" }}
+{{- range $key := list "resolvedImage" "resolvedIconImage" }}
+{{- $ref := index $atlas $key }}
+{{- if or (not (kindIs "string" $ref)) (and $ref (not (regexMatch $digest $ref))) }}
+{{- fail (printf "atlas.%s must be empty or the published Atlas image pinned by digest" $key) }}
+{{- end }}
+{{- end }}
 {{- $image := default $atlas.managedImage $atlas.image }}
-{{- if not (and (kindIs "string" $image) (regexMatch "^ghcr[.]io/hehmde-lab/home-platform/atlas@sha256:[a-f0-9]{64}$" $image)) }}
-{{- fail "Atlas requires the published image pinned by digest" }}
+{{- $floating := false }}
+{{- if include "home-platform.atlasTracksLatest" . }}
+{{- $image = default $atlas.managedImage $atlas.resolvedImage }}
+{{- $floating = eq $atlas.resolvedImage "" }}
+{{- else if not (and (kindIs "string" $image) (regexMatch $digest $image)) }}
+{{- fail "Atlas image overrides must use the published image pinned by digest" }}
 {{- end }}
 {{- $manual := and $route $atlas.manualRunsEnabled }}
 {{- $legacy := list
@@ -164,7 +175,13 @@ spec:
   replicas: 1
   selector: { matchLabels: { app: platform-atlas } }
   template:
-    metadata: { labels: { app: platform-atlas } }
+    metadata:
+      labels: { app: platform-atlas }
+      {{- if $floating }}
+      # An unchanged tag alone does not trigger a rollout on Helm upgrade.
+      annotations:
+        home-platform.hehmde.dev/atlas-revision: {{ .Release.Revision | quote }}
+      {{- end }}
     spec:
       serviceAccountName: {{ $account }}
       automountServiceAccountToken: true
@@ -180,6 +197,7 @@ spec:
       containers:
         - name: atlas
           image: {{ $image | quote }}
+          imagePullPolicy: {{ ternary "Always" "IfNotPresent" $floating }}
           ports: [{ name: http, containerPort: 8080 }]
           env:
             - name: ATLAS_NAMESPACES

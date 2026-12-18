@@ -14,6 +14,13 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
 {{- if and $atlas.enabled (or $atlas.useManagedImage (ne $atlas.image "")) }}true{{ end -}}
 {{- end -}}
 
+{{/* Explicit digest overrides must not inherit the managed image's public icon. */}}
+{{- define "home-platform.atlasTracksLatest" -}}
+{{- $atlas := .Values.atlas -}}
+{{- if and $atlas.useManagedImage (not $atlas.image) (kindIs "string" $atlas.managedImage)
+    (eq $atlas.managedImage "ghcr.io/hehmde-lab/home-platform/atlas:latest") }}true{{ end -}}
+{{- end -}}
+
 {{- define "home-platform.atlasLaunchURL" -}}
 {{- $ts := .Values.authorization.tailscale -}}
 {{- if and (include "home-platform.atlasInstalled" .) (ne .Values.atlas.routing "disabled")

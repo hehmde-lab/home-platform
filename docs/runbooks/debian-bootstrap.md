@@ -40,7 +40,7 @@ these credentials available for hidden prompts in a private terminal.
 
 | Purpose | What to prepare |
 | --- | --- |
-| Helm chart access | GitHub username and classic token with `read:packages`, private chart access and any required SSO approval. Helm stores the login base64-encoded in root's protected registry config. |
+| Helm registry access | GitHub username and classic token with `read:packages`, access to the private chart and managed Atlas image, and any required SSO approval. Helm stores the login base64-encoded in root's protected registry config. |
 | Platform image pulls | Separate GHCR login with read access to the required images. Setup creates `platform/ghcr-pull` if missing. |
 | First Tailscale setup | Short-lived API token allowed to manage tag ownership, DNS, HTTPS and OAuth clients. Review the [tailnet changes](tailscale-access.md) first. |
 
@@ -120,7 +120,7 @@ scripts to install the schedule and exporter template. See
    `oci://ghcr.io/hehmde-lab/home-platform/charts/home-platform`, prints its
    version and source commit, and uses that version for every stage in this run.
    It prepares the platform and Tailscale namespaces.
-   Setup requires a published chart supporting the shared gateway provider. On ARM64 it also checks for managed Atlas support before the Helm upgrade.
+   Setup requires a published chart supporting the shared gateway provider. On ARM64 it also checks for managed Atlas support. By default it resolves the promoted Atlas `:latest` tag with the Helm login and prints the digest used throughout the run. Rerun setup to pick up new Atlas releases even when the chart has not changed.
 2. It creates or reuses administrator Secrets for PostgreSQL and Silo and
    the Tailscale operator credentials. It installs the base release and waits
    for the operator. Revoke the temporary Tailscale API token after use.

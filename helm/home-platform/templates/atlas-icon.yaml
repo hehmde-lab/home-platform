@@ -1,9 +1,10 @@
 {{/* A custom image may predate the public, static-only handler. */}}
 {{- define "home-platform.atlasIconPath" -}}
 {{- $atlas := .Values.atlas -}}
-{{- $verified := index .Chart.Annotations "home-platform.hehmde.dev/atlas-icon-image" -}}
+{{- $managedIcon := and (include "home-platform.atlasTracksLatest" .)
+    (or (not $atlas.resolvedImage) (deepEqual $atlas.resolvedImage $atlas.resolvedIconImage)) -}}
 {{- if and (include "home-platform.atlasLaunchURL" .)
-    (or $atlas.customImageIconEnabled (eq (default $atlas.managedImage $atlas.image) $verified)) -}}
+    (or $atlas.customImageIconEnabled $managedIcon) -}}
 /atlas/.well-known/app-icon.png
 {{- end -}}
 {{- end -}}

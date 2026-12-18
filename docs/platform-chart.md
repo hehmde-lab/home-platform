@@ -43,7 +43,9 @@ With automated identity bootstrap, the protected Job manages `platform-authentik
 
 ## Atlas
 
-[Atlas](../images/atlas/README.md) shows the platform administrator a workload map and controls for [manual runs](#manual-runs). On ARM64, [managed setup](runbooks/debian-bootstrap.md) sets `atlas.useManagedImage=true` after identity bootstrap. It uses the chart's [pinned image](images.md) and the `ghcr-pull` Secret unless you supplied `platform.imagePullSecrets`. Confirm the pull credentials can read the private Atlas package.
+[Atlas](../images/atlas/README.md) shows the platform administrator a workload map and controls for [manual runs](#manual-runs). On ARM64, [managed setup](runbooks/debian-bootstrap.md) sets `atlas.useManagedImage=true` after identity bootstrap. The default is the [latest promoted Atlas image](images.md#publish-changed-images).
+
+Each setup run uses the host's Helm registry login to resolve `ghcr.io/hehmde-lab/home-platform/atlas:latest` once. Setup passes the full digest reference as `atlas.resolvedImage` to every stage. A later run refreshes it even when the chart version is unchanged. If the lookup fails, setup stops before upgrading. Kubernetes pulls the image using the `ghcr-pull` Secret unless you supplied `platform.imagePullSecrets`. Both the Helm login and the pull credentials need read access to the private Atlas package.
 
 On an existing managed ARM64 server, follow the [upgrade precautions](#install-and-upgrade), update the scripts and rerun `sudo bash scripts/setup-home-platform.sh`. With an active gateway, `atlas.routing: auto` adds the protected route at `/atlas/`. A full run also publishes the shared gateway. Use `--platform-only` to keep the existing gateway stage. Setup preserves an explicit `atlas.image` digest, `atlas.enabled: false` and `atlas.routing: disabled`.
 
@@ -51,11 +53,11 @@ Verify that Authentik's embedded outpost has the `platform-shared-forward-auth` 
 
 With automated Authentik bootstrap, installing or upgrading the protected route also registers **Atlas** on the administrator's dashboard. The providerless application uses slug `atlas` and opens `https://<gateway-host>/atlas/`. Its `platform-atlas-administrator` policy checks the active user's UID against the retained administrator identity. Atlas independently checks the UID on requests. Verify that the administrator can launch Atlas and that a second user sees no tile and cannot open the direct URL.
 
-The managed image supplies its [dashboard icon](../images/atlas/web/platform-icon.png) at `/atlas/.well-known/app-icon.png`. Anyone on the gateway can fetch this PNG with GET or HEAD. Traefik strips the UID, cookies and authorization headers on this exact path. Check that an anonymous GET returns `image/png` and that the map and APIs still require the administrator. A different image digest needs `atlas.customImageIconEnabled=true` after verifying it implements the same static endpoint.
+The managed image supplies its [dashboard icon](../images/atlas/web/platform-icon.png) at `/atlas/.well-known/app-icon.png`. Anyone on the gateway can fetch this PNG with GET or HEAD. Traefik strips the UID, cookies and authorization headers on this exact path. Check that an anonymous GET returns `image/png` and that the map and APIs still require the administrator. Setup records the promoted image in `atlas.resolvedIconImage` so the icon route requires a matching resolved digest. Leave both resolution fields to setup. For an explicit image pin, verify that exact static endpoint before setting `atlas.customImageIconEnabled=true`.
 
 Disabling the route or Atlas with automated bootstrap hides the managed tile and clears its launch and icon URLs. Enabling the route again restores the tile. Keep the application slug and policy name reserved for this installation. If they conflict with existing Authentik objects, review ownership and bindings before retrying. Manual identity installations manage the dashboard entry separately.
 
-For direct Helm installs, the defaults leave `atlas.useManagedImage` off and `atlas.image` empty. No Atlas resources are created until you select the managed image or provide an explicit digest. An explicit digest takes precedence over the managed pin.
+For direct Helm installs, the defaults leave `atlas.useManagedImage` off and `atlas.image` empty until identity is ready. With `atlas.useManagedImage=true` and an empty `atlas.resolvedImage`, Helm renders `:latest` with `imagePullPolicy: Always` and starts a new rollout on each Helm upgrade. A Pod restart can then pick up a newer build. Leave `atlas.resolvedImage` to the setup script. An explicit `atlas.image` digest takes precedence, followed by any previously configured `atlas.managedImage` digest. Setup skips the registry lookup for those overrides and for disabled Atlas.
 
 ### One upgrade on a prepared gateway
 
@@ -77,7 +79,7 @@ This preserves the gateway's publication setting. If the gateway is already publ
 
 ### Routing modes
 
-| `atlas.routing` | Behavior with a pinned image and Atlas enabled |
+| `atlas.routing` | Behavior with an image selected and Atlas enabled |
 | --- | --- |
 | `auto` | Install the protected route with a configured, isolated Tailscale HTTPS gateway. Otherwise keep Atlas internal. |
 | `enabled` | Require the protected route in this release. Missing prerequisites fail the Helm render. |
@@ -241,9 +243,9 @@ Apps opt in via `platformBootstrap.enabled` and receive immutable local copies t
 
 For a failed full setup, rerun `sudo bash scripts/setup-home-platform.sh` from the updated checkout. Full setup continues through gateway publication. If the failed run was a staged maintenance upgrade, repeat its original setup command to preserve the intended gateway stage.
 
-On managed ARM64 installations, when the chart changes the managed Atlas digest, setup checks whether Helm's `Apply` and `Update` entries both claim the Atlas container's image. Kubernetes treats these as distinct owners even though both entries say `helm`.
+When the selected managed Atlas image changes on ARM64, setup checks whether Helm's `Apply` and `Update` entries both claim the Atlas container's image. Kubernetes treats these as distinct owners even though both entries say `helm`.
 
-Setup can retry a failed upgrade only when the latest revision reports this exact single conflict, its chart version and source commit match the selected chart, and the preceding revision is deployed. Setup reads that deployed revision's values and verifies the failed revision targeted the published image. A custom image pin, a different live digest or unexpected ownership stops automatic recovery.
+Setup can retry a failed upgrade only when the latest revision reports this exact single conflict and the preceding revision is deployed. It checks the failed chart version and source against that published chart, even if a newer chart is now available. It checks the failed image against the original chart pin or that run's recorded resolution. It reads the preceding deployed revision's values and selects the current release for the retry. A custom image pin, a different live image or unexpected ownership stops automatic recovery.
 
 Setup checks the Deployment's release metadata, UID, resource version and image before removing only the duplicate `Update` claim on that field. It verifies that `Apply` still owns the image and lets the normal Helm upgrade change the digest. If interrupted after the repair, setup can resume with `Apply` as the sole owner. No rollback or force flag is needed.
 
