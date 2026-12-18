@@ -1,8 +1,10 @@
 FROM debian:13-slim
 
-# Use Debian security updates for PostgreSQL 17 clients and the S3 SDK.
+# Include security updates for packages already installed by the slim base.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates postgresql-client-17 python3-boto3 \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        ca-certificates postgresql-client-17 python3-boto3 \
+        libc-bin libc6 libzstd1 login.defs passwd \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 65532 exporter \
     && useradd --uid 65532 --gid 65532 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin exporter
