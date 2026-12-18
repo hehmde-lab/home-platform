@@ -10,7 +10,7 @@ unset GH_TOKEN GITHUB_TOKEN
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 CHART=oci://ghcr.io/hehmde-lab/home-platform/charts/application
-. "$SCRIPT_DIR/platform-credentials.sh"
+. "$SCRIPT_DIR/lib/platform-credentials.sh"
 
 fail() {
   echo "$*" >&2
@@ -18,7 +18,7 @@ fail() {
 }
 
 release_check() {
-  python3 "$SCRIPT_DIR/application-release.py" "$@"
+  python3 "$SCRIPT_DIR/release/application-release.py" "$@"
 }
 
 parse_arguments() {

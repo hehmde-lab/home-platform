@@ -13,7 +13,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location(
-    "bridge", ROOT / "scripts/backup_export.py"
+    "bridge", ROOT / "scripts/backup/backup_export.py"
 )
 bridge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bridge)

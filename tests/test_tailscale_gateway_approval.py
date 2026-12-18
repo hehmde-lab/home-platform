@@ -8,7 +8,8 @@ from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location(
     "gateway_approval",
-    Path(__file__).resolve().parents[1] / "scripts/tailscale-approve-gateway.py",
+    Path(__file__).resolve().parents[1]
+    / "scripts/tailscale/tailscale-approve-gateway.py",
 )
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)

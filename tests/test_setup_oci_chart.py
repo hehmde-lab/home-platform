@@ -22,7 +22,8 @@ class SetupOciTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         (self.root / "bin").mkdir()
-        (self.root / "scripts").mkdir()
+        for folder in ("lib", "release", "tailscale"):
+            (self.root / "scripts" / folder).mkdir(parents=True)
         (self.root / "data/postgres").mkdir(parents=True)
         (self.root / "data/silo").mkdir(parents=True)
         (self.root / "data/authentik-postgres").mkdir(parents=True)
@@ -141,7 +142,7 @@ class SetupOciTests(unittest.TestCase):
         self.stub("k3s", "exit 0")
         self.stub("uname", 'echo "${TEST_ARCH:-aarch64}"')
         self.stub("install", 'mkdir -p "${@: -1}"')
-        (self.root / "scripts/k3s-encryption-check.sh").write_text(
+        (self.root / "scripts/lib/k3s-encryption-check.sh").write_text(
             'require_k3s_secretbox() { [[ ! -f $AUTH_FILE.gateway ]] || touch "$AUTH_FILE.gateway_checked"; '
             "[[ -z ${TEST_CHANGE_ENCRYPTION:-} || ! -f $AUTH_FILE.gateway_checked ]]; }\n"
         )
@@ -149,12 +150,14 @@ class SetupOciTests(unittest.TestCase):
             'echo "init-server $*" >> "$TRACE"\n'
             "[[ -z ${TEST_INIT_FAIL:-} ]] || exit 1\n"
         )
-        (self.root / "scripts/tailscale-bootstrap.py").touch()
-        (self.root / "scripts/tailscale-domain.py").touch()
-        (self.root / "scripts/tailscale-approve-gateway.py").touch()
-        shutil.copy(ROOT / "scripts/platform-release.py", self.root / "scripts")
+        (self.root / "scripts/tailscale/tailscale-bootstrap.py").touch()
+        (self.root / "scripts/tailscale/tailscale-domain.py").touch()
+        (self.root / "scripts/tailscale/tailscale-approve-gateway.py").touch()
+        shutil.copy(
+            ROOT / "scripts/release/platform-release.py", self.root / "scripts/release"
+        )
         self.script = self.root / "scripts/setup-home-platform.sh"
-        for name in ("setup-home-platform.sh", "platform-credentials.sh"):
+        for name in ("setup-home-platform.sh", "lib/platform-credentials.sh"):
             source = (ROOT / "scripts" / name).read_text(encoding="utf8")
             source = source.replace("[[ $EUID -eq 0 ]]", "true").replace(
                 "[[ -t 0 ]]", "[[ -z ${TEST_NONINTERACTIVE:-} ]]"

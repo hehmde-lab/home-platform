@@ -6,8 +6,8 @@ umask 077
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 PLATFORM_CHART='oci://ghcr.io/hehmde-lab/home-platform/charts/home-platform'
-. "$SCRIPT_DIR/k3s-encryption-check.sh"
-. "$SCRIPT_DIR/platform-credentials.sh"
+. "$SCRIPT_DIR/lib/k3s-encryption-check.sh"
+. "$SCRIPT_DIR/lib/platform-credentials.sh"
 
 declare -A state
 
@@ -74,10 +74,11 @@ parse_arguments() {
 
 initialize_host() {
   local executable
-  [[ -r "$SCRIPT_DIR/tailscale-bootstrap.py" && -r "$SCRIPT_DIR/tailscale-domain.py" && -r "$SCRIPT_DIR/tailscale-approve-gateway.py" ]] ||
-    fail 'Tailscale bootstrap script missing.'
+  for executable in tailscale-bootstrap.py tailscale-domain.py tailscale-approve-gateway.py; do
+    [[ -r "$SCRIPT_DIR/tailscale/$executable" ]] || fail "Tailscale bootstrap script missing: tailscale/$executable"
+  done
   [[ -r "$SCRIPT_DIR/init-server.sh" ]] || fail 'Server initialization script missing.'
-  [[ -r "$SCRIPT_DIR/platform-release.py" ]] || fail 'Platform release helper missing.'
+  [[ -r "$SCRIPT_DIR/release/platform-release.py" ]] || fail 'Platform release helper missing.'
   bash "$SCRIPT_DIR/init-server.sh"
   backup_enabled=false
   if [[ -f /etc/home-platform/backup/drive.json ]]; then backup_enabled=true; fi
@@ -205,20 +206,20 @@ inspect_installation() {
   if [[ -n $marker ]]; then upgrading=true; fi
   # Helm 4 lists all statuses. Inspection errors must never imply a fresh host.
   helm list --namespace platform --filter '^home-platform$' -o json |
-    python3 "$SCRIPT_DIR/platform-release.py" release "$chart_version" "$upgrading"
+    python3 "$SCRIPT_DIR/release/platform-release.py" release "$chart_version" "$upgrading"
   check_storage
   state=()
   upgrade_guard=false
   default_manual_runs=true
   if $upgrading; then
     snapshot=$(helm get values home-platform --namespace platform --all -o json |
-      python3 "$SCRIPT_DIR/platform-release.py" identity "$gateway_name")
+      python3 "$SCRIPT_DIR/release/platform-release.py" identity "$gateway_name")
     while IFS='=' read -r key value; do state[$key]=$value; done <<<"$snapshot"
     if [[ $architecture == aarch64 ]]; then
       # --all includes inherited chart defaults. Only stored overrides survive
       # --reset-then-reuse-values and should take precedence over this default.
       default_manual_runs=$(helm get values home-platform --namespace platform -o json |
-        python3 "$SCRIPT_DIR/platform-release.py" atlas "$atlas_image")
+        python3 "$SCRIPT_DIR/release/platform-release.py" atlas "$atlas_image")
     fi
     if ! enabled shared; then check_provider_migration; fi
     if enabled slots; then
@@ -296,7 +297,7 @@ initialize_identity() {
     upgrade_platform --wait --timeout 10m
   fi
   wait_for_operator
-  tailnet_domain=$(python3 "$SCRIPT_DIR/tailscale-domain.py")
+  tailnet_domain=$(python3 "$SCRIPT_DIR/tailscale/tailscale-domain.py")
   [[ -z $requested_domain || $requested_domain == "$gateway_name.$tailnet_domain" ]] ||
     fail "Gateway domain must match the discovered tailnet domain $tailnet_domain."
   authentik_origin="https://$gateway_name.$tailnet_domain"
@@ -358,7 +359,7 @@ apply_stage() {
   esac
   upgrade_platform "${args[@]}"
   if [[ $requested == publish ]] || { enabled gateway && enabled isolated && enabled published; }; then
-    python3 "$SCRIPT_DIR/tailscale-approve-gateway.py" "$authentik_origin"
+    python3 "$SCRIPT_DIR/tailscale/tailscale-approve-gateway.py" "$authentik_origin"
   fi
   verify_platform
 }

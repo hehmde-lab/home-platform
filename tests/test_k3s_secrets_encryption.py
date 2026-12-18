@@ -19,7 +19,7 @@ class EncryptionGateTests(unittest.TestCase):
             [
                 BASH,
                 "-c",
-                "source scripts/k3s-encryption-check.sh; "
+                "source scripts/lib/k3s-encryption-check.sh; "
                 'k3s() { printf "%s\\n" "$TEST_STATUS"; return "$TEST_EXIT"; }; '
                 "require_k3s_secretbox",
             ],
@@ -82,13 +82,8 @@ class EncryptionGateTests(unittest.TestCase):
         )
 
     def test_shell_syntax(self):
-        for name in (
-            "init-server.sh",
-            "setup-home-platform.sh",
-            "platform-credentials.sh",
-            "k3s-encryption-check.sh",
-        ):
-            subprocess.run([BASH, "-n", str(ROOT / "scripts" / name)], check=True)
+        for script in (ROOT / "scripts").rglob("*.sh"):
+            subprocess.run([BASH, "-n", str(script)], check=True)
 
 
 if __name__ == "__main__":

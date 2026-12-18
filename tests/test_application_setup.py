@@ -53,10 +53,14 @@ class ApplicationSetupTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
         self.script = root / "platform/scripts/setup-application.sh"
-        self.script.parent.mkdir(parents=True)
-        shutil.copy(SCRIPT, self.script)
-        for helper in ("application-release.py", "platform-credentials.sh"):
-            shutil.copy(SCRIPT.with_name(helper), self.script.parent)
+        for name in (
+            "setup-application.sh",
+            "release/application-release.py",
+            "lib/platform-credentials.sh",
+        ):
+            target = self.script.parent / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(SCRIPT.parent / name, target)
         self.values = root / "sample/platform-values.yaml"
         self.values.parent.mkdir()
         self.values.write_text("{}")

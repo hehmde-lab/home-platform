@@ -9,7 +9,11 @@ Start with the [architecture](docs/architecture.md) and the [platform contract](
 | Location | Purpose |
 | --- | --- |
 | [Documentation](docs/) | Platform design, chart references, [examples](docs/examples/) and [operational runbooks](docs/runbooks/) |
-| [scripts](scripts/) | Initialize the host and install or upgrade a managed platform release |
+| [scripts](scripts/) | Run `init-server.sh`, `setup-home-platform.sh` or `setup-application.sh` from a complete copy of this directory |
+| [scripts/backup](scripts/backup/) | Host backup runtime and [systemd units](scripts/backup/systemd/) |
+| [scripts/lib](scripts/lib/) | Shared shell functions for K3s encryption checks and platform credentials |
+| [scripts/release](scripts/release/) | Application and platform release validation |
+| [scripts/tailscale](scripts/tailscale/) | Tailscale bootstrap, domain discovery and gateway approval |
 | [helm/home-platform](helm/home-platform/) | Shared services, local storage, network policies and [gateway controls](helm/home-platform/AUTHORIZATION.md) |
 | [helm/application](helm/application/README.md) | Workloads, provisioning, application registration and routes |
 | [images](images/) and [workflows](.github/workflows/) | Build [Atlas](images/atlas/README.md) and provisioning tools, package charts and publish application images |

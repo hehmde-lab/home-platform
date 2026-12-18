@@ -17,7 +17,9 @@ import yaml
 from test_atlas_chart import CHART, VALUES
 from test_platform_bootstrap import FakeApi, ROOT
 
-spec = importlib.util.spec_from_file_location("watch", ROOT / "scripts/backup-watch.py")
+spec = importlib.util.spec_from_file_location(
+    "watch", ROOT / "scripts/backup/backup-watch.py"
+)
 watch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(watch)
 

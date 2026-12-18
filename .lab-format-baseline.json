@@ -5,10 +5,10 @@
   "helm/home-platform/files/authentik-reconciler-bootstrap.py": "d2429b7a97bacef86e947d6a1e33ae19ca9f2b0f9f05b222b11312d3df32fd6b",
   "helm/home-platform/files/authentik_gateway.py": "b7d940b1eddd6d0168e04cebcb7b4fa37df143a91767ea2fbce2fe0fc076efd6",
   "scripts/init-server.sh": "8f2b62a69c8d60b15643031883a2b6f6262c4e8c347bf8e36abece2c38c20de1",
-  "scripts/k3s-encryption-check.sh": "ccc151359b88dd5b59c055db0c1ab5abdf179fa51e054572a28ca88962d53026",
+  "scripts/lib/k3s-encryption-check.sh": "ccc151359b88dd5b59c055db0c1ab5abdf179fa51e054572a28ca88962d53026",
   "scripts/setup-home-platform.sh": "255ba91cf8f55a9f0c6a29a134646f37a5e8e484526bc5c968274d1d291022e2",
-  "scripts/tailscale-bootstrap.py": "b75114bd32b0543ff0181b875d5944392749f597f7d3101a765e2396d0924714",
-  "scripts/tailscale-domain.py": "e36833ea484624f45edd54a7b910774c663d9922fcd8c7c58c469018a0854a42",
+  "scripts/tailscale/tailscale-bootstrap.py": "b75114bd32b0543ff0181b875d5944392749f597f7d3101a765e2396d0924714",
+  "scripts/tailscale/tailscale-domain.py": "e36833ea484624f45edd54a7b910774c663d9922fcd8c7c58c469018a0854a42",
   "tests/manual/authentik-helm-lifecycle.sh": "93a9991e1a8e401335b624ce680a435299e2449540552bdf4f4541ab4f67d8a6",
   "tests/manual/authentik-image-probe.sh": "6403dd279d541fb00da010fda0d4169a7bf63eaa122e4013056b45558ca05ec8",
   "tests/manual/authentik-job-probe.sh": "460b59ac21a843fb1624d8c10babbb3b1c9c18cc581007ed1845d2e47392c3c8",
@@ -34,6 +34,5 @@
   "tests/test_server_tailscale_bootstrap.py": "28b829daf5661a700f086a0651a5c4adee85487025a471b4192b7f3a7d5849a9",
   "tests/test_setup_oci_chart.py": "0d2a9453800dd96b0fdcd11042086830bb2e393110c2490eb74e60ab943937e4",
   "tests/test_silo_transition.py": "7e0b69b9a6c37ccd7865bd075f3270136b3d3535ee2bd6af49a317819994e725",
-  "tests/test_tailscale_domain.py": "3c344a4b6e7034e0eb5ad33af8c9f467fae36c812a7efaf586c7d7b27d1c7375",
   "tests/test_tailscale_operator_chart.py": "eaff819c312e04ff884565c6c94f481023e3046511c3c437fc5ba4f4723a0f7c"
 }

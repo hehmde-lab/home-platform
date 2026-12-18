@@ -178,7 +178,7 @@ def install(args):
     ]
     files = {name: (source / (name + ".py")).read_text() for name in scripts}
     files["backup_export.py"] = (source / "backup_export.py").read_text()
-    units = {name: (source / name).read_text() for name in services}
+    units = {name: (source / "systemd" / name).read_text() for name in services}
     if args:
         if (
             len(args) != 4

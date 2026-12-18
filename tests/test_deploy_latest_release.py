@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 
-HELPER = Path(__file__).resolve().parents[1] / "scripts/application-release.py"
+HELPER = Path(__file__).resolve().parents[1] / "scripts/release/application-release.py"
 checks = runpy.run_path(str(HELPER))
 image_overrides = checks["image_overrides"]
 selected_run = checks["selected_run"]

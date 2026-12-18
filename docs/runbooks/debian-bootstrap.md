@@ -2,7 +2,10 @@
 
 Start here for a fresh single-node installation. Copy the complete
 [scripts directory](../../scripts)
-from a trusted Home Platform checkout. Run the commands **on the server**
+from a trusted Home Platform checkout, including all subdirectories.
+When updating an older copy, replace the scripts directory as a unit so
+the entry points and their helpers come from the same revision.
+Run the commands **on the server**
 from the directory containing `scripts/`. The setup script prepares the host and
 installs the shared services and, by default, publishes the private gateway.
 

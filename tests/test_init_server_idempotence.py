@@ -17,7 +17,7 @@ class InitServerTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         for directory in (
             "bin",
-            "scripts",
+            "scripts/lib",
             "etc-k3s",
             "data/postgres",
             "data/silo",
@@ -25,7 +25,9 @@ class InitServerTests(unittest.TestCase):
         ):
             (self.root / directory).mkdir(parents=True, exist_ok=True)
         (self.root / "etc-k3s/k3s.yaml").touch()
-        shutil.copy(ROOT / "scripts/k3s-encryption-check.sh", self.root / "scripts")
+        shutil.copy(
+            ROOT / "scripts/lib/k3s-encryption-check.sh", self.root / "scripts/lib"
+        )
         self.stub("uname", "echo aarch64")
         self.stub("hostname", "echo test-node")
         self.stub("helm", "echo v4.3.2")
@@ -228,10 +230,12 @@ class InitServerTests(unittest.TestCase):
         self.assertFalse((self.root / "trace").exists())
 
     def test_backup_enrollment_requires_opt_in_and_never_repeats_on_update(self):
-        for name in ("backup-volume", "backup-run", "backup-watch", "backup_export"):
-            (self.root / "scripts" / f"{name}.py").write_text("# stub")
+        shutil.copytree(ROOT / "scripts/backup", self.root / "scripts/backup")
         self.stub("dpkg", "exit 0")
-        self.stub("python3", 'shift; echo "backup $*" >> "$TRACE"')
+        self.stub(
+            "python3",
+            '[[ $1 == */backup/backup-volume.py ]] || exit 1; shift; echo "backup $*" >> "$TRACE"',
+        )
         args = (
             "--backup-drive",
             "/dev/disk/by-id/usb-example",
@@ -255,6 +259,16 @@ class InitServerTests(unittest.TestCase):
         self.assertEqual(
             commands, ["backup install " + " ".join(args), "backup install"]
         )
+
+    def test_incomplete_backup_tree_fails_before_host_changes(self):
+        shutil.copytree(ROOT / "scripts/backup", self.root / "scripts/backup")
+        unit = "backup/systemd/home-platform-backup-attach.service"
+        (self.root / "scripts" / unit).unlink()
+        (self.root / "backup").mkdir()
+        result = self.run_init()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Missing " + unit, result.stderr)
+        self.assertFalse((self.root / "trace").exists())
 
 
 if __name__ == "__main__":

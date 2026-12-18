@@ -31,14 +31,15 @@ if [[ $backup == true ]]; then
 fi
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 if [[ $backup == true ]]; then
-  for script in backup-volume backup-watch backup-run backup_export; do
-    [[ -s "$SCRIPT_DIR/$script.py" ]] || {
-      echo "Missing $script.py. Copy the complete scripts directory." >&2
+  for script in backup-volume.py backup-watch.py backup-run.py backup_export.py \
+    systemd/home-platform-backup-{watch,attach}.service; do
+    [[ -s "$SCRIPT_DIR/backup/$script" ]] || {
+      echo "Missing backup/$script. Copy the complete scripts directory." >&2
       exit 1
     }
   done
 fi
-. "$SCRIPT_DIR/k3s-encryption-check.sh"
+. "$SCRIPT_DIR/lib/k3s-encryption-check.sh"
 for variable in ${!K3S_@} ${!INSTALL_K3S_@}; do
   echo "Unexpected K3s environment override: $variable; use a clean fresh-install environment." >&2
   exit 1
@@ -177,6 +178,6 @@ if [[ $backup == true ]]; then
     echo 'Restic 0.18.0 or later is required.' >&2
     exit 1
   }
-  python3 "$SCRIPT_DIR/backup-volume.py" install "$@"
+  python3 "$SCRIPT_DIR/backup/backup-volume.py" install "$@"
 fi
 echo 'Server initialization complete.'

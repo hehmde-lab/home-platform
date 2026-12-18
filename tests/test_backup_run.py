@@ -18,7 +18,7 @@ from unittest.mock import Mock, patch
 
 
 spec = importlib.util.spec_from_file_location(
-    "backup_run", Path(__file__).resolve().parents[1] / "scripts/backup-run.py"
+    "backup_run", Path(__file__).resolve().parents[1] / "scripts/backup/backup-run.py"
 )
 engine = importlib.util.module_from_spec(spec)
 with patch.object(sys, "path", [str(Path(spec.origin).parent), *sys.path]):

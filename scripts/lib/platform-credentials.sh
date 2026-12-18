@@ -177,7 +177,7 @@ prepare_credentials() {
 
   operator_secret=$(kubectl -n tailscale get secret operator-oauth --ignore-not-found -o name)
   if [[ -z $operator_secret ]]; then
-    python3 "$SCRIPT_DIR/tailscale-bootstrap.py"
+    python3 "$SCRIPT_DIR/tailscale/tailscale-bootstrap.py"
   else
     echo 'Using existing Tailscale operator credentials.'
   fi

@@ -10,12 +10,12 @@ from unittest.mock import patch
 SCRIPT = (Path(__file__).parents[1] / "scripts/setup-home-platform.sh").read_text(
     encoding="utf-8"
 )
-CREDENTIALS = (Path(__file__).parents[1] / "scripts/platform-credentials.sh").read_text(
-    encoding="utf-8"
-)
-PYTHON = (Path(__file__).parents[1] / "scripts/tailscale-bootstrap.py").read_text(
-    encoding="utf-8"
-)
+CREDENTIALS = (
+    Path(__file__).parents[1] / "scripts/lib/platform-credentials.sh"
+).read_text(encoding="utf-8")
+PYTHON = (
+    Path(__file__).parents[1] / "scripts/tailscale/tailscale-bootstrap.py"
+).read_text(encoding="utf-8")
 
 
 class Response:
@@ -35,7 +35,9 @@ class Response:
 
 class BootstrapTests(unittest.TestCase):
     def test_setup_invokes_external_bootstrap(self):
-        self.assertIn('python3 "$SCRIPT_DIR/tailscale-bootstrap.py"', CREDENTIALS)
+        self.assertIn(
+            'python3 "$SCRIPT_DIR/tailscale/tailscale-bootstrap.py"', CREDENTIALS
+        )
         self.assertLess(
             SCRIPT.index("Tailscale bootstrap script missing"),
             SCRIPT.index("kubectl create namespace"),

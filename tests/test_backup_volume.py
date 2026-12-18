@@ -13,7 +13,7 @@ from unittest.mock import Mock, call, mock_open, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location(
-    "volume", ROOT / "scripts/backup-volume.py"
+    "volume", ROOT / "scripts/backup/backup-volume.py"
 )
 host = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(host)
@@ -180,7 +180,14 @@ class BackupVolume(unittest.TestCase):
         writes = self.enterContext(patch.object(Path, "write_text", autospec=True))
         host.install([])
         files = {item.args[0].name: item.args[1] for item in writes.call_args_list}
-        self.assertIn("backup_export.py", files)
+        self.assertEqual(
+            {
+                item.args[0].name
+                for item in writes.call_args_list
+                if item.args[0].parent == host.LIBEXEC
+            },
+            {"backup-volume", "backup-run", "backup-watch", "backup_export.py"},
+        )
         rule = files["99-home-platform-backup.rules"]
         for part in (
             'ACTION=="add|change"',
