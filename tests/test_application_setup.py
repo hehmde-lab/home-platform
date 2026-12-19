@@ -57,6 +57,7 @@ class ApplicationSetupTest(unittest.TestCase):
             "setup-application.sh",
             "release/application-release.py",
             "lib/platform-credentials.sh",
+            "lib/release-token.py",
         ):
             target = self.script.parent / name
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -676,7 +677,7 @@ else:
         self.invoke("activate", STATUS="deployed")
 
     @unittest.skipIf(os.name == "nt", "requires a Unix pseudo-terminal")
-    def test_application_setup_prompts_once_for_a_temporary_github_token(self):
+    def test_github_token_prompt_and_opt_in_reuse(self):
         import pty
         import termios
         import time
@@ -718,6 +719,7 @@ else:
             return output + error
 
         actions = self.log.with_name("actions")
+        saved = self.log.parent / ".home-platform/github/lab+app.token"
         self.assertIn("init-server.sh", respond(""))
         self.mock_release()
         self.env["REQUIRE_TOKEN"] = "1"
@@ -729,9 +731,68 @@ else:
             self.assertNotIn("fixture-only-token", message)
             self.assertNotIn("input hidden", message)
         self.assertFalse(self.trace.exists())
-        message = respond("fixture-release-token", success=True)
+        message = respond("fixture-release-token\n", success=True)
         self.assertIn("input hidden", message)
         self.assertNotIn("fixture-release-token", self.trace.read_text())
+        self.assertFalse(saved.exists())
+        self.log.unlink()
+
+        message = respond("fixture-release-token\ny", success=True)
+        self.assertIn("Save this token", message)
+        self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(saved.parent.stat().st_mode & 0o777, 0o700)
+        self.log.unlink()
+        self.invoke("--latest-release", "lab/app")
+        self.assertNotIn("Bad credentials", self.error)
+        self.assertNotIn("fixture-release-token", self.output + self.error)
+        self.invoke("--latest-release", "other/app", success=False)
+        self.assertIn("Bad credentials", self.error)
+        self.assertNotIn("Saved token failed", self.error)
+
+        saved.write_text("expired")
+        self.invoke("--latest-release", "lab/app", success=False)
+        self.assertIn("Bad credentials", self.error)
+        self.assertNotIn("Save this token", respond("invalid"))
+        self.assertEqual(saved.read_text(), "expired")
+        respond("fixture-release-token\nyes", success=True)
+        self.log.unlink()
+        self.invoke("--latest-release", "lab/app")
+        self.invoke("--latest-release", "lab/app", GH_TOKEN="invalid", success=False)
+
+    def test_github_token_storage_refuses_unsafe_paths(self):
+        self.mock_release()
+        saved = self.log.parent / ".home-platform/github/lab+app.token"
+        self.log.parent.chmod(0o775)
+        self.invoke("--latest-release", "lab/app")
+        self.assertFalse(saved.parent.exists())
+        self.log.parent.chmod(0o700)
+        saved.parent.mkdir(parents=True)
+        saved.parent.parent.chmod(0o700)
+        saved.parent.chmod(0o700)
+        saved.write_text("fixture-release-token")
+        saved.chmod(0o644)
+
+        def denied():
+            self.invoke("--latest-release", "lab/app", success=False, REQUIRE_TOKEN="1")
+            self.assertNotIn("fixture-release-token", self.output + self.error)
+            self.assertFalse(self.trace.exists())
+
+        denied()
+        saved.chmod(0o600)
+        self.log.parent.chmod(0o775)
+        denied()
+        self.log.parent.chmod(0o700)
+        saved.parent.chmod(0o755)
+        denied()
+        saved.parent.chmod(0o700)
+        target = saved.rename(self.log.parent / "target")
+        saved.symlink_to(target)
+        denied()
+        saved.unlink()
+        target.rename(saved)
+        directory = saved.parent.rename(self.log.parent / "directory")
+        saved.parent.symlink_to(directory)
+        denied()
 
     def test_github_environment_tokens_are_used_without_prompting(self):
         self.mock_release()
@@ -743,6 +804,7 @@ else:
                 **{key: "fixture-release-token"},
             )
             self.assertNotIn("fixture-release-token", self.error)
+            self.assertFalse((self.log.parent / ".home-platform").exists())
 
     def test_github_failures_preserve_the_actual_error(self):
         gh = self.log.with_name("gh")

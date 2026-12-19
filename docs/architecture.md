@@ -6,7 +6,7 @@ A Debian 13 host runs K3s. One platform release shares PostgreSQL, Silo object s
 
 | Layer | Components and responsibilities |
 | --- | --- |
-| Host | [Server initialization](runbooks/debian-bootstrap.md) prepares persistent directories, K3s with encrypted Secrets, Helm and the storage node label. |
+| Host | [Server initialization](runbooks/debian-bootstrap.md) prepares persistent directories, K3s with encrypted Secrets, Helm and the storage node label. Operators can save [GitHub release tokens](application-chart.md#choose-release-inputs) per repository in the setup account's private home directory on the host. |
 | Cluster | K3s supplies cluster networking, DNS, Traefik and the Helm controller. The controller installs the Tailscale operator when requested by the platform release. |
 | `platform` namespace | PostgreSQL and Silo each have an internal Service and a retained local volume. Authentik uses its own PostgreSQL database, server, worker and embedded outpost for authentication. |
 | App namespace | Deployments, Services, runtime configuration and restricted credentials belong to one app. Application containers default to the [image's numeric non-root user](images.md#application-images). The release can also create provisioning Jobs and access policies in `platform`. |

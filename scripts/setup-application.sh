@@ -182,26 +182,42 @@ publish_images() {
   fail "Timed out waiting for publish-images.yml run $run"
 }
 
+authenticate_release() {
+  local denied="Cannot read main or publish-images.yml runs for $release_repo. Check connectivity, authentication and Contents and Actions read access."
+  local store="$SCRIPT_DIR/lib/release-token.py" save
+
+  # Query the workflow directly. Older gh auth status can succeed with an expired token.
+  if [[ -n $release_token ]]; then
+    lookup_publication || fail "$denied Check GH_TOKEN or GITHUB_TOKEN in the setup environment."
+    return
+  fi
+  release_token=$(python3 "$store" read "$release_repo")
+  if lookup_publication; then return; fi
+  if [[ -n $release_token ]]; then
+    echo "Saved token failed for $release_repo. Trying GitHub CLI credentials." >&2
+    release_token=
+    if lookup_publication; then return; fi
+  fi
+  [[ -t 0 ]] || fail "$denied Supply GH_TOKEN or GITHUB_TOKEN in the setup environment."
+  echo "$denied" >&2
+  echo "Provide a token with Contents and Actions read access to $release_repo. Dispatch also needs Actions write access." >&2
+  IFS= read -r -s -p 'GitHub release token (input hidden, Enter to cancel): ' release_token ||
+    fail "GitHub token entry cancelled."
+  echo >&2
+  [[ -n $release_token ]] || fail "GitHub token entry cancelled."
+  lookup_publication || fail "$denied"
+  if read -r -p "Save this token for $release_repo in a private plaintext file under ~/.home-platform/github? [y/N] " save &&
+    [[ $save =~ ^([Yy]|[Yy][Ee][Ss])$ ]]; then
+    printf '%s' "$release_token" | python3 "$store" save "$release_repo"
+  fi
+}
+
 select_publication() {
   local workflow="repos/$release_repo/actions/workflows/publish-images.yml" image_sha='' run='' available
-  local denied="Cannot read main or publish-images.yml runs for $release_repo. Check connectivity, authentication and Contents and Actions read access."
   command -v gh >/dev/null ||
     fail "GitHub CLI (gh) is required for --latest-release. On a managed Debian 13 server run sudo bash \"$SCRIPT_DIR/init-server.sh\". Alternatively use --values and --overrides."
 
-  # Query the workflow directly. Older gh auth status can succeed with an expired token.
-  if ! lookup_publication; then
-    if [[ -n $release_token ]]; then
-      fail "$denied Check GH_TOKEN or GITHUB_TOKEN in the setup environment."
-    fi
-    [[ -t 0 ]] || fail "$denied Supply GH_TOKEN or GITHUB_TOKEN in the setup environment."
-    echo "$denied" >&2
-    echo "Provide a token with Contents and Actions read access to $release_repo. Dispatch also needs Actions write access." >&2
-    IFS= read -r -s -p 'GitHub release token (input hidden, Enter to cancel): ' release_token ||
-      fail "GitHub token entry cancelled."
-    echo >&2
-    [[ -n $release_token ]] || fail "GitHub token entry cancelled."
-    lookup_publication || fail "$denied"
-  fi
+  authenticate_release
   publication=$(release_check run "$image_sha" <"$tmp/runs.json")
   if [[ -n $publication ]]; then
     run=${publication%% *}

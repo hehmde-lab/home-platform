@@ -137,11 +137,13 @@ Use `--app NAME` for the release and namespace, or enter the name when prompted.
 
 Only `--latest-release` needs GitHub CLI (`gh`). [Server initialization](runbooks/debian-bootstrap.md#2-install-the-platform) installs it. If it is missing on an existing managed server, run `sudo bash ./init-server.sh` from the updated `scripts/` directory before retrying.
 
-Setup checks GitHub access before pulling the chart. With `sudo`, it uses root's GitHub CLI credentials. If the initial lookup fails, check the repository name and network access. When prompted, paste a [fine-grained personal access token](https://github.com/settings/personal-access-tokens/new) limited to the application repository. Set **Contents** to **Read-only**. For **Actions**, **Read-only** lets setup reuse or watch a publication. **Read and write** also lets it start one. Press Enter with no token to cancel.
+Setup checks GitHub access before pulling the chart. With `sudo`, setup runs as root. If no environment token is supplied, setup tries a saved token for this repository and then the setup account's GitHub CLI credentials. If the lookup fails, check the repository name and network access. At the hidden prompt, paste a [fine-grained personal access token](https://github.com/settings/personal-access-tokens/new) limited to the application repository. Set **Contents** to **Read-only**. For **Actions**, **Read-only** lets setup reuse or watch a publication. **Read and write** also lets it start one. Press Enter with no token to cancel.
 
-The prompt hides the input. Setup retries once and uses the token only for GitHub CLI release requests in this run. It does not save the token or open a browser. Helm and image pulls still use separate GHCR credentials.
+After a successful retry, answer `y` to save the token for future runs as the same account. Press Enter to use it once. Saving leaves GitHub CLI account settings unchanged. Helm and image pulls still use separate GHCR credentials.
 
-For unattended setup, use an authenticated account or supply [`GH_TOKEN` or `GITHUB_TOKEN`](https://cli.github.com/manual/gh_help_environment) securely in the setup process's environment. If a supplied token fails or no terminal is available, setup stops without prompting. Check that the account running setup has access.
+Save only on a trusted host. Setup stores the token in plaintext at `~/.home-platform/github/owner+repository.token` (lowercase). It requires both subdirectories to be private (`0700`) and the file to be owned by the setup account with mode `0600`. It refuses links or unsafe permissions. To forget a token saved with `sudo` for `owner/example-app`, remove `/root/.home-platform/github/owner+example-app.token`. Revoke an exposed token on GitHub.
+
+For unattended setup, use a saved token, an authenticated account or supply [`GH_TOKEN` or `GITHUB_TOKEN`](https://cli.github.com/manual/gh_help_environment) securely in the setup process's environment. Environment tokens take precedence and are never saved. If an environment token fails or access fails without a terminal, setup stops without prompting.
 
 Register with routes closed.
 
