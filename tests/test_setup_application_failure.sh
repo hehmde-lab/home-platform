@@ -16,7 +16,7 @@ case "$1" in
     ;;
   show)
     case "$2" in
-      chart) printf '%s\n' 'name: application' 'version: 0.18.1' 'appVersion: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' ;;
+      chart) printf '%s\n' 'name: application' '  home-platform.hehmde.dev/api-routing: shared-v1' 'version: 0.18.1' 'appVersion: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' ;;
       values) echo 'registryPullSecret: {enabled: false}' ;;
       *) exit 2 ;;
     esac

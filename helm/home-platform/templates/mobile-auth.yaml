@@ -1,0 +1,73 @@
+{{- $id := .Values.identity.authentik }}
+{{- if $id.mobileAuth }}
+{{- if not $id.reconciler.enabled }}{{ fail "mobile auth requires the protected gateway reconciler" }}{{ end }}
+{{- $code := required "mobile auth listener missing" (.Files.Get "files/mobile_auth.py") | replace "\r\n" "\n" | trimSuffix "\n" }}
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: platform-mobile-auth, namespace: platform }
+data:
+  mobile_auth.py: |-{{ $code | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: platform-mobile-auth, namespace: platform }
+spec:
+  selector: { matchLabels: { app: platform-mobile-auth } }
+  template:
+    metadata:
+      labels: { app: platform-mobile-auth }
+      annotations: { home-platform.hehmde.dev/code-sha256: {{ sha256sum $code | quote }} }
+    spec:
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 999, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: listener
+          image: {{ $id.image | quote }}
+          command: [python, -m, gunicorn, --chdir, /listener, --bind, "0.0.0.0:8080", --preload, --no-control-socket, --workers, "1", --threads, "4", mobile_auth:application]
+          env:
+            - { name: PLATFORM_ORIGIN, value: {{ $id.baseUrl | quote }} }
+            - { name: PYTHONDONTWRITEBYTECODE, value: "1" }
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+          readinessProbe: { tcpSocket: { port: 8080 } }
+          resources:
+            requests: { cpu: 25m, memory: 64Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+          volumeMounts:
+            - { name: code, mountPath: /listener, readOnly: true }
+            - { name: temp, mountPath: /tmp }
+      volumes:
+        - name: code
+          configMap: { name: platform-mobile-auth }
+        - name: temp
+          emptyDir: { sizeLimit: 16Mi }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: platform-mobile-auth, namespace: platform }
+spec:
+  selector: { app: platform-mobile-auth }
+  ports: [{ protocol: TCP, port: 8080, targetPort: 8080 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: platform-mobile-auth, namespace: platform }
+spec:
+  podSelector: { matchLabels: { app: platform-mobile-auth } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.authorization.tailscale.traefikNamespace }} } }
+          podSelector:
+            matchLabels: {{- toYaml .Values.authorization.tailscale.traefikSelector | nindent 14 }}
+      ports: [{ protocol: TCP, port: 8080 }]
+  egress:
+    - to: [{ podSelector: { matchLabels: { app: platform-authentik-server } } }]
+      ports: [{ protocol: TCP, port: 9000 }]
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+          podSelector: { matchLabels: { k8s-app: kube-dns } }
+      ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+{{- end }}

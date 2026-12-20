@@ -285,6 +285,9 @@ check_chart_defaults() {
   printf 'apiVersion: v2\nname: preflight\nversion: 0.1.0\n' >"$check/Chart.yaml"
   cat >"$check/templates/settings.yaml" <<'TEMPLATE'
 {{- $g := .Values.gateway }}
+{{- if or (not $g.mobile) (ne $g.mobile.enabled false) }}
+{{- fail "Expected mobile gateway support disabled by default" }}
+{{- end }}
 {{- if or (ne $g.registration.enabled false) (ne $g.automaticReconciliation false) (ne $g.routesEnabled false) (ne $g.policyConfigured false) }}
 {{- fail "Expected managed gateway controls disabled by default" }}
 {{- end }}

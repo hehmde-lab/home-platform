@@ -59,6 +59,7 @@ gateway:
   logoutUrlConfigKey: ""
   registration: { enabled: false }
   automaticReconciliation: false
+  mobile: { enabled: false }
   policyConfigured: false
   acknowledgedBlueprintSha256: ""
   apiErrorsImage: ghcr.io/nginx/nginx-unprivileged:1.30.9-alpine

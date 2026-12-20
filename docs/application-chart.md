@@ -88,7 +88,7 @@ Declare at least one route for registration. List only the workloads you intend 
 | Field | Meaning |
 | --- | --- |
 | `component` | Existing key in `components`. The Service port may differ from the container port. |
-| `type` | `ui` starts interactive sign-in. `api` returns a JSON error on denial. Both require a shared session and users-group membership. |
+| `type` | `ui` starts interactive sign-in. `api` returns a JSON error on denial. Browser access requires a shared session and users-group membership. See [Android access](#android-access) for bearer requests. |
 | `path` | Unique prefix relative to the base. Defaults to `/` for a single route. Required with multiple routes. |
 | `targetPath` | Component prefix after authentication. Defaults to `path`. |
 
@@ -109,6 +109,41 @@ The portal launches the root route if present, otherwise the first UI route, oth
 For signed URLs, the issuing component requests both `media` and `gateway` in `config.uses`. This enables a separate `/signed-media/<app>` route to Silo, even if the signer is internal. Requesting the two groups on separate components leaves that route disabled. Without database or media provisioning the gateway egress policy denies outbound traffic.
 
 **Changing routes.** The new chart accepts a list under `gateway.routes`. Move entries out of the old `paths` map, remove legacy UI, API and media fields, and leave `gateway.routesEnabled` to setup. Follow the [upgrade order](../helm/home-platform/AUTHORIZATION.md#upgrading-the-gateway-reconciler). For any route change, register with routes closed, verify the new portal entry and permissions, then activate. Plan downtime for active routes. Update clients and bookmarks because old paths do not redirect.
+
+## Android access
+
+Upgrade Home Platform through the [default setup](../README.md) first. It installs the mobile listener during gateway setup. The changed reconciler digest requires both chart upgrades and a new closed registration. Follow the [upgrade order](../helm/home-platform/AUTHORIZATION.md#upgrading-the-gateway-reconciler). Both chart paths trigger publication on main.
+
+Keep mobile disabled in production until staging passes. For an isolated staging host, add the following under `gateway` in the application's declaration and use the normal `setup-application.sh` registration and activation stages. The component must have exactly one API route and use gateway configuration. The example uses the same public and internal API paths as the browser.
+
+```yaml
+mobile:
+  enabled: true
+  redirectUri: lab.hehmde.mobile.debug:/oauth2redirect/example
+```
+
+With a single API route, production applications can declare just `mobile: { enabled: true }` under `gateway`. The chart derives the component from that route, the client ID from the application slug and the production redirect as `lab.hehmde.mobile:/oauth2redirect/<slug>`. For multiple API routes, set `component` to select a component with exactly one API. The explicit redirect above selects the debug build.
+
+The public client uses `<slug>-mobile`, one exact redirect and the scopes `openid offline_access <slug>.mobile`. For production omit `.debug` in the scheme. It permits only authorization code and refresh token grants. The mobile application's all-mode policy requires users-group membership and an S256 PKCE challenge. Test missing and plain challenges alongside valid S256, consent, MFA, discovery and the default RSA certificate on the target Authentik build.
+
+Reconciliation compares the imported blueprint with live membership and policy bindings, PKCE expression, provider, callback, grants, flows, lifetimes, signing key metadata and scope mappings. Activation checks the listener's platform ownership, code digest, deployment, Service and network policy. These checks cannot prove that Authentik evaluates mapped claims at issuance and refresh or that network policies block direct access in the deployed cluster.
+
+Traefik v3 uses `IngressRoute` on the private web entrypoint. Each route matches the exact public path and its descendants, excluding registered subroutes and the retired mobile prefix. Both branches use the same target Service and path rewrite. An unmatched request under the application base goes to a denial listener.
+
+| Credentials on the registered API | Result |
+| --- | --- |
+| No Authorization header | Authentik outpost session and the existing application membership check. Browser cookies, Origin and CSRF checks remain in force. |
+| Authorization present, mobile disabled or wrong route | Denied before browser authentication. |
+| Empty, repeated or malformed Authorization, or Authorization with Cookie or Origin | Denied before either credential can grant access. |
+| Valid mobile bearer | One internal ForwardAuth call. The listener checks signed identity and membership locally. Traefik strips raw credentials and forwards approved identity and `X-Platform-Mobile: <slug>-mobile`. |
+
+The selected backend receives `PLATFORM_MOBILE_CLIENT_ID` on activation. It must check this value for mobile-only operations and continue to authorize every resource. The marker identifies the grant client. It cannot identify a physical device. The request body stays out of ForwardAuth.
+
+Verify the [provider and listener](../helm/home-platform/AUTHORIZATION.md#mobile-token-validation) with two applications, role and membership removal, account disablement, grant revocation, registration withdrawal and a real refresh. Check forged identity headers, direct Pod access, browser errors and signed media through the private ingress. Keep production mobile access closed until those checks and device testing pass.
+
+To withdraw access, set `gateway.mobile.enabled: false` and run `scripts/setup-application.sh register --app NAME --allow-route-downtime` with the reviewed release inputs. The closed registration sets the managed scope to `<slug>.disabled` with an empty claim mapping. Authentik retains the OAuth application, provider and grants. Verify that old grants can no longer refresh into usable access and the app disappears from newly issued catalogs. Revoke old grants in Authentik before any later reactivation. Assume account-wide revocation until single-device behavior is verified. Restore browser access through `scripts/setup-application.sh activate --app NAME` only after the closed registration succeeds.
+
+For a local regression, run `python tests/manual/mobile_gateway.py` with Docker, Helm and PyYAML. It exercises the real Traefik Kubernetes CRD provider and Gunicorn using simulated Kubernetes, JWKS, outpost and backend services. The [provider probe](../tests/manual/mobile_provider_probe.py) requires a disposable Authentik database.
 
 ## Deploy a protected application
 

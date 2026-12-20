@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import tempfile
+import textwrap
 import threading
 import unittest
 from pathlib import Path
@@ -115,6 +116,159 @@ class FakeAPI:
 
 
 class AuthentikGatewayTest(unittest.TestCase):
+    def test_mobile_binding_verification(self):
+        api = FakeAPI()
+        callback = "lab.hehmde.mobile:/oauth2redirect/example"
+        content = (
+            "    attrs:\n      expression: |\n        return {}\n"
+            "  - model: authentik_providers_oauth2.oauth2provider\n"
+            f'      redirect_uris: [{{ matching_mode: strict, redirect_uri_type: authorization, url: "{callback}" }}]'
+        )
+        api.blueprint["last_applied_hash"] = hashlib.sha512(
+            content.encode()
+        ).hexdigest()
+        with self.assertRaises(gateway.ReconciliationError):
+            gateway.verify_import(api, "example", ORIGIN, content)
+        request, listing = api.request, api.listing
+        mobile = dict(
+            pk="mobile",
+            slug="example-mobile",
+            provider=42,
+            meta_launch_url="blank://blank",
+            policy_engine_mode="all",
+        )
+        client = dict(
+            pk=42,
+            name="example-mobile",
+            client_id="example-mobile",
+            client_type="public",
+            issuer_mode="per_provider",
+            sub_mode="hashed_user_id",
+            include_claims_in_id_token=True,
+            signing_key=GROUP,
+            authorization_flow=FLOW1,
+            invalidation_flow=FLOW2,
+            grant_types=["refresh_token", "authorization_code"],
+            access_token_validity="minutes=5",
+            refresh_token_validity="days=180",
+            refresh_token_threshold="seconds=0",
+            jwt_federation_sources=[],
+            jwt_federation_providers=[],
+            encryption_key=None,
+            property_mappings=[APP, FLOW1, FLOW2],
+            redirect_uris=[
+                dict(
+                    url=callback,
+                    matching_mode="strict",
+                    redirect_uri_type="authorization",
+                )
+            ],
+        )
+        policy = dict(
+            pk=APP, name="platform-example-mobile-pkce", expression=gateway.PKCE_POLICY
+        )
+        flow = "default-provider-authorization-explicit-consent"
+        custom = dict(
+            pk=APP,
+            name="platform-example-mobile",
+            scope_name="example.mobile",
+            expression="return {}",
+        )
+        endpoints = {
+            "core/applications/example-mobile/": mobile,
+            "providers/oauth2/42/": client,
+            f"policies/expression/{APP}/": policy,
+            f"flows/instances/{flow}/": dict(pk=FLOW1, slug=flow),
+            f"crypto/certificatekeypairs/{GROUP}/": dict(
+                pk=GROUP,
+                name="authentik Self-signed Certificate",
+                key_type="rsa",
+                private_key_available=True,
+            ),
+            f"propertymappings/provider/scope/{APP}/": custom,
+        }
+        for pk, scope in ((FLOW1, "openid"), (FLOW2, "offline_access")):
+            endpoints[f"propertymappings/provider/scope/{pk}/"] = dict(
+                pk=pk,
+                scope_name=scope,
+                managed="goauthentik.io/providers/oauth2/scope-" + scope,
+            )
+        api.request = (
+            lambda path, **kw: endpoints[path]
+            if path in endpoints
+            else request(path, **kw)
+        )
+        with self.assertRaises(gateway.ReconciliationError):
+            gateway.verify_import(api, "example", ORIGIN, content)
+        pkce = dict(api.bindings[0], target="mobile", order=1, policy=APP, group=None)
+        api.listing = (
+            lambda endpoint, **kw: [dict(api.bindings[0], target="mobile"), pkce]
+            if kw.get("target") == "mobile"
+            else listing(endpoint, **kw)
+        )
+        self.assertEqual(gateway.verify_import(api, "example", ORIGIN, content), 7)
+        for target, changes in (
+            (mobile, {"policy_engine_mode": "any"}),
+            (policy, {"expression": "return True"}),
+            (pkce, {"enabled": False}),
+            (pkce, {"failure_result": True}),
+            (client, {"client_id": "other-mobile"}),
+            (client, {"access_token_validity": "minutes=15"}),
+            (client, {"sub_mode": "user_email"}),
+            (client, {"client_type": "confidential"}),
+            (client, {"grant_types": ["implicit"]}),
+            (client, {"refresh_token_threshold": "minutes=5"}),
+            (client, {"issuer_mode": "global"}),
+            (client, {"signing_key": None}),
+            (client, {"property_mappings": [FLOW1, FLOW2]}),
+            (
+                client,
+                {
+                    "redirect_uris": client["redirect_uris"]
+                    + [{"url": "https://other.example"}]
+                },
+            ),
+            (
+                client,
+                {
+                    "redirect_uris": [
+                        dict(client["redirect_uris"][0], matching_mode="regex")
+                    ]
+                },
+            ),
+            (custom, {"expression": "return forged"}),
+        ):
+            with (
+                self.subTest(changes=changes),
+                patch.dict(target, changes),
+                self.assertRaises(gateway.ReconciliationError),
+            ):
+                gateway.verify_import(api, "example", ORIGIN, content)
+
+    def test_pkce_policy_requires_s256_and_a_challenge(self):
+        # Exercise the exact expression enforced by the verifier and emitted by Helm.
+        template = (ROOT / "helm/application/templates/_gateway.tpl").read_text()
+        self.assertIn(textwrap.indent(gateway.PKCE_POLICY, "        "), template)
+        namespace = {}
+        exec(
+            "def valid(request):\n" + textwrap.indent(gateway.PKCE_POLICY, "    "),
+            namespace,
+        )
+        for method, challenge, expected in (
+            ("S256", "a" * 43, True),
+            ("S256", None, False),
+            ("S256", "", False),
+            ("plain", "a" * 43, False),
+            (None, "a" * 43, False),
+        ):
+            context = {
+                "oauth_code_challenge_method": method,
+                "oauth_code_challenge": challenge,
+            }
+            self.assertIs(
+                namespace["valid"](SimpleNamespace(context=context)), expected
+            )
+
     def test_exact_import_and_policy_verification(self):
         api = FakeAPI()
         gateway.preflight(api)

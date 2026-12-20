@@ -119,6 +119,200 @@ class RegistrationTest(unittest.TestCase):
             if d
         }
 
+    def test_mobile_route_only_after_registration(self):
+        args = (
+            {"backend": {"config": {"uses": ["gateway"]}}},
+            [{"component": "backend", "type": "api", "path": "/api"}],
+            "--set",
+            "gateway.mobile.enabled=true,gateway.mobile.component=backend,gateway.mobile.clientId=example-mobile,gateway.mobile.redirectUri=lab.hehmde.mobile:/oauth2redirect/example",
+        )
+        closed = self.render_paths(*args, active=False)
+        self.assertFalse(any(kind in ("Ingress", "IngressRoute") for kind, _ in closed))
+        active = self.render_paths(*args)
+        for enabled, expected in ((False, closed), (True, active)):
+            self.assertEqual(
+                self.render_paths(
+                    *args[:-1], "gateway.mobile.enabled=true", active=enabled
+                ),
+                expected,
+            )
+        key = ("ConfigMap", "platform-application-registration")
+        blueprint = active[key]["data"]["application.yaml"]
+        self.assertEqual(closed[key]["data"]["application.yaml"], blueprint)
+        self.assertIn("client_type: public", blueprint)
+        self.assertIn("policy_engine_mode: all", blueprint)
+        self.assertIn("policy: !KeyOf mobile-pkce", blueprint)
+        self.assertIn("grant_types: [authorization_code, refresh_token]", blueprint)
+        self.assertIn("refresh_token_threshold: seconds=0", blueprint)
+        self.assertIn("scope-offline_access", blueprint)
+        self.assertNotIn("scope-authentik_api", blueprint)
+        self.assertIn("access_token_validity: minutes=5", blueprint)
+        self.assertIn("refresh_token_validity: days=180", blueprint)
+        self.assertIn("sub_mode: hashed_user_id", blueprint)
+        self.assertNotIn("request.user", blueprint)
+        self.assertIn('"platform_uid": user.uid', blueprint)
+        self.assertIn('"platform_name": user.name', blueprint)
+        self.assertNotIn("application-mobile", str(active))
+        browser, mobile = active["IngressRoute", "application-api"]["spec"]["routes"]
+        self.assertIn(
+            "Path(`/example/api`) || PathPrefix(`/example/api/`)", browser["match"]
+        )
+        self.assertIn("!HeaderRegexp(`Authorization`, `.*`)", browser["match"])
+        self.assertEqual(
+            mobile["match"], browser["match"].replace("!HeaderRegexp", "HeaderRegexp")
+        )
+        self.assertEqual(mobile["services"], browser["services"])
+        self.assertEqual(
+            [m["name"] for m in mobile["middlewares"]],
+            [
+                "platform-clear-identity",
+                "platform-mobile-auth",
+                "platform-mobile-strip",
+                "platform-strip-application",
+            ],
+        )
+        auth = active["Middleware", "platform-mobile-auth"]["spec"]["forwardAuth"]
+        self.assertEqual(
+            auth["authRequestHeaders"], ["Authorization", "Cookie", "Origin"]
+        )
+        self.assertIn("X-authentik-name", auth["authResponseHeaders"])
+        self.assertFalse(auth.get("forwardBody"))
+        clear = active["Middleware", "platform-clear-identity"]["spec"]["headers"]
+        self.assertEqual(clear["customRequestHeaders"]["X-Platform-Mobile"], "")
+        strip = active["Middleware", "platform-mobile-strip"]["spec"]["headers"]
+        self.assertEqual(strip["customRequestHeaders"]["Authorization"], "")
+        self.assertEqual(strip["customRequestHeaders"]["Cookie"], "")
+        for docs, present in ((closed, False), (active, True)):
+            pod = docs["Deployment", "example-backend"]["spec"]["template"]["spec"]
+            self.assertEqual(
+                {"name": "PLATFORM_MOBILE_CLIENT_ID", "value": "example-mobile"}
+                in pod["containers"][0]["env"],
+                present,
+            )
+        for override in (
+            "clientId=other-mobile",
+            "component=missing",
+            "redirectUri=https://other",
+        ):
+            with self.assertRaises(AssertionError):
+                self.render_paths(*args, "--set", "gateway.mobile." + override)
+
+    def test_mobile_defaults_require_unambiguous_unclaimed_client(self):
+        args = (
+            {name: {"config": {"uses": ["gateway"]}} for name in ("first", "second")},
+            [
+                {"path": "/api", "component": "first", "type": "api"},
+                {"path": "/other", "component": "second", "type": "api"},
+            ],
+            "--set",
+            "gateway.mobile.enabled=true",
+        )
+        with self.assertRaisesRegex(AssertionError, "exactly one API"):
+            self.render_paths(*args)
+        selected = (
+            *args,
+            "--set",
+            "gateway.mobile.component=first,gateway.mobile.redirectUri=lab.hehmde.mobile.debug:/oauth2redirect/example",
+        )
+        active = self.render_paths(*selected)
+        blueprint = active["ConfigMap", "platform-application-registration"]["data"][
+            "application.yaml"
+        ]
+        self.assertIn("lab.hehmde.mobile.debug:/oauth2redirect/example", blueprint)
+        self.assertEqual(
+            len(active["IngressRoute", "application-api"]["spec"]["routes"]), 2
+        )
+        (other,) = [
+            resource
+            for (kind, name), resource in active.items()
+            if kind == "IngressRoute" and name.startswith("application-path-")
+        ]
+        self.assertEqual(len(other["spec"]["routes"]), 1)
+
+        helper = self.chart / "templates/_gateway.tpl"
+        helper.write_text(
+            helper.read_text().replace(
+                'lookup "v1" "ConfigMap" "platform" ""', ".Values.testMaps"
+            )
+        )
+        claimed = {
+            "metadata": {
+                "name": "platform-application-registration",
+                "annotations": {"home-platform.hehmde.dev/gateway-path": "/other"},
+            },
+            "data": {"application.yaml": 'slug: "example-mobile"'},
+        }
+        with self.assertRaisesRegex(AssertionError, "mobile application slug is owned"):
+            self.render_paths(
+                *selected, "--set-json", "testMaps=" + json.dumps({"items": [claimed]})
+            )
+
+    def test_custom_shared_api_keeps_ui_and_other_apps_out_of_bearer_path(self):
+        for app in ("orders", "photos"):
+            routes = [
+                {"path": "/", "component": "web", "type": "ui"},
+                {
+                    "path": "/reports",
+                    "targetPath": "/api",
+                    "component": "backend",
+                    "type": "api",
+                },
+            ]
+            args = (
+                {"backend": {"config": {"uses": ["gateway"]}}, "web": {}},
+                routes,
+                "--set",
+                f"nameOverride={app},gateway.basePath=/custom-{app}",
+            )
+            disabled = self.render_paths(*args)
+            self.assertNotIn(("Middleware", "platform-mobile-auth"), disabled)
+            blueprint = disabled["ConfigMap", "platform-application-registration"][
+                "data"
+            ]["application.yaml"]
+            self.assertIn(f'name: "platform-{app}-mobile"', blueprint)
+            self.assertIn(f'scope_name: "{app}.disabled"', blueprint)
+            self.assertIn('expression: "return {}"', blueprint)
+            self.assertNotIn("oauth2provider", blueprint)
+            for (kind, name), resource in disabled.items():
+                if kind == "IngressRoute" and name.startswith("application-"):
+                    (rule,) = resource["spec"]["routes"]
+                    self.assertIn("!HeaderRegexp(`Authorization`, `.*`)", rule["match"])
+            (deny,) = disabled["IngressRoute", "platform-deny-unmatched"]["spec"][
+                "routes"
+            ]
+            self.assertEqual(
+                deny["services"], [{"name": "platform-api-errors", "port": 8081}]
+            )
+            options = f"gateway.mobile.enabled=true,gateway.mobile.component=backend,gateway.mobile.clientId={app}-mobile,gateway.mobile.redirectUri=lab.hehmde.mobile:/oauth2redirect/{app}"
+            active = self.render_paths(*args, "--set", options)
+            auth = active["Middleware", "platform-mobile-auth"]["spec"]["forwardAuth"]
+            self.assertTrue(auth["address"].endswith("/authorize/" + app))
+            (ui,) = active["IngressRoute", "application-ui"]["spec"]["routes"]
+            self.assertIn(f"!PathPrefix(`/custom-{app}/reports/`)", ui["match"])
+            (api,) = [
+                resource
+                for (kind, name), resource in active.items()
+                if kind == "IngressRoute" and name.startswith("application-path-")
+            ]
+            browser, bearer = api["spec"]["routes"]
+            self.assertIn(f"Path(`/custom-{app}/reports`)", bearer["match"])
+            self.assertEqual(browser["middlewares"][-1], bearer["middlewares"][-1])
+            rewrite = active["Middleware", bearer["middlewares"][-1]["name"]]["spec"][
+                "replacePathRegex"
+            ]
+            self.assertEqual(
+                rewrite,
+                {"regex": f"^/custom-{app}/reports(/|$)", "replacement": "/api$1"},
+            )
+            routes.append({"path": "/other", "component": "backend", "type": "api"})
+            with self.assertRaisesRegex(AssertionError, "exactly one API"):
+                self.render_paths(*args, "--set", options)
+            with self.assertRaisesRegex(AssertionError, "exactly one API"):
+                self.render_paths(*args, "--set", "gateway.mobile.enabled=true")
+            routes[-1]["path"] = "/mobile/v1"
+            with self.assertRaisesRegex(AssertionError, "retired mobile path"):
+                self.render_paths(*args)
+
     def test_application_icon_is_shared_without_exposing_a_workload(self):
         icon = png_icon()
         path = "/custom/.well-known/app-icon.png"
@@ -158,7 +352,7 @@ class RegistrationTest(unittest.TestCase):
             route["metadata"]["annotations"][
                 "traefik.ingress.kubernetes.io/router.middlewares"
             ],
-            "example-platform-app-icon@kubernetescrd",
+            "example-platform-clear-identity@kubernetescrd,example-platform-app-icon@kubernetescrd",
         )
         headers = docs["Middleware", "platform-app-icon"]["spec"]["headers"]
         self.assertEqual(
@@ -331,7 +525,8 @@ class RegistrationTest(unittest.TestCase):
         closed = self.render_paths(components, paths, active=False)
         self.assertFalse(
             any(
-                kind == "Ingress" or name.startswith("platform-gateway-to-")
+                kind in ("Ingress", "IngressRoute")
+                or name.startswith("platform-gateway-to-")
                 for kind, name in closed
             )
         )
@@ -340,10 +535,14 @@ class RegistrationTest(unittest.TestCase):
         )
         docs = self.render_paths(components, paths)
         reversed_docs = self.render_paths(components, list(reversed(paths)))
-        ingresses = {key: doc for key, doc in docs.items() if key[0] == "Ingress"}
+        ingresses = {
+            key: doc
+            for key, doc in docs.items()
+            if key[0] == "IngressRoute" and key[1].startswith("application-")
+        }
         self.assertEqual(len(ingresses), len(paths))
-        self.assertIn(("Ingress", "application-ui"), ingresses)
-        self.assertIn(("Ingress", "application-api"), ingresses)
+        self.assertIn(("IngressRoute", "application-ui"), ingresses)
+        self.assertIn(("IngressRoute", "application-api"), ingresses)
         self.assertEqual(
             docs["NetworkPolicy", "platform-gateway-only"]["spec"]["ingress"], []
         )
@@ -367,23 +566,25 @@ class RegistrationTest(unittest.TestCase):
         expected = {"/example" + p["path"].rstrip("/"): p for p in paths}
         for key, ingress in ingresses.items():
             self.assertEqual(ingress, reversed_docs[key])
-            route, nested = ingress["spec"]["rules"][0]["http"]["paths"]
-            self.assertEqual(route["pathType"], "Exact")
-            self.assertEqual(
-                nested, dict(route, path=route["path"] + "/", pathType="Prefix")
-            )
-            path = expected.pop(route["path"])
+            (route,) = ingress["spec"]["routes"]
+            match = route["match"]
+            public = re.search(r"Path\(`([^`]+)`\)", match)[1]
+            self.assertIn(f"PathPrefix(`{public}/`)", match)
+            self.assertIn("!HeaderRegexp(`Authorization`, `.*`)", match)
+            self.assertIn("!PathPrefix(`/example/mobile/v1/`)", match)
+            if public == "/example":
+                self.assertIn("!Path(`/example/api`)", match)
+                self.assertIn("!PathPrefix(`/example/api/`)", match)
+            path = expected.pop(public)
             component = path["component"]
             service = components[component].get(
                 "service", {"port": 80, "targetPort": 8080}
             )
             self.assertEqual(
-                route["backend"]["service"],
-                {"name": "example-" + component, "port": {"number": service["port"]}},
+                route["services"],
+                [{"name": "example-" + component, "port": service["port"]}],
             )
-            chain = ingress["metadata"]["annotations"][
-                "traefik.ingress.kubernetes.io/router.middlewares"
-            ]
+            chain = [m["name"] for m in route["middlewares"]]
             names = [
                 "clear-identity",
                 "forward-auth",
@@ -393,8 +594,8 @@ class RegistrationTest(unittest.TestCase):
             if path["type"] == "api":
                 names[:1] = ["api-errors", "clear-identity", "api-request"]
             self.assertEqual(
-                chain.split(","),
-                [f"example-platform-{name}@kubernetescrd" for name in names],
+                chain,
+                [f"platform-{name}" for name in names],
             )
             policy = docs["NetworkPolicy", "platform-gateway-to-" + component]["spec"]
             self.assertEqual(
@@ -433,21 +634,16 @@ class RegistrationTest(unittest.TestCase):
         self.assertIn(
             'rd=https%3A%2F%2Fplatform-gateway.tail1234.ts.net%2Ftest-api"', body
         )
-        (ingress,) = (d for (kind, _), d in docs.items() if kind == "Ingress")
-        exact, nested = ingress["spec"]["rules"][0]["http"]["paths"]
-        self.assertEqual(exact["path"], "/test-api")
-        self.assertEqual(nested["path"], "/test-api/")
-        chain = ingress["metadata"]["annotations"][
-            "traefik.ingress.kubernetes.io/router.middlewares"
-        ]
-        name = "platform-rewrite-" + ingress["metadata"]["name"]
-        self.assertTrue(
-            chain.endswith(
-                "example-platform-app-access@kubernetescrd,example-"
-                + name
-                + "@kubernetescrd"
-            )
+        (ingress,) = (
+            d
+            for (kind, key), d in docs.items()
+            if kind == "IngressRoute" and key.startswith("application-")
         )
+        (route,) = ingress["spec"]["routes"]
+        self.assertIn("Path(`/test-api`) || PathPrefix(`/test-api/`)", route["match"])
+        chain = [m["name"] for m in route["middlewares"]]
+        name = "platform-rewrite-" + ingress["metadata"]["name"]
+        self.assertEqual(chain[-2:], ["platform-app-access", name])
         rewrite = docs["Middleware", name]["spec"]["replacePathRegex"]
         self.assertEqual(rewrite["replacement"], "/api$1")
         for path, expected in [
@@ -1333,6 +1529,9 @@ class RegistrationTest(unittest.TestCase):
             'lookup "admissionregistration.k8s.io/v1" "ValidatingAdmissionPolicy" "" $name': "index $.Values.testPolicies $name",
             'lookup "admissionregistration.k8s.io/v1" "ValidatingAdmissionPolicyBinding" "" $name': "index $.Values.testBindings $name",
         }
+        substitutions['lookup "traefik.io/v1alpha1" "IngressRoute" "" ""'] = (
+            'index .Values "testRouters" | default dict'
+        )
         substitutions['lookup "networking.k8s.io/v1" "Ingress" "" ""'] = (
             'index .Values "testIngresses" | default dict'
         )
@@ -1487,6 +1686,59 @@ class RegistrationTest(unittest.TestCase):
             ]
         }
         self.assertIn("conflicts with an existing ingress", activate(occupied).stderr)
+        ingress = occupied["testIngresses"]["items"][0]
+        ingress["metadata"]["annotations"] = {
+            "traefik.ingress.kubernetes.io/router.priority": "10000"
+        }
+        rule = ingress["spec"]["rules"][0]
+        rule["http"]["paths"] = [{"path": "/", "pathType": "Prefix"}]
+        for domain in (origin[8:], "*." + origin[8:].split(".", 1)[1], ""):
+            rule["host"] = domain
+            self.assertIn(
+                "conflicts with an existing ingress", activate(occupied).stderr
+            )
+        ingress["spec"]["ingressClassName"] = "tailscale"
+        self.assertEqual(activate(occupied).returncode, 0)
+        ingress["spec"]["ingressClassName"] = "traefik"
+        ingress["metadata"] = {
+            "namespace": "platform",
+            "name": "platform-authentik-portal",
+            "annotations": {
+                "meta.helm.sh/release-name": "home-platform",
+                "meta.helm.sh/release-namespace": "platform",
+            },
+        }
+        rule["host"] = origin[8:]
+        rule["http"]["paths"][0]["backend"] = {
+            "service": {"name": "platform-authentik", "port": {"number": 9000}}
+        }
+        self.assertEqual(activate(occupied).returncode, 0)
+        ingress["metadata"]["annotations"][
+            "traefik.ingress.kubernetes.io/router.priority"
+        ] = "10000"
+        self.assertIn("unverified shared portal ingress", activate(occupied).stderr)
+        occupied = copy.deepcopy(automatic)
+        occupied["testRouters"] = {
+            "items": [
+                {
+                    "metadata": {"namespace": "other"},
+                    "spec": {
+                        "routes": [
+                            {
+                                "match": f"Host(`{origin[8:]}`) && (Path(`/example`) || PathPrefix(`/example/`))"
+                            }
+                        ]
+                    },
+                }
+            ]
+        }
+        self.assertIn(
+            "conflicts with an existing IngressRoute", activate(occupied).stderr
+        )
+        occupied["testRouters"]["items"][0]["spec"]["routes"][0]["match"] = (
+            f"Host(`{origin[8:]}`) && (Path(`/example-two/api`) || PathPrefix(`/example-two/api/`))"
+        )
+        self.assertEqual(activate(occupied).returncode, 0)
         tampered = copy.deepcopy(automatic)
         tampered["testCode"]["data"]["authentik_gateway.py"] = "unreviewed"
         tampered["testEvidence"]["data"]["code-sha256"] = hashlib.sha256(
@@ -1569,6 +1821,13 @@ class RegistrationTest(unittest.TestCase):
             ("platform-signed-media-1", "/signed-media/example"),
         ):
             spec = resources[route]["spec"]
+            if "routes" in spec:
+                self.assertEqual(spec["entryPoints"], ["web"])
+                self.assertIn(
+                    f"Host(`{origin[8:]}`) && (Path(`{route_path}`)",
+                    spec["routes"][0]["match"],
+                )
+                continue
             self.assertEqual(spec["ingressClassName"], "traefik")
             self.assertEqual(spec["rules"][0]["host"], origin[8:])
             self.assertEqual(spec["rules"][0]["http"]["paths"][0]["path"], route_path)
@@ -1655,7 +1914,7 @@ class RegistrationTest(unittest.TestCase):
             and obj["metadata"]["name"] == pod_guard
         )
         self.assertFalse(ingress)
-        self.assertFalse(any(r["kind"] == "Ingress" for r in closed))
+        self.assertFalse(any(r["kind"] in ("Ingress", "IngressRoute") for r in closed))
         registration = next(
             r
             for r in closed
@@ -1680,18 +1939,18 @@ class RegistrationTest(unittest.TestCase):
             ingress[0]["from"][0]["podSelector"]["matchLabels"],
             {"app.kubernetes.io/name": "traefik"},
         )
-        (route,) = (r for r in opened if r["kind"] == "Ingress")
-        self.assertEqual(route["metadata"]["name"], "application-api")
-        (rule,) = route["spec"]["rules"]
-        self.assertEqual(rule["host"], gateway["origin"][8:])
-        path = rule["http"]["paths"][0]
-        self.assertEqual(path["path"], "/example/api")
-        self.assertEqual(
-            path["backend"]["service"], {"name": "example-api", "port": {"number": 81}}
+        route = next(
+            r
+            for r in opened
+            if r["kind"] == "IngressRoute"
+            and r["metadata"]["name"] == "application-api"
         )
-        chain = route["metadata"]["annotations"][
-            "traefik.ingress.kubernetes.io/router.middlewares"
-        ]
+        (rule,) = route["spec"]["routes"]
+        self.assertIn(
+            f"Host(`{gateway['origin'][8:]}`) && (Path(`/example/api`)", rule["match"]
+        )
+        self.assertEqual(rule["services"], [{"name": "example-api", "port": 81}])
+        chain = [m["name"] for m in rule["middlewares"]]
         steps = (
             "api-errors",
             "clear-identity",
@@ -1701,8 +1960,8 @@ class RegistrationTest(unittest.TestCase):
             "strip-application",
         )
         self.assertEqual(
-            chain.split(","),
-            [f"example-platform-{step}@kubernetescrd" for step in steps],
+            chain,
+            [f"platform-{step}" for step in steps],
         )
         middleware = {
             r["metadata"]["name"]: r["spec"]

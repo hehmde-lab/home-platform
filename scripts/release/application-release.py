@@ -35,7 +35,10 @@ def encoded_values_ref(ref):
 
 
 def chart_identity(metadata, filename, requested):
-    # Helm emits normalized YAML. Only inspect its top-level scalar fields.
+    # Check the package capability before accepting any deployment overrides.
+    if "  home-platform.hehmde.dev/api-routing: shared-v1" not in metadata.splitlines():
+        raise ValueError("Select an application chart with shared API routing")
+    # Helm emits normalized YAML. Inspect only top-level scalar identity fields.
     fields = {}
     for line in metadata.splitlines():
         key, _, value = line.partition(":")

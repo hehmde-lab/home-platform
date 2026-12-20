@@ -135,6 +135,8 @@ resolve_platform_chart() {
   [[ $chart_source =~ ^[0-9a-f]{40}$ ]] || fail 'Published platform chart has an invalid source commit.'
   echo "Using platform chart version $chart_version from commit $chart_source."
 
+  grep -Fqx '  home-platform.hehmde.dev/api-routing: shared-v1' <<<"$chart_metadata" ||
+    fail 'Select a platform chart with shared API validation.'
   chart_values=$(helm show values "$PLATFORM_CHART" --version "$chart_version")
   backup_defaults=$(chart_section backup <<<"$chart_values")
   if ! grep -Eq '^[[:space:]]+sharedGatewayProvider: false[[:space:]]*$' <<<"$chart_values"; then
@@ -535,11 +537,17 @@ apply_stage() {
         --set authorization.applicationOwnedGatewayMigrationAcknowledged=true --set authorization.applicationOwnedGateway=true
         --set authorization.enabled=true)
     fi
-    args+=(--set identity.authentik.reconciler.enabled=true)
+    args+=(--set identity.authentik.reconciler.enabled=true --set identity.authentik.mobileAuth=true)
     ;;
-  publish) args+=(--set authorization.tailscale.publishIngress=true) ;;
+  publish)
+    kubectl -n platform rollout status deployment/platform-mobile-auth --timeout=10m
+    args+=(--set authorization.tailscale.publishIngress=true)
+    ;;
   esac
   upgrade_platform "${args[@]}"
+  if [[ $requested == gateway ]]; then
+    kubectl -n platform rollout status deployment/platform-mobile-auth --timeout=10m
+  fi
   if [[ $requested == publish ]] || { enabled gateway && enabled isolated && enabled published; }; then
     python3 "$SCRIPT_DIR/tailscale/tailscale-approve-gateway.py" "$authentik_origin"
   fi

@@ -4,3 +4,5 @@ description: Generic application workloads, configuration and routes
 sources: [https://github.com/hehmde-lab/home-platform]
 type: application
 version: 0.1.0
+annotations:
+  home-platform.hehmde.dev/api-routing: shared-v1

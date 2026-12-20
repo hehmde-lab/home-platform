@@ -67,7 +67,7 @@ spec:
       {{- end }}
       envFrom: {{- toYaml $envFrom | nindent 8 }}
       {{- end }}
-      {{- with include "application.environment" (dict "root" $root "component" $component "infra" .infra) }}
+      {{- with include "application.environment" (dict "root" $root "name" $name "component" $component "infra" .infra) }}
       env: {{- . | nindent 8 }}
       {{- end }}
       {{- if not $cron }}

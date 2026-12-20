@@ -22,7 +22,9 @@ class ApplicationSetupTest(unittest.TestCase):
         chart = SCRIPT.parents[1] / "helm/application"
         legacy = Path(cls.registry) / "application"
         legacy.mkdir()
-        shutil.copy(chart / "Chart.yaml", legacy)
+        (legacy / "Chart.yaml").write_text(
+            (chart / "Chart.yaml").read_text().split("annotations:")[0]
+        )
         (legacy / "values.yaml").write_text(
             "components: {}\nregistryPullSecret: {enabled: false, name: ghcr-pull}\n"
         )
@@ -223,7 +225,7 @@ else:
 
     def test_deploy_waits_for_closed_registration_then_reuses_release(self):
         overrides = self.values.parent / "release inputs.yaml"
-        overrides.write_text("{}")
+        overrides.write_text("gateway: {mobile: {enabled: true}}")
         closed, opened = self.invoke(APP_OVERRIDES_FILE=str(overrides))
         (pull,) = self.helm_calls("pull")
         self.assertEqual(pull[1], CHART)

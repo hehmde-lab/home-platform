@@ -11,6 +11,11 @@ spec:
           podSelector:
             matchLabels: {{- toYaml .Values.authorization.tailscale.traefikSelector | nindent 14 }}
       ports: [{ protocol: TCP, port: 9000 }]
+    {{- if .Values.identity.authentik.mobileAuth }}
+    - from:
+        - podSelector: { matchLabels: { app: platform-mobile-auth } }
+      ports: [{ protocol: TCP, port: 9000 }]
+    {{- end }}
     {{- if .Values.identity.authentik.reconciler.enabled }}
     - from:
         - podSelector: { matchLabels: { home-platform.hehmde.dev/authentik-reconciler: "true" } }

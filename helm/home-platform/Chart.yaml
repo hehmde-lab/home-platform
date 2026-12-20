@@ -6,3 +6,5 @@ type: application
 version: 0.1.0
 appVersion: "2026.07.18"
 kubeVersion: ">=1.29.0-0"
+annotations:
+  home-platform.hehmde.dev/api-routing: shared-v1

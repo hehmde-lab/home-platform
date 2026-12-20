@@ -3,7 +3,7 @@
 {{- if not $code }}{{ fail "platform reconciler code is missing" }}{{ end -}}
 {{- $data := $code.data | default dict -}}
 {{- $digest := sha256sum (index $data "authentik_gateway.py" | default "") -}}
-{{- $current := eq $digest "3a57a6b2201bced0b47d9aeb96e6ac6a485591cee7fef91fad4215bd56d7649c" -}}
+{{- $current := eq $digest "2cc92c9848256fd34a97e2c031138e69557304a0657a338cad8374a6191dba91" -}}
 {{- if or $code.binaryData (ne (len $data) 1) (not $current) }}{{ fail "platform reconciler code differs from the reviewed version" }}{{ end -}}
 {{- $digest -}}
 {{- end -}}

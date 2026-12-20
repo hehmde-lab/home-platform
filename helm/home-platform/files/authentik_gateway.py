@@ -11,6 +11,7 @@ import re
 import stat
 import subprocess
 import threading
+import textwrap
 import time
 import urllib.error
 import urllib.parse
@@ -322,6 +323,31 @@ def verify_import(
     )
     if not isinstance(group.get("pk"), str) or group.get("is_superuser") is not False:
         raise ReconciliationError("users group has an invalid identifier")
+    verify_users_binding(api, app, group)
+    if "model: authentik_providers_oauth2.oauth2provider" in content:
+        mobile = api.request(f"core/applications/{slug}-mobile/", missing_ok=True)
+        if (
+            mobile.get("slug") != slug + "-mobile"
+            or type(mobile.get("provider")) is not int
+            or mobile["provider"] == shared["provider"]
+            or mobile.get("meta_launch_url") != "blank://blank"
+            or mobile.get("policy_engine_mode") != "all"
+            or not isinstance(mobile.get("pk"), str)
+            or mobile["pk"] == app["pk"]
+        ):
+            raise ReconciliationError("mobile application registration differs")
+        verify_users_binding(api, mobile, group, mobile_slug=slug)
+        verify_mobile_provider(api, mobile, slug, content)
+    return shared["provider"]
+
+
+PKCE_POLICY = (
+    'challenge = request.context.get("oauth_code_challenge")\n'
+    'return request.context.get("oauth_code_challenge_method") == "S256" and isinstance(challenge, str) and len(challenge.strip()) == 43'
+)
+
+
+def verify_users_binding(api, app, group, mobile_slug=None):
     bindings = api.listing("policies/bindings/", target=app["pk"])
     enabled = [
         item
@@ -330,6 +356,31 @@ def verify_import(
     ]
     if not enabled:
         raise PendingImport()
+    if mobile_slug is not None:
+        if len(enabled) != 2:
+            raise ReconciliationError(
+                "mobile authorization requires membership and PKCE"
+            )
+        binding = unique(enabled, "order", 1)
+        policy_id = binding.get("policy")
+        if (
+            binding.get("target") != app["pk"]
+            or binding.get("group") is not None
+            or binding.get("user") is not None
+            or binding.get("negate") is not False
+            or binding.get("failure_result") is not False
+            or binding.get("expiring") is not False
+            or not valid_identifier(policy_id)
+        ):
+            raise ReconciliationError("invalid mobile PKCE binding")
+        policy = api.request(f"policies/expression/{policy_id}/")
+        if (
+            policy.get("pk") != policy_id
+            or policy.get("name") != f"platform-{mobile_slug}-mobile-pkce"
+            or policy.get("expression") != PKCE_POLICY
+        ):
+            raise ReconciliationError("mobile PKCE policy differs")
+        enabled.remove(binding)
     if (
         len(enabled) != 1
         or enabled[0].get("target") != app["pk"]
@@ -344,7 +395,97 @@ def verify_import(
         raise ReconciliationError(
             "application policy bindings do not enforce the expected users group"
         )
-    return shared["provider"]
+
+
+def valid_identifier(value):
+    return isinstance(value, str) and re.fullmatch(r"[a-f0-9-]{36}", value) is not None
+
+
+def verify_mobile_provider(api, mobile, slug, content):
+    # Read the callback from the reviewed registration, never from the live provider.
+    redirects = re.findall(
+        r'url: "(lab\.hehmde\.mobile(?:\.debug)?:/oauth2redirect/[a-z0-9-]+)"', content
+    )
+    if len(redirects) != 1 or not redirects[0].endswith("/" + slug):
+        raise ReconciliationError("expected one registered mobile callback")
+    provider = api.request(f"providers/oauth2/{mobile['provider']}/")
+    expected = {
+        "pk": mobile["provider"],
+        "name": mobile["slug"],
+        "client_id": mobile["slug"],
+        "client_type": "public",
+        "issuer_mode": "per_provider",
+        "sub_mode": "hashed_user_id",
+        "redirect_uris": [
+            {
+                "matching_mode": "strict",
+                "redirect_uri_type": "authorization",
+                "url": redirects[0],
+            }
+        ],
+        "access_token_validity": "minutes=5",
+        "refresh_token_validity": "days=180",
+        "refresh_token_threshold": "seconds=0",
+        "jwt_federation_sources": [],
+        "jwt_federation_providers": [],
+        "encryption_key": None,
+    }
+    if (
+        any(k not in provider or provider[k] != v for k, v in expected.items())
+        or provider.get("include_claims_in_id_token") is not True
+        or not isinstance(provider.get("grant_types"), list)
+        or sorted(provider["grant_types"]) != ["authorization_code", "refresh_token"]
+    ):
+        raise ReconciliationError("mobile OAuth2 provider differs")
+    for field, name in (
+        ("authorization_flow", "default-provider-authorization-explicit-consent"),
+        ("invalidation_flow", "default-provider-invalidation-flow"),
+    ):
+        flow = api.request(f"flows/instances/{name}/")
+        if (
+            not valid_identifier(flow.get("pk"))
+            or flow.get("slug") != name
+            or provider.get(field) != flow["pk"]
+        ):
+            raise ReconciliationError("mobile authorization flow differs")
+    key_id = provider.get("signing_key")
+    if not valid_identifier(key_id):
+        raise ReconciliationError("mobile signing key required")
+    certificate = api.request(f"crypto/certificatekeypairs/{key_id}/")
+    if (
+        certificate.get("pk") != key_id
+        or certificate.get("name") != "authentik Self-signed Certificate"
+        or certificate.get("key_type") != "rsa"
+        or certificate.get("private_key_available") is not True
+    ):
+        raise ReconciliationError("mobile signing certificate differs")
+    verify_mobile_scopes(api, provider.get("property_mappings"), slug, content)
+
+
+def verify_mobile_scopes(api, mappings, slug, content):
+    if not isinstance(mappings, list) or len(mappings) != 3:
+        raise ReconciliationError("unexpected mobile scope count")
+    scopes = []
+    for identifier in mappings:
+        if not valid_identifier(identifier):
+            raise ReconciliationError("invalid mobile scope identifier")
+        scope = api.request(f"propertymappings/provider/scope/{identifier}/")
+        if scope.get("pk") != identifier:
+            raise ReconciliationError("mobile scope identifier differs")
+        scopes.append(scope)
+    for name in ("openid", "offline_access"):
+        scope = unique(scopes, "scope_name", name)
+        if scope.get("managed") != "goauthentik.io/providers/oauth2/scope-" + name:
+            raise ReconciliationError("unexpected mobile system scope")
+    scope = unique(scopes, "scope_name", slug + ".mobile")
+    expression = re.search(r"\n      expression: \|\n((?:        [^\n]+\n)+)", content)
+    if (
+        not expression
+        or scope.get("name") != f"platform-{slug}-mobile"
+        or (scope.get("expression") or "").strip()
+        != textwrap.dedent(expression[1]).strip()
+    ):
+        raise ReconciliationError("mobile UID or membership mapping differs")
 
 
 def wait_for_import(

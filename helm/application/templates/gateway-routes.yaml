@@ -37,6 +37,7 @@ spec:
       Remote-Groups: ""
       Remote-Email: ""
       Remote-Name: ""
+      X-Platform-Mobile: ""
       X-authentik-uid: ""
       X-authentik-groups: ""
       X-authentik-email: ""
@@ -94,6 +95,12 @@ kind: Middleware
 metadata: { name: platform-media-sandbox{{ $suffix }}, namespace: {{ .Values.platform.namespace }} }
 spec:
   headers:
+    customRequestHeaders:
+      X-Platform-Mobile: ""
+      X-authentik-uid: ""
+      X-authentik-groups: ""
+      X-authentik-email: ""
+      X-authentik-name: ""
     contentTypeNosniff: true
     customResponseHeaders:
       Content-Security-Policy: "sandbox; default-src 'none'"
@@ -104,6 +111,44 @@ metadata: { name: platform-strip-media{{ $suffix }}, namespace: {{ .Values.platf
 spec:
   stripPrefix: { prefixes: [{{ $mediaPath | quote }}] }
 {{- end }}
+{{- $mobile := include "application.mobile" . | fromYaml }}
+{{- if $mobile.enabled }}
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata: { name: platform-mobile-auth, namespace: {{ .Release.Namespace }} }
+spec:
+  forwardAuth:
+    address: {{ printf "http://platform-mobile-auth.platform.svc.cluster.local:8080/authorize/%s" (default .Release.Name .Values.nameOverride) | quote }}
+    authRequestHeaders: [Authorization, Cookie, Origin]
+    authResponseHeaders: [X-Platform-Mobile, X-authentik-uid, X-authentik-groups, X-authentik-email, X-authentik-name]
+    maxResponseBodySize: 8192
+{{- end }}
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata: { name: platform-mobile-strip, namespace: {{ .Release.Namespace }} }
+spec:
+  headers:
+    customRequestHeaders:
+      Cookie: ""
+      Authorization: ""
+      Proxy-Authorization: ""
+{{/* Catch unsupported credentials, unavailable routes and the retired prefix before
+     the shared portal. The access listener returns 403 without an authenticated UID. */}}
+{{- $baseMatch := printf "Host(`%s`) && (Path(`%s`) || PathPrefix(`%s/`))" $domain $applicationPath $applicationPath }}
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata: { name: platform-deny-unmatched, namespace: {{ .Release.Namespace }} }
+spec:
+  entryPoints: [web]
+  routes:
+    - kind: Rule
+      match: {{ $baseMatch | quote }}
+      priority: 900
+      middlewares: [{ name: platform-clear-identity }, { name: platform-mobile-strip }]
+      services: [{ name: platform-api-errors, port: 8081 }]
 {{- range $route := $ingresses }}
 {{- $rewrite := "platform-strip-application" }}
 {{- if ne $route.path $route.targetPath }}
@@ -121,36 +166,52 @@ spec:
     replacement: {{ printf "%s$1" $route.targetPath | quote }}
     {{- end }}
 {{- end }}
+{{- $match := printf "Host(`%s`) && (Path(`%s`) || PathPrefix(`%s/`))" $domain $route.publicPath $route.publicPath }}
+{{/* A missing child router must never expose its requests to a parent UI or API. */}}
+{{- $exclude := list (print $applicationPath "/mobile/v1") }}
+{{- range $other := $ingresses }}
+{{- if hasPrefix (print $route.publicPath "/") $other.publicPath }}
+{{- $exclude = append $exclude $other.publicPath }}
+{{- end }}
+{{- end }}
+{{- range $path := sortAlpha $exclude }}
+{{- $match = printf "%s && !Path(`%s`) && !PathPrefix(`%s/`)" $match $path $path }}
+{{- end }}
+{{- $hasAuth := "HeaderRegexp(`Authorization`, `.*`)" }}
+{{- $service := printf "%s-%s" $root.Release.Name $route.component }}
 ---
-apiVersion: networking.k8s.io/v1
-kind: Ingress
-metadata:
-  name: {{ $route.name }}
-  namespace: {{ $root.Release.Namespace }}
-  annotations:
-    traefik.ingress.kubernetes.io/router.entrypoints: web
-    # Prefer the longest matching route even when the parent uses PathPrefix.
-    traefik.ingress.kubernetes.io/router.priority: {{ add 1000 (len $route.publicPath) | quote }}
-    {{- $chain := list "platform-clear-identity" }}
-    {{- if eq $route.type "api" }}
-    {{- $chain = list "platform-api-errors" "platform-clear-identity" "platform-api-request" }}
-    {{- end }}
-    {{- $middlewares := list }}
-    {{- range $name := concat $chain (list "platform-forward-auth" "platform-app-access" $rewrite) }}
-    {{- $middlewares = append $middlewares (printf "%s-%s@kubernetescrd" $root.Release.Namespace $name) }}
-    {{- end }}
-    traefik.ingress.kubernetes.io/router.middlewares: {{ join "," $middlewares | quote }}
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata: { name: {{ $route.name }}, namespace: {{ $root.Release.Namespace }} }
 spec:
-  ingressClassName: traefik
-  rules:
-    - host: {{ $domain | quote }}
-      http:
-        paths:
-          {{- range $match := list "Exact" "Prefix" }}
-          - path: {{ print $route.publicPath (ternary "/" "" (eq $match "Prefix")) | quote }}
-            pathType: {{ $match }}
-            backend: { service: { name: {{ printf "%s-%s" $root.Release.Name $route.component | quote }}, port: { number: {{ $route.port }} } } }
-          {{- end }}
+  entryPoints: [web]
+  routes:
+    - kind: Rule
+      match: {{ printf "%s && !%s" $match $hasAuth | quote }}
+      priority: {{ add 1000 (len $route.publicPath) }}
+      middlewares:
+        {{- if eq $route.type "api" }}
+        - { name: platform-api-errors }
+        {{- end }}
+        - { name: platform-clear-identity }
+        {{- if eq $route.type "api" }}
+        - { name: platform-api-request }
+        {{- end }}
+        - { name: platform-forward-auth }
+        - { name: platform-app-access }
+        - { name: {{ $rewrite }} }
+      services: [{ name: {{ $service }}, port: {{ $route.port }} }]
+    {{- if and $mobile.enabled (eq $route.type "api") (eq $route.component $mobile.component) }}
+    - kind: Rule
+      match: {{ printf "%s && %s" $match $hasAuth | quote }}
+      priority: {{ add 1000 (len $route.publicPath) }}
+      middlewares:
+        - { name: platform-clear-identity }
+        - { name: platform-mobile-auth }
+        - { name: platform-mobile-strip }
+        - { name: {{ $rewrite }} }
+      services: [{ name: {{ $service }}, port: {{ $route.port }} }]
+    {{- end }}
 {{- end }}
 {{- if $gateway.iconPng }}
 ---
@@ -172,7 +233,7 @@ metadata:
   annotations:
     traefik.ingress.kubernetes.io/router.entrypoints: web
     traefik.ingress.kubernetes.io/router.priority: "9000"
-    traefik.ingress.kubernetes.io/router.middlewares: {{ printf "%s-platform-app-icon@kubernetescrd" .Release.Namespace | quote }}
+    traefik.ingress.kubernetes.io/router.middlewares: {{ printf "%s-platform-clear-identity@kubernetescrd,%s-platform-app-icon@kubernetescrd" .Release.Namespace .Release.Namespace | quote }}
 spec:
   ingressClassName: traefik
   rules:

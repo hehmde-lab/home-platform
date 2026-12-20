@@ -89,6 +89,93 @@ entries:
       order: 0
     attrs:
       group: !KeyOf {{ printf "%s-users" $app | quote }}
+{{- if .Values.gateway.mobile.enabled }}
+{{- $mobile := include "application.mobile" . | fromYaml }}
+  - model: authentik_providers_oauth2.scopemapping
+    id: mobile-scope
+    identifiers: { name: {{ printf "platform-%s-mobile" $app | quote }} }
+    attrs:
+      scope_name: {{ printf "%s.mobile" $app | quote }}
+      expression: |
+        from authentik.core.models import Application
+        from authentik.providers.oauth2.models import OAuth2Provider, ScopeMapping
+        groups = [g.name for g in user.groups.all()]
+        slugs = [g[:-6] for g in groups if g.endswith("-users")]
+        registered = Application.objects.filter(slug__in=slugs, provider__isnull=True).values_list("slug", flat=True)
+        candidates = [slug + "-mobile" for slug in registered]
+        clients = dict(OAuth2Provider.objects.filter(client_type="public", client_id__in=candidates).values_list("pk", "client_id"))
+        scopes = set(ScopeMapping.objects.filter(provider__pk__in=clients).values_list("provider__pk", "scope_name"))
+        apps = Application.objects.filter(slug__in=candidates, provider_id__in=clients, meta_launch_url="blank://blank")
+        return {
+            "platform_client": provider.client_id,
+            "platform_uid": user.uid,
+            "platform_apps": [a.slug[:-7] for a in apps if clients[a.provider_id] == a.slug and (a.provider_id, a.slug[:-7] + ".mobile") in scopes] if user.is_active else [],
+            "platform_active": user.is_active,
+            "platform_email": user.email,
+            "platform_name": user.name,
+            "platform_groups": [g for g in groups if g in ("{{ $app }}-users", "{{ $app }}-admins")],
+        }
+  - model: authentik_providers_oauth2.oauth2provider
+    id: mobile-provider
+    identifiers: { name: {{ $mobile.clientId | quote }} }
+    attrs:
+      client_type: public
+      client_id: {{ $mobile.clientId | quote }}
+      grant_types: [authorization_code, refresh_token]
+      issuer_mode: per_provider
+      sub_mode: hashed_user_id
+      jwt_federation_sources: []
+      jwt_federation_providers: []
+      redirect_uris: [{ matching_mode: strict, redirect_uri_type: authorization, url: {{ $mobile.redirectUri | quote }} }]
+      authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-explicit-consent]]
+      invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+      signing_key: !Find [authentik_crypto.certificatekeypair, [name, authentik Self-signed Certificate]]
+      include_claims_in_id_token: true
+      access_token_validity: minutes=5
+      refresh_token_validity: days=180
+      refresh_token_threshold: seconds=0
+      property_mappings:
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-openid]]
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-offline_access]]
+        - !KeyOf mobile-scope
+  - model: authentik_core.application
+    id: mobile-app
+    identifiers: { slug: {{ $mobile.clientId | quote }} }
+    attrs:
+      name: {{ printf "%s Android" ($app | title) | quote }}
+      provider: !KeyOf mobile-provider
+      meta_launch_url: blank://blank
+      policy_engine_mode: all
+  - model: authentik_policies_expression.expressionpolicy
+    id: mobile-pkce
+    identifiers: { name: {{ printf "platform-%s-mobile-pkce" $app | quote }} }
+    attrs:
+      expression: |-
+        challenge = request.context.get("oauth_code_challenge")
+        return request.context.get("oauth_code_challenge_method") == "S256" and isinstance(challenge, str) and len(challenge.strip()) == 43
+  - model: authentik_policies.policybinding
+    identifiers: { target: !KeyOf mobile-app, order: 0 }
+    attrs:
+      group: !KeyOf {{ printf "%s-users" $app | quote }}
+      enabled: true
+      negate: false
+      failure_result: false
+  - model: authentik_policies.policybinding
+    identifiers: { target: !KeyOf mobile-app, order: 1 }
+    attrs:
+      policy: !KeyOf mobile-pkce
+      enabled: true
+      negate: false
+      failure_result: false
+{{- else }}
+  # Authentik retains imported objects. Neutralize any previous grant mapping
+  # without deleting the OAuth client, users, groups or grants.
+  - model: authentik_providers_oauth2.scopemapping
+    identifiers: { name: {{ printf "platform-%s-mobile" $app | quote }} }
+    attrs:
+      scope_name: {{ printf "%s.disabled" $app | quote }}
+      expression: "return {}"
+{{- end }}
 {{- end -}}
 
 {{- define "application.registrationMounted" -}}
@@ -134,6 +221,7 @@ entries:
 {{- if eq $claimed $base }}{{ fail "gateway.basePath is owned by another release" }}{{ end -}}
 {{- $blueprint := required "occupied registration is missing its blueprint" (index $cm.data "application.yaml") -}}
 {{- if contains (printf "slug: %q" $app) $blueprint }}{{ fail "gateway path and application slug are owned by another release" }}{{ end -}}
+{{- if and $.Values.gateway.mobile.enabled (contains (printf "slug: %q" (print $app "-mobile")) $blueprint) }}{{ fail "mobile application slug is owned by another release" }}{{ end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -141,13 +229,51 @@ entries:
 {{- $host := trimPrefix "https://" (include "application.gatewayOrigin" .) -}}
 {{- range $ingress := (lookup "networking.k8s.io/v1" "Ingress" "" "").items -}}
 {{- $owner := $ingress.metadata.annotations | default dict -}}
-{{- if and (eq $ingress.metadata.namespace $.Release.Namespace) (eq (index $owner "meta.helm.sh/release-name") $.Release.Name) (eq (index $owner "meta.helm.sh/release-namespace") $.Release.Namespace) }}{{ continue }}{{ end -}}
+{{- if and (eq $ingress.metadata.namespace $.Release.Namespace) (eq (index $owner "meta.helm.sh/release-name") $.Release.Name) (eq (index $owner "meta.helm.sh/release-namespace") $.Release.Namespace) -}}
+{{- if and $.Values.gateway.routesEnabled (ne $ingress.metadata.name "platform-app-icon") }}{{ fail "close legacy ingresses through registration before activation" }}{{ end -}}
+{{- continue -}}
+{{- end -}}
+{{- $class := $ingress.spec.ingressClassName | default (index $owner "kubernetes.io/ingress.class") | default "traefik" -}}
+{{- if ne $class "traefik" }}{{ continue }}{{ end -}}
+{{- if and (eq $ingress.metadata.namespace "platform") (eq $ingress.metadata.name "platform-authentik-portal") -}}
+{{- $service := dict "name" "platform-authentik" "port" (dict "number" 9000) -}}
+{{- $portal := dict "path" "/" "pathType" "Prefix" "backend" (dict "service" $service) -}}
+{{- $rules := list (dict "host" $host "http" (dict "paths" (list $portal))) -}}
+{{- if or (ne (index $owner "meta.helm.sh/release-name") "home-platform") (ne (index $owner "meta.helm.sh/release-namespace") "platform") (ne (toJson $ingress.spec.rules) (toJson $rules)) (index $owner "traefik.ingress.kubernetes.io/router.priority") $ingress.spec.defaultBackend }}{{ fail "unverified shared portal ingress" }}{{ end -}}
+{{- continue -}}
+{{- end -}}
+{{- if $ingress.spec.defaultBackend }}{{ fail "gateway.basePath conflicts with an existing ingress default backend" }}{{ end -}}
 {{- range $rule := $ingress.spec.rules -}}
-{{- if eq ($rule.host | default $host) $host -}}
+{{- $domain := default $host $rule.host -}}
+{{- if or (eq $domain $host) (and (hasPrefix "*." $domain) (hasSuffix (trimPrefix "*" $domain) $host)) -}}
 {{- range $path := $rule.http.paths -}}
-{{- if hasPrefix (print $base "/") (print $path.path "/") }}{{ fail "gateway.basePath conflicts with an existing ingress" }}{{ end -}}
+{{- $prefix := default "/" $path.path -}}
+{{- $ancestor := and (ne $path.pathType "Exact") (hasPrefix $prefix $base) -}}
+{{- if or $ancestor (hasPrefix (print $base "/") (print $prefix "/")) (index $owner "traefik.ingress.kubernetes.io/router.pathmatcher") }}{{ fail "gateway.basePath conflicts with an existing ingress" }}{{ end -}}
 {{- end -}}
 {{- end -}}
+{{- end -}}
+{{- end -}}
+{{/* Ignore only our declared routes or rules demonstrably scoped to another
+     top-level path. An arbitrary Traefik expression cannot prove isolation. */}}
+{{- $ours := dict "platform-deny-unmatched" true -}}
+{{- range $route := include "application.gatewayPaths" . | fromYamlArray -}}
+{{- $_ := set $ours $route.name true -}}
+{{- end -}}
+{{- range $router := (lookup "traefik.io/v1alpha1" "IngressRoute" "" "").items -}}
+{{- $owner := $router.metadata.annotations | default dict -}}
+{{- if and (eq $router.metadata.namespace $.Release.Namespace) (eq (index $owner "meta.helm.sh/release-name") $.Release.Name) (eq (index $owner "meta.helm.sh/release-namespace") $.Release.Namespace) -}}
+{{- if and $.Values.gateway.routesEnabled (not (hasKey $ours $router.metadata.name)) }}{{ fail "close previous application routes through registration before activation" }}{{ end -}}
+{{- continue -}}
+{{- end -}}
+{{- range $rule := $router.spec.routes -}}
+{{- if regexMatch "^Host\\(`[a-z0-9.-]+`\\) && [^|]+$" $rule.match -}}
+{{- if not (hasPrefix (printf "Host(`%s`)" $host) $rule.match) }}{{ continue }}{{ end -}}
+{{- end -}}
+{{- $path := trimPrefix "Path(`" (regexFind "Path\\(`/[a-z0-9-]+(/[a-zA-Z0-9_-]+)*" $rule.match) -}}
+{{- $start := printf "Host(`%s`) && (Path(`%s`) || PathPrefix(`%s/`))" $host $path $path -}}
+{{- $tail := trimPrefix $start $rule.match -}}
+{{- if or (not (hasPrefix $start $rule.match)) (hasPrefix (print $base "/") (print $path "/")) (contains "||" $tail) }}{{ fail "gateway.basePath conflicts with an existing IngressRoute" }}{{ end -}}
 {{- end -}}
 {{- end -}}
 {{- if not $owned -}}

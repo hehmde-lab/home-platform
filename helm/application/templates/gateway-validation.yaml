@@ -1,4 +1,12 @@
 {{- if .Values.gateway.routesEnabled }}
+{{- if .Values.gateway.mobile.enabled }}
+{{- if not .Values.gateway.automaticReconciliation }}{{ fail "mobile activation requires automatic reconciliation" }}{{ end }}
+{{- include "application.verifyMobileListener" (dict "origin" (include "application.gatewayOrigin" .)
+  "deployment" (lookup "apps/v1" "Deployment" "platform" "platform-mobile-auth")
+  "service" (lookup "v1" "Service" "platform" "platform-mobile-auth")
+  "config" (lookup "v1" "ConfigMap" "platform" "platform-mobile-auth")
+  "policy" (lookup "networking.k8s.io/v1" "NetworkPolicy" "platform" "platform-mobile-auth")) }}
+{{- end }}
 {{- $suffix := include "application.registrationSuffix" . }}
 {{- if not .Values.gateway.registration.enabled }}{{ fail "gateway routes require application registration" }}{{ end }}
 {{- if not .Values.gateway.policyConfigured }}{{ fail "gateway routes require administrator policyConfigured acknowledgment after blueprint import, outpost assignment and membership checks" }}{{ end }}

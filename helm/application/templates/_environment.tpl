@@ -33,6 +33,11 @@
 {{- if has "gateway" $uses -}}
 {{- $origin := include "application.gatewayOrigin" $root -}}
 {{- $_ := set $settings "PUBLIC_ORIGIN" $origin -}}
+{{- $gateway := $root.Values.gateway -}}
+{{- $mobile := include "application.mobile" $root | fromYaml -}}
+{{- if and $gateway.routesEnabled $mobile.enabled (eq $.name $mobile.component) -}}
+{{- $_ := set $settings "PLATFORM_MOBILE_CLIENT_ID" $mobile.clientId -}}
+{{- end -}}
 {{- $_ := set $settings "LOGOUT_URL" (printf "%s/outpost.goauthentik.io/sign_out" $origin) -}}
 {{- if has "media" $uses -}}
 {{- $_ := set $settings "MEDIA_PUBLIC_PATH_PREFIX" (include "application.mediaPath" $root) -}}
@@ -56,7 +61,7 @@
 {{- if hasKey $seen $item.name }}{{ fail (printf "duplicate environment variable %s" $item.name) }}{{ end -}}
 {{- $_ := set $seen $item.name true -}}
 {{- end -}}
-{{- $reserved := list "POSTGRES_URL" "POSTGRES_USERNAME" "POSTGRES_PASSWORD" "SILO_ENDPOINT" "SILO_BUCKET" "SILO_ACCESS_KEY" "SILO_SECRET_KEY" "PUBLIC_ORIGIN" "LOGOUT_URL" "MEDIA_PUBLIC_PATH_PREFIX" "MEDIA_PUBLIC_ENDPOINTS" "BOOTSTRAP_OWNER_SUBJECT" -}}
+{{- $reserved := list "POSTGRES_URL" "POSTGRES_USERNAME" "POSTGRES_PASSWORD" "SILO_ENDPOINT" "SILO_BUCKET" "SILO_ACCESS_KEY" "SILO_SECRET_KEY" "PUBLIC_ORIGIN" "LOGOUT_URL" "MEDIA_PUBLIC_PATH_PREFIX" "MEDIA_PUBLIC_ENDPOINTS" "BOOTSTRAP_OWNER_SUBJECT" "PLATFORM_MOBILE_CLIENT_ID" -}}
 {{- if and (hasKey . "env") (not (kindIs "map" .env)) }}{{ fail "config.env must be a map" }}{{ end -}}
 {{- range $key, $value := .env -}}
 {{- if not (regexMatch "^[A-Za-z_][A-Za-z0-9_]*$" $key) }}{{ fail (printf "invalid config.env name %s" $key) }}{{ end -}}

@@ -108,6 +108,7 @@ networkPolicy:
 # Managed setup enables Authentik before any gateway route.
 identity:
   authentik:
+    mobileAuth: false
     enabled: false
     # Do not route through an unconfigured identity provider.
     policyConfigured: false

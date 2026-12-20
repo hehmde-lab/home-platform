@@ -80,6 +80,7 @@ class SetupOciTests(unittest.TestCase):
               echo 'version: 0.45.1'
               exit 0
             fi
+            [[ ${TEST_NO_SHARED_API:-} ]] || echo '  home-platform.hehmde.dev/api-routing: shared-v1'
             echo 'appVersion: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
             if [[ ${TEST_BAD_CHART:-} ]]; then echo 'version: invalid'; else echo "version: ${TEST_TARGET_VERSION:-0.1.1}"; fi ;;
           'registry login')
@@ -565,6 +566,12 @@ class SetupOciTests(unittest.TestCase):
         self.assertNotIn("authorization.", upgrades[0])
         self.assertIn("isolationManaged=true", upgrades[1])
         self.assertIn("authorization.enabled=true", upgrades[2])
+        self.assertIn("identity.authentik.mobileAuth=true", upgrades[2])
+        self.assertIn("rollout status deployment/platform-mobile-auth", trace)
+        self.assertLess(
+            trace.index("rollout status deployment/platform-mobile-auth"),
+            trace.index("publishIngress=true"),
+        )
         self.assertIn("publishIngress=true", upgrades[3])
         self.assertEqual(trace.count("gateway approval"), 1)
         self.assertEqual(trace.count("get deployment platform-atlas"), 1)
@@ -1263,6 +1270,11 @@ class SetupOciTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("gateway approval https://platform.example.ts.net", trace)
+
+    def test_chart_without_shared_api_cannot_publish(self):
+        result, trace = self.run_setup(TEST_NO_SHARED_API="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("helm upgrade", trace)
 
     def test_old_chart_fails_before_install(self):
         result, trace = self.run_setup(TEST_OLD_CHART="1")

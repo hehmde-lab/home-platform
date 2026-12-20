@@ -42,6 +42,7 @@
 {{- range $key, $value := dict "path" $path "targetPath" $target -}}
 {{- if not (and (kindIs "string" $value) (regexMatch "^/([a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*)?$" $value)) }}{{ fail (printf "%s.%s must be / or slash-separated path segments" $field $key) }}{{ end -}}
 {{- end -}}
+{{- if or (hasPrefix "/mobile/v1/" (print $path "/")) (hasPrefix "/mobile/v1/" (print $target "/")) }}{{ fail "retired mobile path is reserved" }}{{ end -}}
 {{- if hasKey $seen $path }}{{ fail (printf "duplicate gateway.routes path %s" $path) }}{{ end -}}
 {{- $_ := set $seen $path true -}}
 {{- if not (has $route.type (list "ui" "api")) }}{{ fail (printf "%s.type must be ui or api" $field) }}{{ end -}}
@@ -56,5 +57,32 @@
 {{- if and (eq $path "/api") (eq $route.type "api") }}{{ $name = "application-api" }}{{ end -}}
 {{- $paths = append $paths (dict "name" $name "path" $path "publicPath" (print $base (trimSuffix "/" $path)) "targetPath" $target "type" $route.type "component" $route.component "port" $component.service.port "targetPort" $component.service.targetPort) -}}
 {{- end -}}
+{{- $_ := include "application.mobile" . -}}
 {{- toYaml $paths -}}
+{{- end -}}
+
+{{/* Resolve one protected API and the public client without modifying release values. */}}
+{{- define "application.mobile" -}}
+{{- $mobile := deepCopy .Values.gateway.mobile -}}
+{{- if not (kindIs "bool" $mobile.enabled) }}{{ fail "gateway.mobile.enabled must be a boolean" }}{{ end -}}
+{{- if $mobile.enabled -}}
+{{- $app := default .Release.Name .Values.nameOverride -}}
+{{- if not .Values.gateway.registration.enabled }}{{ fail "mobile requires gateway registration" }}{{ end -}}
+{{- if not (hasKey $mobile "clientId") }}{{- $_ := set $mobile "clientId" (print $app "-mobile") -}}{{ end -}}
+{{- if not (hasKey $mobile "redirectUri") }}{{- $_ := set $mobile "redirectUri" (print "lab.hehmde.mobile:/oauth2redirect/" $app) -}}{{ end -}}
+{{- if ne $mobile.clientId (print $app "-mobile") }}{{ fail "mobile clientId must be <slug>-mobile" }}{{ end -}}
+{{- if not (has $mobile.redirectUri (list (print "lab.hehmde.mobile:/oauth2redirect/" $app) (print "lab.hehmde.mobile.debug:/oauth2redirect/" $app))) }}{{ fail "invalid mobile redirectUri" }}{{ end -}}
+{{- $api := dict -}}
+{{- range $path := .Values.gateway.routes -}}
+{{- if and (eq $path.type "api") (or (not (hasKey $mobile "component")) (eq $path.component $mobile.component)) -}}
+{{- if $api }}{{ fail "mobile component must expose exactly one API" }}{{ end -}}
+{{- $api = $path -}}
+{{- end -}}
+{{- end -}}
+{{- if not $api }}{{ fail "mobile component must expose an API" }}{{ end -}}
+{{- $_ := set $mobile "component" $api.component -}}
+{{- $uses := dig "config" "uses" (list) (index .Values.components $mobile.component) -}}
+{{- if not (has "gateway" $uses) }}{{ fail "mobile component must use gateway configuration" }}{{ end -}}
+{{- end -}}
+{{- toYaml $mobile -}}
 {{- end -}}
